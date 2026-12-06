@@ -56,19 +56,21 @@ body{background:radial-gradient(ellipse at 50% -20%,#102d61 0,#050d20 44%,#02061
 .avatar-fallback{font-size:11px}
 .avatar-drawer{position:fixed;top:61px;right:9px}
 .avatar-drawer-backdrop{z-index:39}
-.reference-home-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));grid-template-rows:auto auto auto;gap:8px;margin:0 0 12px}
-.reference-banner{display:block;position:relative;min-width:0;width:100%;padding:0;border:1px solid #174b9b;border-radius:13px;overflow:hidden;background-color:#07152d;background-repeat:no-repeat;background-position:center;background-size:100% 100%;box-shadow:0 0 0 1px #0c2d67aa,inset 0 0 14px #3489ff22,0 5px 14px #0008;isolation:isolate;transition:border-color .15s,filter .15s}
+.reference-home-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto auto auto;gap:10px;margin:2px 0 12px}
+.reference-banner{display:block;position:relative;min-width:0;width:100%;padding:0;border:1px solid #174b9b;border-radius:17px;overflow:hidden;background-color:#07152d;background-repeat:no-repeat;background-position:center;background-size:100% 100%;box-shadow:0 0 0 1px #0c2d67aa,inset 0 0 14px #3489ff22,0 5px 14px #0008;isolation:isolate;transition:border-color .15s,filter .15s}
 .reference-banner:active{transform:scale(.99);filter:brightness(1.13)}
-.banner-cases{grid-column:span 3;grid-row:span 2;aspect-ratio:574/494;background-image:url('/static/media/banner-cases.jpg')}
-.reference-right-stack{grid-column:span 3;display:grid;grid-template-rows:1fr 1fr;gap:8px;min-width:0}
-.banner-mines,.banner-upgrade{aspect-ratio:588/238}
+/* Ровная композиция: большой кейс слева, два режима справа */
+.banner-cases{grid-column:1;grid-row:1;aspect-ratio:360/456;background-image:url('/static/media/banner-cases.jpg')}
+.reference-right-stack{grid-column:2;grid-row:1;aspect-ratio:260/456;display:grid;grid-template-rows:1fr 1fr;gap:10px;min-width:0}
+.banner-mines,.banner-upgrade{min-height:0;aspect-ratio:auto}
 .banner-mines{background-image:url('/static/media/banner-mines.jpg')}
 .banner-upgrade{background-image:url('/static/media/banner-upgrade.jpg')}
-.banner-random,.banner-giveaway,.banner-race{grid-column:span 2;aspect-ratio:1.23}
-.banner-random{background-image:url('/static/media/banner-random.jpg')}
+/* Рандом занимает всю ширину, нижние события стоят в одну линию */
+.banner-random{grid-column:1/-1;aspect-ratio:640/215;background-image:url('/static/media/banner-random.jpg')}
+.banner-giveaway,.banner-race{grid-column:span 1;aspect-ratio:310/250}
 .banner-giveaway{background-image:url('/static/media/banner-giveaway.jpg')}
 .banner-race{background-image:url('/static/media/banner-race.jpg')}
-.banner-steam{grid-column:1/-1;aspect-ratio:1176/166;background-image:url('/static/media/banner-steam.jpg');margin-top:2px}
+.banner-steam{display:none}
 .reference-banner:focus-visible{outline:2px solid #54a5ff;outline-offset:2px}
 .bottom-nav{width:100%;max-width:620px;min-height:62px;left:50%;padding:7px 7px calc(6px + env(safe-area-inset-bottom));border:1px solid #173b7a;border-bottom:0;border-radius:20px 20px 0 0;background:linear-gradient(180deg,#0c1b3df7,#050e23fa);box-shadow:0 -6px 24px #00113e99,0 0 20px #075dff22;backdrop-filter:blur(16px)}
 .nav-btn{gap:2px;color:#8e9fdb}
@@ -90,8 +92,8 @@ body{background:radial-gradient(ellipse at 50% -20%,#102d61 0,#050d20 44%,#02061
  .wallet-pill b{font-size:12px}
  .wallet-star{font-size:20px}
  .wallet-plus{flex-basis:25px;height:25px}
- .reference-home-grid{gap:6px}
- .reference-right-stack{gap:6px}
+ .reference-home-grid{gap:7px}
+ .reference-right-stack{gap:7px}
  .reference-banner{border-radius:10px}
  .bottom-nav{padding-left:3px;padding-right:3px}
  .nav-btn small{font-size:9px}
