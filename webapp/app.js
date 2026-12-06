@@ -120,17 +120,6 @@ async function showPage(name){
   if(name==="profile" || name==="upgrade") refreshDemoState();
 }
 document.querySelectorAll("[data-page]").forEach(b=>b.addEventListener("click",()=>showPage(b.dataset.page)));
-const quickMenu=document.getElementById("quick-menu");
-const quickMenuBackdrop=document.getElementById("quick-menu-backdrop");
-function closeQuickMenu(){if(quickMenu)quickMenu.hidden=true;if(quickMenuBackdrop)quickMenuBackdrop.hidden=true;}
-document.getElementById("header-hamburger")?.addEventListener("click",()=>{
-  if(!quickMenu||!quickMenuBackdrop)return;
-  const opening=quickMenu.hidden;
-  quickMenu.hidden=!opening;quickMenuBackdrop.hidden=!opening;
-});
-quickMenuBackdrop?.addEventListener("click",closeQuickMenu);
-quickMenu?.querySelectorAll("[data-page]").forEach(b=>b.addEventListener("click",closeQuickMenu));
-
 
 const avatarToggle=document.getElementById("avatar-menu-toggle");
 const avatarDrawer=document.getElementById("avatar-drawer");
@@ -208,39 +197,11 @@ document.getElementById("open-case").addEventListener("click", async()=>{
   finally{opening=false;button.disabled=!selectedCase;button.textContent="Открыть выбранный кейс";}
 });
 
-function renderAuthenticBannerSkins(){
-  if(!Array.isArray(catalog)||!catalog.length)return;
-  const exact=(name)=>catalog.find(x=>(x.name||'').toLowerCase()===name.toLowerCase() && x.image) || null;
-  const fallback=(weapon,excluded=[])=>catalog.find(x=>x.image && (x.name||'').toLowerCase().startsWith(weapon.toLowerCase()+' | ') && !excluded.includes((x.name||'').toLowerCase())) || null;
-  const pick=(name,weapon)=>exact(name)||fallback(weapon);
-  const sets={
-    'banner-cases-skins':[
-      pick('AK-47 | Neon Revolution','AK-47'),
-      pick('AWP | Asiimov','AWP'),
-      pick('Desert Eagle | Printstream','Desert Eagle')
-    ],
-    'banner-upgrade-skins':[
-      pick('M4A1-S | Printstream','M4A1-S'),
-      pick('AK-47 | Fire Serpent','AK-47')
-    ],
-    'banner-random-skins':[
-      pick('AWP | Dragon Lore','AWP'),
-      pick('USP-S | Kill Confirmed','USP-S'),
-      pick('AK-47 | Neon Revolution','AK-47')
-    ]
-  };
-  Object.entries(sets).forEach(([id,items])=>{
-    const root=document.getElementById(id);if(!root)return;
-    const valid=items.filter((item,index,array)=>item&&item.image&&array.findIndex(x=>x?.id===item.id)===index);
-    root.innerHTML=valid.map(item=>`<img class="real-skin" src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}" title="${escapeHtml(item.name)}" loading="eager" decoding="async" referrerpolicy="no-referrer">`).join('');
-  });
-}
 async function loadCatalog(){
   try{
     const data=await api("/api/demo/catalog");
     catalog=data.items||[];
     renderCatalog();
-    renderAuthenticBannerSkins();
   }catch(e){document.getElementById("upgrade-catalog").textContent=e.message;}
 }
 function renderUpgradeInventory(){

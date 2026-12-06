@@ -10,31 +10,20 @@
 </head>
 <body>
 <div class="app-shell">
-  <header class="topbar reference-topbar">
-    <button class="header-hamburger" type="button" aria-label="Меню" id="header-hamburger"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
-    <div class="brand-art-wrap"><img class="brand-art" src="/static/media/brand-header.jpg" alt="Пухлый Габен"></div>
-    <button class="wallet-pill" type="button" data-page="deposit" aria-label="Пополнить баланс">
-      <span class="wallet-star">★</span><b id="balance">0</b><span class="wallet-plus">+</span>
-    </button>
-    <button class="header-bell" type="button" data-page="tasks" aria-label="Уведомления"><svg viewBox="0 0 24 24"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></button>
-    <button class="header-avatar avatar-menu-toggle" id="avatar-menu-toggle" type="button" aria-label="Открыть меню профиля" aria-expanded="false">
-      <img id="top-avatar" src="" alt="" hidden><span id="top-avatar-fallback" class="avatar-fallback">PG</span><i></i><b>⌄</b>
-    </button>
+  <header class="topbar">
+    <button class="close-app" aria-label="Закрыть приложение" onclick="if(window.Telegram?.WebApp) Telegram.WebApp.close()">×</button>
+    <div class="brand"><div><b>Пухлый Габен</b><small>CS2 SKINS · STEAM GAMES</small></div></div>
+    <button class="header-menu" aria-label="Меню">•••</button>
   </header>
 
-  <div class="quick-menu-backdrop" id="quick-menu-backdrop" hidden></div>
-  <aside class="quick-menu" id="quick-menu" hidden aria-label="Навигация">
-    <b>Разделы</b>
-    <button type="button" data-page="home">Главная</button>
-    <button type="button" data-page="cases">Кейсы</button>
-    <button type="button" data-page="mines">Минёр</button>
-    <button type="button" data-page="upgrade">Апгрейд</button>
-    <button type="button" data-page="random">Рандом</button>
-    <button type="button" data-page="tasks">Задания</button>
-    <button type="button" data-page="shop">Магазин</button>
-    <button type="button" data-page="friends">Друзья</button>
-    <button type="button" data-page="profile">Профиль</button>
-  </aside>
+  <section class="wallet-strip">
+    <button class="deposit-btn" data-page="deposit">Пополнить</button>
+    <div class="balance"><span class="coin">G</span><b id="balance">0</b></div>
+    <button class="mini-icon avatar-menu-toggle" id="avatar-menu-toggle" type="button" aria-label="Открыть меню профиля" aria-expanded="false"><img id="top-avatar" src="" alt="" hidden><span id="top-avatar-fallback" class="avatar-fallback">PG</span></button>
+    <button class="mini-icon notification-toggle" data-page="tasks" aria-label="Уведомления"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></button>
+    <button class="mini-icon settings-toggle" data-page="profile" aria-label="Настройки"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6ZM19.4 13.5l1.2.9-1.6 2.8-1.4-.5a7.8 7.8 0 0 1-1.5.9l-.2 1.5h-3.2l-.2-1.5a7.8 7.8 0 0 1-1.5-.9l-1.4.5L8 14.4l1.2-.9a7 7 0 0 1 0-1.8L8 10.8 9.6 8l1.4.5a7.8 7.8 0 0 1 1.5-.9l.2-1.5h3.2l.2 1.5a7.8 7.8 0 0 1 1.5.9L19 8l1.6 2.8-1.2.9a7 7 0 0 1 0 1.8Z"/></svg></button>
+  </section>
+
   <div class="avatar-drawer-backdrop" id="avatar-drawer-backdrop" hidden></div>
   <aside class="avatar-drawer" id="avatar-drawer" aria-label="Меню аккаунта" hidden>
     <div class="avatar-drawer-head"><span class="avatar-drawer-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 20c.5-4 3-6 7.5-6s7 2 7.5 6"/></svg></span><span><b>Меню аккаунта</b><small>Быстрый переход</small></span><button type="button" id="avatar-drawer-close" aria-label="Закрыть меню">×</button></div>
@@ -44,20 +33,50 @@
 
   <main id="pages">
     <section class="page active" id="page-home">
-      <div class="reference-home-grid">
+      <div class="home-layout">
         <div class="home-top-grid">
-          <button class="reference-banner banner-cases" data-page="cases" aria-label="Кейсы"><span class="real-skin-layer cases-skin-layer" id="banner-cases-skins" aria-hidden="true"></span></button>
-          <div class="reference-right-stack">
-            <button class="reference-banner banner-mines" data-page="mines" aria-label="Минёр"></button>
-            <button class="reference-banner banner-upgrade" data-page="upgrade" aria-label="Апгрейд"><span class="real-skin-layer upgrade-skin-layer" id="banner-upgrade-skins" aria-hidden="true"></span></button>
+          <button class="game-card cases-card" data-page="cases">
+            <span class="card-label">♧ КЕЙСЫ</span>
+            <video class="art-video" src="/static/media/cases.mp4" poster="/static/media/cases.jpg" autoplay muted loop playsinline preload="metadata" aria-hidden="true"></video>
+            <span class="card-chip">Открыть</span>
+          </button>
+          <div class="right-stack">
+            <button class="game-card mines-card" data-page="mines">
+              <span class="card-label">♧ МИНЁР</span>
+              <video class="art-video" src="/static/media/mines.mp4" poster="/static/media/mines.jpg" autoplay muted loop playsinline preload="metadata" aria-hidden="true"></video>
+            </button>
+            <button class="game-card upgrade-card" data-page="upgrade">
+              <span class="card-label">↗ АПГРЕЙД</span>
+              <video class="art-video" src="/static/media/upgrade.mp4" poster="/static/media/upgrade.jpg" autoplay muted loop playsinline preload="metadata" aria-hidden="true"></video>
+            </button>
           </div>
         </div>
-        <button class="reference-banner banner-random" data-page="random" aria-label="Рандом"><span class="real-skin-layer random-skin-layer" id="banner-random-skins" aria-hidden="true"></span></button>
+        <button class="game-card random-card" data-page="random">
+          <span class="card-label">◈ РАНДОМ</span>
+          <video class="art-video" src="/static/media/random.mp4" poster="/static/media/random.jpg" autoplay muted loop playsinline preload="metadata" aria-hidden="true"></video>
+        </button>
         <div class="home-bottom-grid">
-          <button class="reference-banner banner-giveaway" data-page="giveaways" aria-label="Розыгрыши"></button>
-          <button class="reference-banner banner-race" data-page="race" aria-label="Гонка рефералов"></button>
+          <button class="game-card giveaway-card" data-page="giveaways">
+            <span class="card-label">♙ РОЗЫГРЫШИ</span>
+            <img class="art-video static-art" src="/static/media/giveaway.jpg" alt="Розыгрыши" aria-hidden="true">
+          </button>
+          <button class="game-card race-card" data-page="race">
+            <span class="card-label">🏆 ГОНКА РЕФЕРАЛОВ</span>
+            <img class="art-video static-art" src="/static/media/race.jpg" alt="Гонка рефералов" aria-hidden="true">
+          </button>
         </div>
       </div>
+
+      <button class="steam-home-banner" type="button" data-page="shop" aria-label="Перейти в магазин Steam">
+        <span class="steam-home-logo" aria-hidden="true">
+          <svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="21"></circle><circle cx="31.5" cy="16.5" r="6.5"></circle><path d="M13 25.5l12.5 5.2 5.2-8.2M12 25.5a5.2 5.2 0 1 0 9.8 2.4"></path></svg>
+        </span>
+        <span class="steam-home-copy"><b>STEAM</b><small>Покупай игры<br>по лучшим ценам</small></span>
+        <span class="steam-game-tile cs2">CS2</span>
+        <span class="steam-game-tile elden">ELDEN<br>RING</span>
+        <span class="steam-game-tile gta">GTA V</span>
+        <span class="steam-home-cta">Перейти&nbsp; ›</span>
+      </button>
     </section>
 
     <section class="page" id="page-cases">
