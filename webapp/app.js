@@ -47,6 +47,11 @@ async function refreshDemoState(){
     inventory = state.inventory || [];
     renderInventory(inventory);
     renderUpgradeInventory();
+    renderOwnedGames(state.owned_games || []);
+    renderPurchaseHistory(state.purchase_history || []);
+    renderSteamGames(lastSteamItems);
+    const shopBalance=document.getElementById("shop-balance-value");
+    if(shopBalance)shopBalance.textContent=`${state.balance} G`;
   } catch(e) {
     console.error(e);
     const out=document.getElementById("case-result");
@@ -271,17 +276,45 @@ function openSteamLink(url){
   if (tg?.openLink) tg.openLink(url);
   else window.open(url,"_blank","noopener,noreferrer");
 }
+let lastSteamItems = [];
+let ownedSteamIds = new Set();
+function renderOwnedGames(items){
+  const root=document.getElementById("owned-games-list");
+  if(!root)return;
+  ownedSteamIds=new Set(items.map(x=>Number(x.app_id)));
+  if(!items.length){root.innerHTML="<small>Купленных игр пока нет.</small>";return;}
+  root.innerHTML=items.map(game=>`<div class="owned-game-row"><b>${escapeHtml(game.game_name)}</b><span>${Number(game.price_g)} G</span></div>`).join("");
+}
+function renderPurchaseHistory(items){
+  const root=document.getElementById("game-purchase-history");
+  if(!root)return;
+  if(!items.length){root.innerHTML="<small>Покупок пока нет.</small>";return;}
+  root.innerHTML=items.map(item=>`<div class="purchase-history-row"><span><b>${escapeHtml(item.game_name)}</b><small>${escapeHtml(item.created_at)}</small></span><strong>−${Number(item.amount_g)} G</strong></div>`).join("");
+}
 function renderSteamGames(items){
   if(!steamGrid) return;
   if(!items.length){steamGrid.innerHTML='<div class="store-empty">По этому запросу игры не найдены.</div>';return;}
-  steamGrid.innerHTML=items.map(game=>`
-    <button class="steam-game-card" data-steam-url="${escapeHtml(game.steam_url)}">
-      <img src="${escapeHtml(game.header_image || game.image)}" alt="${escapeHtml(game.name)}" loading="lazy" onerror="this.src='${escapeHtml(game.image)}'">
-      <span class="steam-game-name">${escapeHtml(game.name)}</span>
-      <span class="steam-game-price">${escapeHtml(game.price_text || 'Цена не указана')}</span>
-      <span class="steam-game-action">Открыть в Steam ↗</span>
-    </button>`).join("");
-  steamGrid.querySelectorAll("[data-steam-url]").forEach(card=>card.addEventListener("click",()=>openSteamLink(card.dataset.steamUrl)));
+  steamGrid.innerHTML=items.map(game=>{
+    const owned=ownedSteamIds.has(Number(game.app_id));
+    const hasPrice=Number.isFinite(Number(game.price_cents)) || game.price_cents===0;
+    const priceG=game.price_cents===null || game.price_cents===undefined ? null : Math.ceil(Number(game.price_cents)/100);
+    const priceLabel=priceG===null ? 'Цена недоступна' : `${priceG} G`;
+    return `<div class="steam-game-row"><img class="steam-game-thumb" src="${escapeHtml(game.image||game.header_image||'')}" alt="" loading="lazy" onerror="this.style.visibility='hidden'"><div class="steam-game-main"><b>${escapeHtml(game.name)}</b><span>${escapeHtml(priceLabel)}</span></div><button class="steam-buy-btn" data-app-id="${Number(game.app_id)}" ${owned||priceG===null?'disabled':''}>${owned?'Куплено':priceG===null?'Недоступно':'Купить'}</button></div>`;
+  }).join("");
+  steamGrid.querySelectorAll('[data-app-id]').forEach(button=>button.addEventListener('click',()=>buySteamGame(Number(button.dataset.appId),button)));
+}
+async function buySteamGame(appId,button){
+  if(!Number.isInteger(appId)||appId<1)return;
+  button.disabled=true;button.textContent="Покупка…";
+  try{
+    const result=await api('/api/demo/steam/purchase',{method:'POST',body:JSON.stringify({client_id:clientId,app_id:appId})});
+    setBalance(result.balance);
+    steamStatus.textContent=`${result.game.name} добавлена в демо-инвентарь за ${result.charged_g} G.`;
+    await refreshDemoState();
+  }catch(error){
+    steamStatus.textContent=error.message;
+    button.disabled=false;button.textContent="Купить";
+  }
 }
 async function loadSteamStore(query=activeSteamQuery){
   if(!steamGrid) return;
@@ -292,7 +325,8 @@ async function loadSteamStore(query=activeSteamQuery){
   try{
     const result=await api(`/api/steam/search?q=${encodeURIComponent(query)}`);
     if(requestId!==steamRequestNumber)return;
-    renderSteamGames(result.items||[]);
+    lastSteamItems=result.items||[];
+    renderSteamGames(lastSteamItems);
     steamStatus.textContent=`Найдено игр: ${(result.items||[]).length} · регион цен: ${(result.country||'').toUpperCase()}`;
   }catch(error){
     if(requestId!==steamRequestNumber)return;
@@ -315,3 +349,10 @@ steamSearchInput?.addEventListener("keydown",event=>{
   if(event.key==="Enter")document.getElementById("steam-search-btn").click();
 });
 loadSteamStore();
+
+
+// Stage 7 polish: subtle Telegram haptics and one-time entrance state.
+document.querySelectorAll(".nav-btn, .game-card, .loot-card").forEach(el=>{
+  el.addEventListener("click",()=>{try{tg?.HapticFeedback?.selectionChanged?.()}catch(_){}});
+});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshDemoState()});

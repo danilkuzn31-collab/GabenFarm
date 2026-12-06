@@ -12,7 +12,7 @@
 <div class="app-shell">
   <header class="topbar">
     <button class="close-app" aria-label="Закрыть приложение" onclick="if(window.Telegram?.WebApp) Telegram.WebApp.close()">×</button>
-    <div class="brand"><div><b>Пухлый Габен</b><small>CS2 &amp; Steam</small></div></div>
+    <div class="brand"><div><b>Пухлый Габен</b><small>CS2 SKINS · STEAM GAMES</small></div></div>
     <button class="header-menu" aria-label="Меню">•••</button>
   </header>
 
@@ -27,15 +27,15 @@
     <section class="page active" id="page-home">
       <div class="hero-grid">
         <button class="game-card cases-card tall" data-page="cases">
-          <span class="card-label">♧ КЕЙСЫ</span><span class="art case-art">📦</span><span class="card-chip">Открыть</span>
+          <span class="card-label">♧ КЕЙСЫ</span><img class="art-img case-art" src="/static/art/case.svg" alt="Кейс"><span class="card-chip">Открыть</span>
         </button>
         <div class="right-stack">
-          <button class="game-card mines-card" data-page="mines"><span class="card-label">♧ МИНЁР</span><span class="art">💣</span></button>
-          <button class="game-card upgrade-card" data-page="upgrade"><span class="card-label">↗ АПГРЕЙД</span><span class="art">🎯</span></button>
+          <button class="game-card mines-card" data-page="mines"><span class="card-label">♧ МИНЁР</span><img class="art-img" src="/static/art/mines.svg" alt="Минёр"></button>
+          <button class="game-card upgrade-card" data-page="upgrade"><span class="card-label">↗ АПГРЕЙД</span><img class="art-img" src="/static/art/upgrade.svg" alt="Апгрейд"></button>
         </div>
-        <button class="game-card random-card wide" data-page="random"><span class="card-label">◈ РАНДОМ</span><span class="art">🎁❔</span></button>
-        <button class="game-card giveaway-card" data-page="giveaways"><span class="card-label">♙ РОЗЫГРЫШИ</span><span class="art">🎁</span></button>
-        <button class="game-card race-card" data-page="race"><span class="card-label">🏆 ГОНКА РЕФЕРАЛОВ</span><span class="art">🏆</span></button>
+        <button class="game-card random-card wide" data-page="random"><span class="card-label">◈ РАНДОМ</span><img class="art-img random-art" src="/static/art/random.svg" alt="Рандом"></button>
+        <button class="game-card giveaway-card" data-page="giveaways"><span class="card-label">♙ РОЗЫГРЫШИ</span><img class="art-img" src="/static/art/giveaway.svg" alt="Розыгрыши"></button>
+        <button class="game-card race-card" data-page="race"><span class="card-label">🏆 ГОНКА РЕФЕРАЛОВ</span><img class="art-img" src="/static/art/race.svg" alt="Гонка рефералов"></button>
       </div>
       <div class="section-heading"><span>⚡</span> Быстрый доступ</div>
       <div class="quick-row">
@@ -49,12 +49,12 @@
     <section class="page" id="page-cases">
       <div class="page-title"><span>▣</span> Кейсы <small>Выбери свой кейс</small></div>
       <div class="case-grid">
-        <button class="loot-card" data-case="warmup"><div class="loot-art">📦</div><b>Разогрев</b><small>от 15 G</small></button>
-        <button class="loot-card" data-case="weapon"><div class="loot-art red">🎁</div><b>Оружейный</b><small>от 50 G</small></button>
-        <button class="loot-card" data-case="premium"><div class="loot-art purple">💎</div><b>Премиум</b><small>от 100 G</small></button>
-        <button class="loot-card" data-case="secret"><div class="loot-art gold">🗝️</div><b>Тайный</b><small>от 250 G</small></button>
-        <button class="loot-card" data-case="dragon"><div class="loot-art green">🐉</div><b>Драконий</b><small>от 500 G</small></button>
-        <button class="loot-card" data-case="legend"><div class="loot-art blue">👑</div><b>Легенда</b><small>от 1 000 G</small></button>
+        <button class="loot-card" data-case="warmup"><div class="loot-art"><img src="/static/art/case.svg" alt=""></div><b>Разогрев</b><small>от 15 G</small></button>
+        <button class="loot-card" data-case="weapon"><div class="loot-art red"><img src="/static/art/case.svg" alt=""></div><b>Оружейный</b><small>от 50 G</small></button>
+        <button class="loot-card" data-case="premium"><div class="loot-art purple"><img src="/static/art/case.svg" alt=""></div><b>Премиум</b><small>от 100 G</small></button>
+        <button class="loot-card" data-case="secret"><div class="loot-art gold"><img src="/static/art/case.svg" alt=""></div><b>Тайный</b><small>от 250 G</small></button>
+        <button class="loot-card" data-case="dragon"><div class="loot-art green"><img src="/static/art/case.svg" alt=""></div><b>Драконий</b><small>от 500 G</small></button>
+        <button class="loot-card" data-case="legend"><div class="loot-art blue"><img src="/static/art/case.svg" alt=""></div><b>Легенда</b><small>от 1 000 G</small></button>
       </div>
       <div class="panel case-opening-panel">
         <b>Открытие кейсов</b><p>Выбери кейс и запусти демо-рулетку. Результат определяется сервером.</p>
@@ -115,11 +115,13 @@
       </div>
       <div class="store-status" id="steam-store-status">Загружаем каталог Steam…</div>
       <div class="steam-game-grid" id="steam-game-grid"></div>
-      <div class="store-note">Цены и карточки загружаются из публичного каталога Steam и показаны для ознакомления. Покупка и выдача игр пока не подключены.</div>
+      <div class="store-note">Покупки работают только в демо-балансе G. Реальная лицензия Steam после оплаты не выдаётся.</div>
     </section>
     <section class="page" id="page-friends"><div class="page-title">👥 Друзья</div><div class="empty-state">🤝<b>Приглашай друзей</b><small>Твоя реферальная ссылка появится после подключения Telegram.</small></div><button class="primary-btn">Скопировать ссылку</button></section>
     <section class="page" id="page-profile"><div class="page-title">👤 Профиль</div><div class="profile-card"><div class="avatar">👤</div><b id="username">Игрок</b><small>ID: demo</small><div class="profile-balance">100 G</div></div><div class="profile-menu"><button>🎒 Инвентарь <span>›</span></button><button>📊 Статистика <span>›</span></button><button data-page="deposit">💳 Пополнение <span>›</span></button><button>⚙️ Настройки <span>›</span></button></div>
-      <div class="panel"><b>Мой инвентарь</b><div id="inventory-list" class="inventory-list"><small>Предметы появятся после открытия демо-кейса.</small></div></div>
+      <div class="panel"><b>Мой инвентарь CS2</b><div id="inventory-list" class="inventory-list"><small>Предметы появятся после открытия демо-кейса.</small></div></div>
+      <div class="panel"><b>Мои игры Steam</b><div id="owned-games-list" class="owned-games-list"><small>Купленные в демо-магазине игры появятся здесь.</small></div></div>
+      <div class="panel"><b>История покупок</b><div id="game-purchase-history" class="purchase-history"><small>Покупок пока нет.</small></div></div>
     </section>
     <section class="page" id="page-deposit"><div class="page-title">💳 Пополнение</div><div class="deposit-hero">⭐<b>Пополнение баланса</b><small>Платёжные способы подключим на следующем этапе</small></div><div class="package-grid"><button>100 G<small>Telegram Stars</small></button><button>500 G<small>Telegram Stars</small></button><button>1 000 G<small>Telegram Stars</small></button><button>2 500 G<small>Telegram Stars</small></button></div></section>
   </main>
