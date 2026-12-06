@@ -309,6 +309,9 @@ def init_db():
             amount_g INTEGER NOT NULL, kind TEXT NOT NULL, reference TEXT NOT NULL UNIQUE,
             description TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
         con.execute("CREATE INDEX IF NOT EXISTS idx_stars_invoices_user ON stars_invoices(client_id, id DESC)")
+        invoice_columns = {row[1] for row in con.execute("PRAGMA table_info(stars_invoices)").fetchall()}
+        if "promo_code" not in invoice_columns:
+            con.execute("ALTER TABLE stars_invoices ADD COLUMN promo_code TEXT NOT NULL DEFAULT ''")
         con.execute("""CREATE TABLE IF NOT EXISTS admin_audit (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             admin_telegram_id INTEGER NOT NULL,
@@ -319,6 +322,43 @@ def init_db():
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
         con.execute("CREATE INDEX IF NOT EXISTS idx_balance_transactions_user ON balance_transactions(client_id, id DESC)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit(id DESC)")
+        con.execute("""CREATE TABLE IF NOT EXISTS referrals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, referrer_id TEXT NOT NULL,
+            referred_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals(referrer_id)")
+        con.execute("""CREATE TABLE IF NOT EXISTS daily_claims (
+            client_id TEXT PRIMARY KEY, streak INTEGER NOT NULL DEFAULT 0,
+            last_claim_date TEXT NOT NULL, total_claims INTEGER NOT NULL DEFAULT 1)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS task_claims (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL,
+            task_id TEXT NOT NULL, reward_g INTEGER NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(client_id, task_id))""")
+        con.execute("""CREATE TABLE IF NOT EXISTS giveaways (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, prize TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '', ends_at TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS giveaway_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, giveaway_id INTEGER NOT NULL,
+            client_id TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(giveaway_id, client_id), FOREIGN KEY(giveaway_id) REFERENCES giveaways(id))""")
+        con.execute("""CREATE TABLE IF NOT EXISTS promo_codes (
+            code TEXT PRIMARY KEY, percent INTEGER NOT NULL CHECK(percent BETWEEN 1 AND 100),
+            max_uses INTEGER NOT NULL DEFAULT 0, uses INTEGER NOT NULL DEFAULT 0,
+            active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS promo_uses (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL, client_id TEXT NOT NULL,
+            invoice_payload TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(code, client_id))""")
+        con.execute("""CREATE TABLE IF NOT EXISTS giveaway_results (
+            giveaway_id INTEGER PRIMARY KEY, winner_client_id TEXT NOT NULL,
+            drawn_by INTEGER NOT NULL, drawn_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(giveaway_id) REFERENCES giveaways(id))""")
+        con.execute("""CREATE TABLE IF NOT EXISTS race_awards (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, season_key TEXT NOT NULL,
+            client_id TEXT NOT NULL, place INTEGER NOT NULL, reward_g INTEGER NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(season_key,client_id), UNIQUE(season_key,place))""")
 
 @app.on_event("startup")
 def startup():
@@ -397,6 +437,7 @@ def get_user_balance(con, client_id):
 class OpenCaseRequest(BaseModel):
     client_id: str = Field(min_length=12, max_length=64)
     case_id: str
+    count: int = Field(default=1, ge=1, le=100)
 
 class MinesStartRequest(BaseModel):
     client_id: str = Field(min_length=12, max_length=64)
@@ -523,6 +564,10 @@ async def authenticate_telegram(request: Request):
     user = verify_telegram_init_data(str(body.get("init_data", "")))
     with connect() as con:
         ensure_user(con, user["client_id"])
+        start_param = str(body.get("start_param", "") or "")
+        referrer = start_param.removeprefix("ref_")
+        if re.fullmatch(r"tg_[0-9]{5,15}", referrer) and referrer != user["client_id"]:
+            con.execute("INSERT OR IGNORE INTO referrals(referrer_id,referred_id) VALUES(?,?)", (referrer, user["client_id"]))
         balance = get_user_balance(con, user["client_id"])
     return {"ok": True, "client_id": user["client_id"], "user": user, "balance": balance}
 
@@ -530,7 +575,7 @@ async def authenticate_telegram(request: Request):
 async def steam_store_search(q: str = "popular"):
     items = await steam_search(q)
     return {"items": items, "query": q, "country": STEAM_COUNTRY,
-            "language": STEAM_LANGUAGE, "mode": "demo_store", "purchasing_enabled": True,
+            "language": STEAM_LANGUAGE, "mode": "steam_reference_catalog", "purchasing_enabled": False,
             "currency": "G", "demo_conversion": "1 EUR = 100 G"}
 
 @app.post("/api/demo/steam/purchase")
@@ -580,6 +625,68 @@ async def purchase_steam_game(payload: SteamPurchaseRequest, request: Request):
             "demo_mode": True, "steam_license_delivered": False,
             "message": "Игра добавлена в демо-инвентарь. Лицензия Steam не выдавалась."}
 
+@app.post("/api/admin/giveaways")
+async def admin_create_giveaway(request: Request):
+    require_admin(request); body=await request.json()
+    title=str(body.get("title","")).strip()[:100]; prize=str(body.get("prize","")).strip()[:120]
+    description=str(body.get("description","")).strip()[:400]; ends_at=str(body.get("ends_at","")).strip()
+    try: datetime.datetime.fromisoformat(ends_at.replace("Z","+00:00"))
+    except Exception: raise HTTPException(status_code=400,detail="Укажи корректную дату окончания")
+    if not title or not prize: raise HTTPException(status_code=400,detail="Название и приз обязательны")
+    with connect() as con:
+        cur=con.execute("INSERT INTO giveaways(title,prize,description,ends_at) VALUES(?,?,?,?)",(title,prize,description,ends_at.replace("T"," ").replace("Z","")))
+    return {"ok":True,"id":cur.lastrowid}
+
+@app.post("/api/admin/giveaways/{giveaway_id}/draw")
+async def admin_draw_giveaway(giveaway_id: int, request: Request):
+    admin=require_admin(request); con=connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        event=con.execute("SELECT * FROM giveaways WHERE id=? AND status='active'",(giveaway_id,)).fetchone()
+        if not event: raise HTTPException(status_code=404,detail="Активный розыгрыш не найден")
+        entries=con.execute("SELECT client_id FROM giveaway_entries WHERE giveaway_id=?",(giveaway_id,)).fetchall()
+        if not entries: raise HTTPException(status_code=400,detail="В розыгрыше пока нет участников")
+        winner=secrets.choice(entries)["client_id"]
+        con.execute("INSERT INTO giveaway_results(giveaway_id,winner_client_id,drawn_by) VALUES(?,?,?)",(giveaway_id,winner,admin["id"]))
+        con.execute("UPDATE giveaways SET status='finished' WHERE id=?",(giveaway_id,))
+        con.commit(); return {"ok":True,"winner":winner,"prize":event["prize"],"message":"Победитель выбран. Выдачу приза необходимо подтвердить администратору."}
+    except HTTPException: con.rollback(); raise
+    except sqlite3.IntegrityError: con.rollback(); raise HTTPException(status_code=409,detail="Результат уже опубликован")
+    except Exception as exc: con.rollback(); raise HTTPException(status_code=500,detail="Не удалось завершить розыгрыш") from exc
+    finally: con.close()
+
+@app.post("/api/admin/race/settle")
+async def admin_settle_race(request: Request):
+    admin=require_admin(request); season=datetime.date.today().strftime("%Y-%m"); start=datetime.date.today().replace(day=1).isoformat()
+    rewards=[500,300,150,100,75,50,40,30,20,10]; con=connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        if con.execute("SELECT 1 FROM race_awards WHERE season_key=? LIMIT 1",(season,)).fetchone(): raise HTTPException(status_code=409,detail="Гонка этого месяца уже рассчитана")
+        leaders=con.execute("SELECT referrer_id,COUNT(*) invites FROM referrals WHERE created_at>=? GROUP BY referrer_id ORDER BY invites DESC,referrer_id LIMIT 10",(start,)).fetchall()
+        if not leaders: raise HTTPException(status_code=400,detail="В этом месяце ещё нет приглашений")
+        paid=[]
+        for place,row in enumerate(leaders,1):
+            reward=rewards[place-1]; cid=row["referrer_id"]; ensure_user(con,cid)
+            con.execute("UPDATE demo_users SET balance=balance+? WHERE client_id=?",(reward,cid))
+            con.execute("INSERT INTO race_awards(season_key,client_id,place,reward_g) VALUES(?,?,?,?)",(season,cid,place,reward))
+            con.execute("INSERT INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",(cid,reward,"race_reward",f"race_{season}_{cid}",f"Награда гонки рефералов · место {place}"))
+            paid.append({"client_id":cid,"place":place,"reward":reward,"invites":row["invites"]})
+        con.commit(); return {"ok":True,"season":season,"awards":paid}
+    except HTTPException: con.rollback(); raise
+    except Exception as exc: con.rollback(); raise HTTPException(status_code=500,detail="Не удалось начислить награды гонки") from exc
+    finally: con.close()
+
+@app.post("/api/admin/promocodes")
+async def admin_create_promo(request: Request):
+    require_admin(request); body=await request.json()
+    code=re.sub(r"[^A-Z0-9_-]","",str(body.get("code","")).upper())[:40]
+    percent=int(body.get("percent",0)); max_uses=int(body.get("max_uses",0))
+    if len(code)<3 or not 1<=percent<=100 or not 0<=max_uses<=100000: raise HTTPException(status_code=400,detail="Проверь код, процент и лимит")
+    try:
+        with connect() as con: con.execute("INSERT INTO promo_codes(code,percent,max_uses) VALUES(?,?,?)",(code,percent,max_uses))
+    except sqlite3.IntegrityError: raise HTTPException(status_code=409,detail="Такой промокод уже существует")
+    return {"ok":True,"code":code,"percent":percent}
+
 class StarsInvoiceRequest(BaseModel):
     stars: int = Field(ge=1, le=10000)
     promo_code: str = Field(default="", max_length=40)
@@ -589,15 +696,34 @@ async def create_stars_invoice(payload: StarsInvoiceRequest, request: Request):
     user = verify_telegram_init_data(request.headers.get("X-Telegram-Init-Data", ""))
     if not WEBHOOK_URL or not TELEGRAM_WEBHOOK_SECRET:
         raise HTTPException(status_code=503, detail="Пополнение временно не настроено: администратору нужно указать WEBHOOK_URL и TELEGRAM_WEBHOOK_SECRET")
-    if payload.promo_code.strip():
-        raise HTTPException(status_code=400, detail="Промокоды для пополнения пока не активированы")
     stars = int(payload.stars)
-    credit_g = stars * STARS_TO_G
-    # Unique server-generated payload; amount and beneficiary are never accepted from the browser.
+    # Release promo reservations from abandoned unpaid invoices after 30 minutes.
+    with connect() as cleanup:
+        stale = cleanup.execute("SELECT pu.code,pu.invoice_payload FROM promo_uses pu JOIN stars_invoices si ON si.payload=pu.invoice_payload WHERE si.status='pending' AND datetime(si.created_at)<datetime('now','-30 minutes')").fetchall()
+        for item in stale:
+            cleanup.execute("DELETE FROM promo_uses WHERE invoice_payload=?",(item["invoice_payload"],))
+            cleanup.execute("UPDATE promo_codes SET uses=MAX(0,uses-1) WHERE code=?",(item["code"],))
+            cleanup.execute("UPDATE stars_invoices SET status='expired' WHERE payload=?",(item["invoice_payload"],))
+    code = payload.promo_code.strip().upper()
+    percent = 0
+    if code:
+        with connect() as con:
+            promo = con.execute("SELECT * FROM promo_codes WHERE code=? AND active=1", (code,)).fetchone()
+            if not promo: raise HTTPException(status_code=400, detail="Промокод не найден или отключён")
+            if promo["max_uses"] and promo["uses"] >= promo["max_uses"]: raise HTTPException(status_code=400, detail="Лимит использований промокода исчерпан")
+            if con.execute("SELECT 1 FROM promo_uses WHERE code=? AND client_id=?", (code,user["client_id"])).fetchone(): raise HTTPException(status_code=409, detail="Ты уже использовал этот промокод")
+            percent=int(promo["percent"])
+    credit_g = int(math.floor(stars * STARS_TO_G * (100 + percent) / 100))
     payment_payload = "pgstars_" + secrets.token_urlsafe(24)
     with connect() as con:
-        con.execute("INSERT INTO stars_invoices(payload,client_id,telegram_user_id,stars,credit_g) VALUES(?,?,?,?,?)",
-                    (payment_payload, user["client_id"], user["id"], stars, credit_g))
+        con.execute("INSERT INTO stars_invoices(payload,client_id,telegram_user_id,stars,credit_g,promo_code) VALUES(?,?,?,?,?,?)",
+                    (payment_payload, user["client_id"], user["id"], stars, credit_g, code))
+        if code:
+            try:
+                con.execute("INSERT INTO promo_uses(code,client_id,invoice_payload) VALUES(?,?,?)",(code,user["client_id"],payment_payload))
+                con.execute("UPDATE promo_codes SET uses=uses+1 WHERE code=?",(code,))
+            except sqlite3.IntegrityError:
+                raise HTTPException(status_code=409,detail="Промокод уже использован")
     invoice_url = telegram_bot_api("createInvoiceLink", {
         "title": f"Пополнение {credit_g} G",
         "description": f"Зачисление {credit_g} G на баланс Пухлого Габена",
@@ -630,6 +756,15 @@ async def telegram_webhook(request: Request):
         })
         return {"ok": True}
     message = update.get("message") or update.get("edited_message") or {}
+    failed = message.get("failed_payment")
+    if failed:
+        payload=str(failed.get("invoice_payload", ""))
+        with connect() as con:
+            promo=con.execute("SELECT code FROM promo_uses WHERE invoice_payload=?",(payload,)).fetchone()
+            if promo:
+                con.execute("DELETE FROM promo_uses WHERE invoice_payload=?",(payload,))
+                con.execute("UPDATE promo_codes SET uses=MAX(0,uses-1) WHERE code=?",(promo["code"],))
+        return {"ok":True}
     payment = message.get("successful_payment")
     if payment:
         payload = str(payment.get("invoice_payload", ""))
@@ -650,6 +785,117 @@ async def telegram_webhook(request: Request):
                             (invoice["client_id"], credit_g, "stars_deposit", charge_id, f"Пополнение {stars} Telegram Stars"))
             con.commit()
     return {"ok": True}
+
+
+DAILY_REWARDS = [10, 15, 20, 25, 35, 50, 100]
+TASKS = [
+    {"id":"first_case", "title":"Первое открытие", "description":"Открой любой кейс", "reward":20, "kind":"case"},
+    {"id":"invite_friend", "title":"Позови друга", "description":"Пригласи одного нового игрока", "reward":50, "kind":"referral"},
+    {"id":"daily_3", "title":"Постоянный игрок", "description":"Забери ежедневную награду три раза", "reward":35, "kind":"daily3"},
+]
+
+@app.get("/api/features/overview")
+async def features_overview(request: Request):
+    user = verify_telegram_init_data(request.headers.get("X-Telegram-Init-Data", ""))
+    cid = user["client_id"]
+    today = datetime.date.today().isoformat()
+    with connect() as con:
+        ensure_user(con, cid)
+        daily = con.execute("SELECT * FROM daily_claims WHERE client_id=?", (cid,)).fetchone()
+        referrals = con.execute("SELECT COUNT(*) n FROM referrals WHERE referrer_id=?", (cid,)).fetchone()["n"]
+        claimed = {r["task_id"] for r in con.execute("SELECT task_id FROM task_claims WHERE client_id=?", (cid,)).fetchall()}
+        cases = con.execute("SELECT COUNT(*) n FROM demo_openings WHERE client_id=?", (cid,)).fetchone()["n"]
+        task_rows=[]
+        for task in TASKS:
+            progress = cases if task["kind"]=="case" else referrals if task["kind"]=="referral" else (int(daily["total_claims"]) if daily else 0)
+            goal = 1 if task["kind"]!="daily3" else 3
+            task_rows.append({**task,"progress":min(progress,goal),"goal":goal,"claimed":task["id"] in claimed,"completed":progress>=goal})
+        season_start=datetime.date.today().replace(day=1).isoformat()
+        leaderboard=con.execute("SELECT r.referrer_id,COUNT(*) invites FROM referrals r WHERE r.created_at>=? GROUP BY r.referrer_id ORDER BY invites DESC, r.referrer_id LIMIT 20",(season_start,)).fetchall()
+        events=con.execute("SELECT g.id,g.title,g.prize,g.description,g.ends_at,(SELECT COUNT(*) FROM giveaway_entries e WHERE e.giveaway_id=g.id) participants, EXISTS(SELECT 1 FROM giveaway_entries e WHERE e.giveaway_id=g.id AND e.client_id=?) joined FROM giveaways g WHERE g.status='active' AND g.ends_at>CURRENT_TIMESTAMP ORDER BY g.ends_at",(cid,)).fetchall()
+        entry_count=con.execute("SELECT COUNT(*) n FROM referrals WHERE referrer_id=?",(cid,)).fetchone()["n"]
+        opening_count=con.execute("SELECT COUNT(*) n FROM demo_openings WHERE client_id=?",(cid,)).fetchone()["n"]
+        mine_count=con.execute("SELECT COUNT(*) n FROM demo_mines WHERE client_id=?",(cid,)).fetchone()["n"]
+    streak = int(daily["streak"]) if daily and daily["last_claim_date"]==today else (int(daily["streak"]) if daily and daily["last_claim_date"]==(datetime.date.today()-datetime.timedelta(days=1)).isoformat() else 0)
+    score=opening_count+mine_count*2+entry_count*10
+    rank="НОВИЧОК" if score<5 else "БРОНЗА" if score<20 else "СЕРЕБРО" if score<50 else "ЗОЛОТО" if score<120 else "ЭЛИТА"
+    return {"daily":{"streak":streak,"claimed_today":bool(daily and daily["last_claim_date"]==today),"next_reward":DAILY_REWARDS[min(streak,6)],"rewards":DAILY_REWARDS},"tasks":task_rows,"referrals":{"count":entry_count,"link":f"https://t.me/{os.getenv('BOT_USERNAME','') or 'YOUR_BOT'}?startapp=ref_{cid}"},"leaderboard":[dict(x) for x in leaderboard],"giveaways":[dict(x) for x in events],"profile":{"rank":rank,"score":score,"openings":opening_count,"mines":mine_count,"referrals":entry_count},"demo_mode":True}
+
+@app.post("/api/daily/claim")
+async def claim_daily(request: Request):
+    user=verify_telegram_init_data(request.headers.get("X-Telegram-Init-Data","")); cid=user["client_id"]
+    today=datetime.date.today(); today_s=today.isoformat(); yesterday=(today-datetime.timedelta(days=1)).isoformat()
+    con=connect()
+    try:
+        con.execute("BEGIN IMMEDIATE"); ensure_user(con,cid)
+        row=con.execute("SELECT * FROM daily_claims WHERE client_id=?",(cid,)).fetchone()
+        if row and row["last_claim_date"]==today_s: raise HTTPException(status_code=409,detail="Ежедневная награда уже получена")
+        streak=min(7,(int(row["streak"])+1 if row and row["last_claim_date"]==yesterday else 1))
+        reward=DAILY_REWARDS[streak-1]
+        if row: con.execute("UPDATE daily_claims SET streak=?,last_claim_date=?,total_claims=total_claims+1 WHERE client_id=?",(streak,today_s,cid))
+        else: con.execute("INSERT INTO daily_claims(client_id,streak,last_claim_date,total_claims) VALUES(?,?,?,1)",(cid,streak,today_s))
+        con.execute("UPDATE demo_users SET balance=balance+? WHERE client_id=?",(reward,cid))
+        con.execute("INSERT INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",(cid,reward,"daily_reward",f"daily_{cid}_{today_s}",f"Ежедневная награда · день {streak}"))
+        balance=get_user_balance(con,cid); con.commit()
+        return {"ok":True,"reward":reward,"streak":streak,"balance":balance,"demo_mode":True}
+    except HTTPException: con.rollback(); raise
+    except Exception as exc: con.rollback(); raise HTTPException(status_code=500,detail="Не удалось получить награду") from exc
+    finally: con.close()
+
+@app.post("/api/tasks/claim")
+async def claim_task(request: Request):
+    body=await request.json(); cid=str(body.get("client_id","")); require_telegram_user(request,cid)
+    task_id=str(body.get("task_id","")); task=next((x for x in TASKS if x["id"]==task_id),None)
+    if not task: raise HTTPException(status_code=404,detail="Задание не найдено")
+    con=connect()
+    try:
+        con.execute("BEGIN IMMEDIATE"); ensure_user(con,cid)
+        if task["kind"]=="case": progress=con.execute("SELECT COUNT(*) n FROM demo_openings WHERE client_id=?",(cid,)).fetchone()["n"]
+        elif task["kind"]=="referral": progress=con.execute("SELECT COUNT(*) n FROM referrals WHERE referrer_id=?",(cid,)).fetchone()["n"]
+        else:
+            r=con.execute("SELECT total_claims FROM daily_claims WHERE client_id=?",(cid,)).fetchone(); progress=int(r["total_claims"]) if r else 0
+        if progress < (3 if task["kind"]=="daily3" else 1): raise HTTPException(status_code=400,detail="Задание ещё не выполнено")
+        con.execute("INSERT INTO task_claims(client_id,task_id,reward_g) VALUES(?,?,?)",(cid,task_id,task["reward"]))
+        con.execute("UPDATE demo_users SET balance=balance+? WHERE client_id=?",(task["reward"],cid))
+        con.execute("INSERT INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",(cid,task["reward"],"task_reward",f"task_{cid}_{task_id}",f"Награда за задание: {task['title']}"))
+        balance=get_user_balance(con,cid); con.commit(); return {"ok":True,"reward":task["reward"],"balance":balance}
+    except sqlite3.IntegrityError: con.rollback(); raise HTTPException(status_code=409,detail="Награда уже получена")
+    except HTTPException: con.rollback(); raise
+    except Exception as exc: con.rollback(); raise HTTPException(status_code=500,detail="Не удалось получить награду") from exc
+    finally: con.close()
+
+class RandomPlayRequest(BaseModel):
+    client_id: str = Field(min_length=12,max_length=64)
+    bet: int = Field(ge=1,le=100000)
+
+@app.post("/api/demo/random/play")
+async def random_play(payload: RandomPlayRequest, request: Request):
+    require_telegram_user(request,payload.client_id); con=connect()
+    try:
+        con.execute("BEGIN IMMEDIATE"); ensure_user(con,payload.client_id)
+        balance=get_user_balance(con,payload.client_id)
+        if payload.bet>balance: raise HTTPException(status_code=400,detail="Недостаточно G для ставки")
+        won=secrets.randbelow(10000)<3500; payout=payload.bet*2 if won else 0
+        con.execute("UPDATE demo_users SET balance=balance-?+? WHERE client_id=?",(payload.bet,payout,payload.client_id))
+        ref=f"random_{secrets.token_urlsafe(18)}"
+        con.execute("INSERT INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",(payload.client_id,-payload.bet,"random_bet",ref+"_bet","Ставка в Рандоме"))
+        if payout: con.execute("INSERT INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",(payload.client_id,payout,"random_win",ref+"_win","Выигрыш в Рандоме x2"))
+        balance=get_user_balance(con,payload.client_id); con.commit()
+        return {"ok":True,"won":won,"bet":payload.bet,"payout":payout,"multiplier":2 if won else 0,"balance":balance,"demo_mode":True}
+    except HTTPException: con.rollback(); raise
+    except Exception as exc: con.rollback(); raise HTTPException(status_code=500,detail="Ошибка раунда") from exc
+    finally: con.close()
+
+@app.post("/api/giveaways/{giveaway_id}/join")
+async def join_giveaway(giveaway_id: int, request: Request):
+    user=verify_telegram_init_data(request.headers.get("X-Telegram-Init-Data","")); cid=user["client_id"]
+    with connect() as con:
+        event=con.execute("SELECT id FROM giveaways WHERE id=? AND status='active' AND ends_at>CURRENT_TIMESTAMP",(giveaway_id,)).fetchone()
+        if not event: raise HTTPException(status_code=404,detail="Розыгрыш завершён или не найден")
+        try: con.execute("INSERT INTO giveaway_entries(giveaway_id,client_id) VALUES(?,?)",(giveaway_id,cid))
+        except sqlite3.IntegrityError: raise HTTPException(status_code=409,detail="Ты уже участвуешь")
+        count=con.execute("SELECT COUNT(*) n FROM giveaway_entries WHERE giveaway_id=?",(giveaway_id,)).fetchone()["n"]
+    return {"ok":True,"participants":count}
 
 @app.get("/api/demo/state")
 async def demo_state(client_id: str, request: Request):
@@ -685,23 +931,24 @@ async def demo_open_case(payload: OpenCaseRequest, request: Request):
     if not case:
         raise HTTPException(status_code=404, detail="Кейс не найден")
     try:
-        prize = choose_cs2_prize()
+        prizes = [choose_cs2_prize() for _ in range(payload.count)]
     except Exception as exc:
         raise HTTPException(status_code=502, detail="Каталог скинов CS2 временно недоступен. Попробуй позже.") from exc
+    total_cost = int(case["price"]) * int(payload.count)
     con = connect()
     try:
         con.execute("BEGIN IMMEDIATE")
         ensure_user(con, payload.client_id)
         user = con.execute("SELECT balance FROM demo_users WHERE client_id=?", (payload.client_id,)).fetchone()
-        if user["balance"] < case["price"]:
+        if user["balance"] < total_cost:
             raise HTTPException(status_code=400, detail="Недостаточно демо-баланса")
-        con.execute("UPDATE demo_users SET balance=balance-? WHERE client_id=?", (case["price"], payload.client_id))
-        con.execute("INSERT INTO demo_inventory(client_id,item_name,rarity,value,image_url) VALUES(?,?,?,?,?)",
-                    (payload.client_id, prize["name"], prize["rarity"], prize["value"], prize.get("image", "")))
-        con.execute("INSERT INTO demo_openings(client_id,case_id,cost,item_name,item_value) VALUES(?,?,?,?,?)",
-                    (payload.client_id, payload.case_id, case["price"], prize["name"], prize["value"]))
+        con.execute("UPDATE demo_users SET balance=balance-? WHERE client_id=?", (total_cost, payload.client_id))
+        con.executemany("INSERT INTO demo_inventory(client_id,item_name,rarity,value,image_url) VALUES(?,?,?,?,?)",
+                        [(payload.client_id, p["name"], p["rarity"], p["value"], p.get("image", "")) for p in prizes])
+        con.executemany("INSERT INTO demo_openings(client_id,case_id,cost,item_name,item_value) VALUES(?,?,?,?,?)",
+                        [(payload.client_id, payload.case_id, case["price"], p["name"], p["value"]) for p in prizes])
         con.execute("INSERT INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",
-                    (payload.client_id, -case["price"], "case_open", f"case_{secrets.token_urlsafe(18)}", f"Открытие кейса: {case['name']}"))
+                    (payload.client_id, -total_cost, "case_open", f"case_{secrets.token_urlsafe(18)}", f"Открытие кейса {case['name']} ×{payload.count}"))
         balance = get_user_balance(con, payload.client_id)
         con.commit()
     except HTTPException:
@@ -712,8 +959,11 @@ async def demo_open_case(payload: OpenCaseRequest, request: Request):
         raise HTTPException(status_code=500, detail="Не удалось открыть демо-кейс")
     finally:
         con.close()
-    return {"ok": True, "balance": balance, "case": case["name"], "cost": case["price"],
-            "prize": {k: prize.get(k) for k in ("id", "name", "rarity", "value", "emoji", "image")}, "demo_mode": True}
+    return {"ok": True, "balance": balance, "case": case["name"], "cost": total_cost,
+            "count": payload.count,
+            "prizes": [{k: p.get(k) for k in ("id", "name", "rarity", "value", "emoji", "image")} for p in prizes],
+            "prize": {k: prizes[-1].get(k) for k in ("id", "name", "rarity", "value", "emoji", "image")},
+            "demo_mode": True}
 
 @app.get("/api/demo/cases")
 async def demo_cases():
@@ -755,8 +1005,8 @@ async def demo_upgrade(payload: UpgradeRequest, request: Request):
             raise HTTPException(status_code=404, detail="Предмет не найден в инвентаре")
         if int(source["value"]) >= int(target["value"]):
             raise HTTPException(status_code=400, detail="Цель должна быть дороже выбранного предмета")
-        # Demo chance: source/target ratio with 90% RTP factor, capped at 90%.
-        chance = min(90.0, (int(source["value"]) / int(target["value"])) * 90.0)
+        # Demo chance: source/target ratio with 70% RTP factor, capped at 90%.
+        chance = min(90.0, (int(source["value"]) / int(target["value"])) * 70.0)
         won = secrets.SystemRandom().random() * 100 < chance
         con.execute("DELETE FROM demo_inventory WHERE id=? AND client_id=?", (payload.inventory_id, payload.client_id))
         if won:
