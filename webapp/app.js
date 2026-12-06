@@ -46,7 +46,15 @@ async function refreshDemoState(){
     if(telegramUser){
       const avatar=document.getElementById("top-avatar");
       const fallback=document.getElementById("top-avatar-fallback");
-      if(avatar && telegramUser.photo_url){avatar.src=telegramUser.photo_url;avatar.hidden=false;if(fallback)fallback.hidden=true;}
+      const profilePhoto=telegramUser.photo_url || "";
+      const initials=(telegramUser.first_name || telegramUser.username || "PG").trim().slice(0,1).toUpperCase();
+      if(avatar && profilePhoto){avatar.src=profilePhoto;avatar.hidden=false;if(fallback)fallback.hidden=true;}
+      else if(fallback){fallback.hidden=false;fallback.textContent=initials;}
+      const profileAvatar=document.getElementById("profile-avatar");
+      if(profileAvatar){
+        if(profilePhoto) profileAvatar.innerHTML=`<img src="${escapeHtml(profilePhoto)}" alt="Аватар">`;
+        else profileAvatar.innerHTML=`<span>${escapeHtml(initials)}</span>`;
+      }
       const name=document.getElementById("username");
       const id=document.querySelector("#page-profile .profile-card small");
       if(name)name.textContent=telegramUser.username?`@${telegramUser.username}`:telegramUser.first_name;
@@ -528,7 +536,7 @@ async function initializeTelegramAccount(){
   }
   try{
     const auth=await api("/api/auth",{method:"POST",body:JSON.stringify({init_data:telegramInitData})});
-    clientId=auth.client_id;telegramUser=auth.user;setBalance(auth.balance);
+    clientId=auth.client_id;telegramUser={...auth.user,photo_url:tg?.initDataUnsafe?.user?.photo_url||""};setBalance(auth.balance);
     await refreshDemoState();
     await checkAdminAccess(true);
     updateStarsSummary();
