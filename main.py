@@ -63,6 +63,74 @@ UPGRADE_CATALOG = [
     {"id":"gloves-pandora","name":"★ Sport Gloves | Pandora's Box","rarity":"Rare Special","value":7000,"emoji":"🧤"},
 ]
 
+# Live CS2 item catalogue (official in-game item names/images via ByMykel dataset).
+# G values below are illustrative game values, not Steam Market quotes.
+_CS2_SKINS_CACHE = {"at": 0, "items": []}
+_CS2_CACHE_TTL = 6 * 60 * 60
+_CS2_RARITY_VALUES = {
+    "Consumer Grade": 8, "Industrial Grade": 12, "Mil-Spec Grade": 24,
+    "Restricted": 55, "Classified": 130, "Covert": 320,
+    "Contraband": 900, "Extraordinary": 650,
+}
+
+def get_cs2_skins(force=False):
+    now = time.time()
+    if _CS2_SKINS_CACHE["items"] and not force and now - _CS2_SKINS_CACHE["at"] < _CS2_CACHE_TTL:
+        return _CS2_SKINS_CACHE["items"]
+    url = "https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/skins.json"
+    req = urllib.request.Request(url, headers={"User-Agent": "PuhlyGabenMiniApp/1.2"})
+    with urllib.request.urlopen(req, timeout=18) as response:
+        raw = json.loads(response.read().decode("utf-8"))
+    items = []
+    for row in raw if isinstance(raw, list) else []:
+        image = row.get("image")
+        name = row.get("name")
+        if not image or not name:
+            continue
+        rarity_obj = row.get("rarity") or {}
+        rarity = str(rarity_obj.get("name") or "Mil-Spec Grade")
+        value = _CS2_RARITY_VALUES.get(rarity, 24)
+        items.append({"id": str(row.get("id") or name), "name": str(name),
+                      "rarity": rarity, "value": value, "image": image,
+                      "rarity_color": str(rarity_obj.get("color") or "#4b69ff")})
+    if not items:
+        raise RuntimeError("CS2 catalogue returned no usable skins")
+    _CS2_SKINS_CACHE.update({"at": now, "items": items})
+    return items
+
+_CS2_CRATES_CACHE = {"at": 0, "items": []}
+def get_cs2_crates():
+    now = time.time()
+    if _CS2_CRATES_CACHE["items"] and now - _CS2_CRATES_CACHE["at"] < _CS2_CACHE_TTL:
+        return _CS2_CRATES_CACHE["items"]
+    url = "https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/crates.json"
+    req = urllib.request.Request(url, headers={"User-Agent": "PuhlyGabenMiniApp/1.2"})
+    with urllib.request.urlopen(req, timeout=18) as response:
+        raw = json.loads(response.read().decode("utf-8"))
+    items = [{"id": str(x.get("id", "")), "name": str(x.get("name", "")), "image": str(x.get("image", ""))}
+             for x in raw if x.get("name") and x.get("image") and "case" in str(x.get("name", "")).lower()]
+    _CS2_CRATES_CACHE.update({"at": now, "items": items})
+    return items
+
+def choose_cs2_prize():
+    try:
+        items = get_cs2_skins()
+        # Weighted toward common items; rare items remain possible.
+        pool = [x for x in items if x["rarity"] in ("Consumer Grade", "Industrial Grade", "Mil-Spec Grade", "Restricted", "Classified", "Covert", "Extraordinary", "Contraband")]
+        if not pool:
+            pool = items
+        weights = []
+        for item in pool:
+            rarity = item["rarity"]
+            weights.append({"Consumer Grade": 34, "Industrial Grade": 27, "Mil-Spec Grade": 22,
+                            "Restricted": 11, "Classified": 4, "Covert": 1.5,
+                            "Extraordinary": .35, "Contraband": .05}.get(rarity, 1))
+        chosen = secrets.SystemRandom().choices(pool, weights=weights, k=1)[0]
+        return {"id": chosen["id"], "name": chosen["name"], "rarity": chosen["rarity"],
+                "value": chosen["value"], "image": chosen["image"], "emoji": ""}
+    except Exception as exc:
+        raise RuntimeError("CS2 skin source unavailable") from exc
+
 # Steam Store search is public. Prices are displayed as Steam reference prices only;
 # this prototype does not sell keys or process purchases.
 STEAM_COUNTRY = os.getenv("STEAM_COUNTRY", "de").strip().lower() or "de"
@@ -193,6 +261,9 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL,
             item_name TEXT NOT NULL, rarity TEXT NOT NULL, value INTEGER NOT NULL,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        inventory_columns = {row[1] for row in con.execute("PRAGMA table_info(demo_inventory)").fetchall()}
+        if "image_url" not in inventory_columns:
+            con.execute("ALTER TABLE demo_inventory ADD COLUMN image_url TEXT NOT NULL DEFAULT ''")
         con.execute("""CREATE TABLE IF NOT EXISTS demo_openings (
             id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL,
             case_id TEXT NOT NULL, cost INTEGER NOT NULL, item_name TEXT NOT NULL,
@@ -587,7 +658,7 @@ async def demo_state(client_id: str, request: Request):
         ensure_user(con, client_id)
         user = con.execute("SELECT balance FROM demo_users WHERE client_id=?", (client_id,)).fetchone()
         inventory = con.execute(
-            "SELECT id, item_name, rarity, value, created_at FROM demo_inventory WHERE client_id=? ORDER BY id DESC LIMIT 100",
+            "SELECT id, item_name, rarity, value, image_url, created_at FROM demo_inventory WHERE client_id=? ORDER BY id DESC LIMIT 100",
             (client_id,)
         ).fetchall()
         owned_games = con.execute(
@@ -613,7 +684,10 @@ async def demo_open_case(payload: OpenCaseRequest, request: Request):
     case = CASES.get(payload.case_id)
     if not case:
         raise HTTPException(status_code=404, detail="Кейс не найден")
-    prize = weighted_prize()
+    try:
+        prize = choose_cs2_prize()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Каталог скинов CS2 временно недоступен. Попробуй позже.") from exc
     con = connect()
     try:
         con.execute("BEGIN IMMEDIATE")
@@ -622,8 +696,8 @@ async def demo_open_case(payload: OpenCaseRequest, request: Request):
         if user["balance"] < case["price"]:
             raise HTTPException(status_code=400, detail="Недостаточно демо-баланса")
         con.execute("UPDATE demo_users SET balance=balance-? WHERE client_id=?", (case["price"], payload.client_id))
-        con.execute("INSERT INTO demo_inventory(client_id,item_name,rarity,value) VALUES(?,?,?,?)",
-                    (payload.client_id, prize["name"], prize["rarity"], prize["value"]))
+        con.execute("INSERT INTO demo_inventory(client_id,item_name,rarity,value,image_url) VALUES(?,?,?,?,?)",
+                    (payload.client_id, prize["name"], prize["rarity"], prize["value"], prize.get("image", "")))
         con.execute("INSERT INTO demo_openings(client_id,case_id,cost,item_name,item_value) VALUES(?,?,?,?,?)",
                     (payload.client_id, payload.case_id, case["price"], prize["name"], prize["value"]))
         con.execute("INSERT INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",
@@ -639,16 +713,34 @@ async def demo_open_case(payload: OpenCaseRequest, request: Request):
     finally:
         con.close()
     return {"ok": True, "balance": balance, "case": case["name"], "cost": case["price"],
-            "prize": {k: prize[k] for k in ("name", "rarity", "value", "emoji")}, "demo_mode": True}
+            "prize": {k: prize.get(k) for k in ("id", "name", "rarity", "value", "emoji", "image")}, "demo_mode": True}
+
+@app.get("/api/demo/cases")
+async def demo_cases():
+    import asyncio
+    try:
+        crates = await asyncio.to_thread(get_cs2_crates)
+        return {"items": crates[:80], "source": "ByMykel CSGO-API"}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Изображения кейсов CS2 временно недоступны") from exc
 
 @app.get("/api/demo/catalog")
 async def demo_catalog():
-    return {"items": UPGRADE_CATALOG, "demo_mode": True}
+    import asyncio
+    try:
+        items = await asyncio.to_thread(get_cs2_skins)
+        return {"items": items, "source": "ByMykel CSGO-API", "demo_mode": True,
+                "value_note": "G values are illustrative rarity tiers, not live market prices."}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Каталог CS2 временно недоступен. Попробуй обновить страницу.") from exc
 
 @app.post("/api/demo/upgrade")
 async def demo_upgrade(payload: UpgradeRequest, request: Request):
     require_telegram_user(request, payload.client_id)
-    target = next((x for x in UPGRADE_CATALOG if x["id"] == payload.target_id), None)
+    try:
+        target = next((x for x in get_cs2_skins() if x["id"] == payload.target_id), None)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Каталог CS2 временно недоступен") from exc
     if target is None:
         raise HTTPException(status_code=404, detail="Целевой предмет не найден")
     con = connect()
@@ -656,7 +748,7 @@ async def demo_upgrade(payload: UpgradeRequest, request: Request):
         con.execute("BEGIN IMMEDIATE")
         ensure_user(con, payload.client_id)
         source = con.execute(
-            "SELECT id,item_name,rarity,value FROM demo_inventory WHERE id=? AND client_id=?",
+            "SELECT id,item_name,rarity,value,image_url FROM demo_inventory WHERE id=? AND client_id=?",
             (payload.inventory_id, payload.client_id)
         ).fetchone()
         if source is None:
@@ -669,13 +761,13 @@ async def demo_upgrade(payload: UpgradeRequest, request: Request):
         con.execute("DELETE FROM demo_inventory WHERE id=? AND client_id=?", (payload.inventory_id, payload.client_id))
         if won:
             con.execute(
-                "INSERT INTO demo_inventory(client_id,item_name,rarity,value) VALUES(?,?,?,?)",
-                (payload.client_id, target["name"], target["rarity"], target["value"])
+                "INSERT INTO demo_inventory(client_id,item_name,rarity,value,image_url) VALUES(?,?,?,?,?)",
+                (payload.client_id, target["name"], target["rarity"], target["value"], target.get("image", ""))
             )
         balance = get_user_balance(con, payload.client_id)
         if won:
             new_item = con.execute(
-                "SELECT id,item_name,rarity,value FROM demo_inventory WHERE client_id=? ORDER BY id DESC LIMIT 1",
+                "SELECT id,item_name,rarity,value,image_url FROM demo_inventory WHERE client_id=? ORDER BY id DESC LIMIT 1",
                 (payload.client_id,)
             ).fetchone()
         else:
