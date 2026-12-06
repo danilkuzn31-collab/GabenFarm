@@ -6,13 +6,10 @@ const CASES = {
   premium:{name:"Премиум",price:100}, secret:{name:"Тайный",price:250},
   dragon:{name:"Драконий",price:500}, legend:{name:"Легенда",price:1000}
 };
-const clientKey = "puhly_gaben_demo_client";
-let clientId = localStorage.getItem(clientKey);
-if (!clientId) {
-  clientId = "pg_" + crypto.randomUUID().replaceAll("-","");
-  localStorage.setItem(clientKey, clientId);
-}
-let demoBalance = 100;
+const telegramInitData = tg?.initData || "";
+let clientId = null;
+let telegramUser = null;
+let demoBalance = 0;
 let selectedCase = "";
 let opening = false;
 let inventory = [];
@@ -33,8 +30,8 @@ function setBalance(v){
 }
 async function api(url, options={}) {
   const response = await fetch(url, {
-    headers: {"Content-Type":"application/json", ...(options.headers||{})},
-    ...options
+    ...options,
+    headers: {"Content-Type":"application/json", ...(telegramInitData ? {"X-Telegram-Init-Data":telegramInitData} : {}), ...(options.headers||{})}
   });
   const data = await response.json().catch(()=>({detail:"Ошибка ответа сервера"}));
   if(!response.ok) throw new Error(data.detail || "Ошибка запроса");
@@ -44,11 +41,18 @@ async function refreshDemoState(){
   try {
     const state=await api(`/api/demo/state?client_id=${encodeURIComponent(clientId)}`);
     setBalance(state.balance);
+    if(telegramUser){
+      const name=document.getElementById("username");
+      const id=document.querySelector("#page-profile .profile-card small");
+      if(name)name.textContent=telegramUser.username?`@${telegramUser.username}`:telegramUser.first_name;
+      if(id)id.textContent=`Telegram ID: ${telegramUser.id}`;
+    }
     inventory = state.inventory || [];
     renderInventory(inventory);
     renderUpgradeInventory();
     renderOwnedGames(state.owned_games || []);
     renderPurchaseHistory(state.purchase_history || []);
+    renderBalanceTransactions(state.transactions || []);
     renderSteamGames(lastSteamItems);
     const shopBalance=document.getElementById("shop-balance-value");
     if(shopBalance)shopBalance.textContent=`${state.balance} G`;
@@ -77,6 +81,7 @@ function showPage(name){
   document.querySelectorAll(".nav-btn").forEach(b=>b.classList.toggle("active",b.dataset.page===name));
   window.scrollTo({top:0,behavior:"smooth"});
   if(name==="profile" || name==="upgrade") refreshDemoState();
+  if(name==="profile") loadAdminPanel();
 }
 document.querySelectorAll("[data-page]").forEach(b=>b.addEventListener("click",()=>showPage(b.dataset.page)));
 
@@ -263,8 +268,7 @@ document.getElementById("random-btn").addEventListener("click",()=>{
   const cards=["Пока нет выигрыша","Сюрприз!","Попробуй ещё раз","Тебе выпала удача!"];
   document.getElementById("random-copy").textContent=cards[Math.floor(Math.random()*cards.length)]+" — демонстрационный режим.";
 });
-refreshDemoState();
-
+// Telegram account initialization runs after all UI functions are declared.
 
 // Stage 5 — real Steam catalog preview (purchase is intentionally disabled).
 const steamGrid = document.getElementById("steam-game-grid");
@@ -355,4 +359,112 @@ loadSteamStore();
 document.querySelectorAll(".nav-btn, .game-card, .loot-card").forEach(el=>{
   el.addEventListener("click",()=>{try{tg?.HapticFeedback?.selectionChanged?.()}catch(_){}});
 });
-document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshDemoState()});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&clientId)refreshDemoState()});
+
+
+// Telegram Stars top-up: 1 Star = 15 G, exactly as shown in the supplied reference.
+const STARS_RATE = 15;
+let selectedStars = 250;
+const starsPackages = [50,100,250,500,1000,2500];
+const starsAmountInput = document.getElementById("stars-custom-amount");
+const starsPayButton = document.getElementById("stars-pay-button");
+const starsSummary = document.getElementById("stars-summary");
+function formatInt(n){return Number(n).toLocaleString("ru-RU");}
+function currentStarsAmount(){
+  const raw=starsAmountInput?.value?.trim()||"";
+  return raw!==""?Math.floor(Number(raw)):selectedStars;
+}
+function updateStarsSummary(){
+  const amount=currentStarsAmount();
+  const valid=Number.isInteger(amount)&&amount>=1&&amount<=10000;
+  const credit=valid?amount*STARS_RATE:0;
+  if(starsSummary)starsSummary.innerHTML=valid?`${formatInt(amount*STARS_RATE)} G <span>+ 0 G</span> = <b>${formatInt(credit)} G</b>`:"Укажи количество от 1 до 10 000 ⭐";
+  if(starsPayButton){starsPayButton.disabled=!valid||!clientId;starsPayButton.textContent=valid?`Оплатить ${formatInt(amount)} ⭐`:"Укажи количество ⭐";}
+  document.querySelectorAll("[data-stars-package]").forEach(b=>b.classList.toggle("selected",!starsAmountInput?.value&&Number(b.dataset.starsPackage)===selectedStars));
+}
+document.querySelectorAll("[data-stars-package]").forEach(button=>button.addEventListener("click",()=>{
+  selectedStars=Number(button.dataset.starsPackage);if(starsAmountInput)starsAmountInput.value="";updateStarsSummary();
+}));
+starsAmountInput?.addEventListener("input",()=>{if(starsAmountInput.value)document.querySelectorAll("[data-stars-package]").forEach(b=>b.classList.remove("selected"));updateStarsSummary();});
+starsPayButton?.addEventListener("click",async()=>{
+  const stars=currentStarsAmount();
+  if(!clientId||!telegramInitData){alert("Открой Mini App через Telegram.");return;}
+  starsPayButton.disabled=true;starsPayButton.textContent="Создаём счёт…";
+  try{
+    const result=await api("/api/stars/create-invoice",{method:"POST",body:JSON.stringify({stars,promo_code:document.getElementById("stars-promo")?.value.trim()||""})});
+    if(tg?.openInvoice){
+      tg.openInvoice(result.invoice_url,async(status)=>{
+        if(status==="paid"){
+          starsPayButton.textContent="Проверяем зачисление…";
+          for(let i=0;i<5;i++){await new Promise(r=>setTimeout(r,900));await refreshDemoState();}
+          const msg=document.getElementById("stars-payment-status");if(msg)msg.textContent=`Оплата подтверждена. Начислено ${formatInt(result.credit_g)} G.`;
+        }else if(status==="failed"){
+          const msg=document.getElementById("stars-payment-status");if(msg)msg.textContent="Платёж не прошёл. Попробуй ещё раз.";
+        }else if(status==="cancelled"){
+          const msg=document.getElementById("stars-payment-status");if(msg)msg.textContent="Оплата отменена.";
+        }
+        updateStarsSummary();
+      });
+    }else{
+      window.location.href=result.invoice_url;
+    }
+  }catch(error){
+    const msg=document.getElementById("stars-payment-status");if(msg)msg.textContent=error.message;
+    updateStarsSummary();
+  }
+});
+updateStarsSummary();
+
+
+function renderBalanceTransactions(items){
+  const root=document.getElementById("balance-transactions");if(!root)return;
+  if(!items.length){root.innerHTML="<small>Операций пока нет.</small>";return;}
+  root.innerHTML=items.map(x=>{const amount=Number(x.amount_g)||0;const sign=amount>0?"+":"";const cls=amount>=0?"positive":"negative";return `<div class="transaction-row"><span><b>${escapeHtml(x.description||x.kind||"Операция")}</b><small>${escapeHtml(x.created_at||"")}</small></span><strong class="${cls}">${sign}${amount.toLocaleString("ru-RU")} G</strong></div>`;}).join("");
+}
+async function loadAdminPanel(){
+  const panel=document.getElementById("admin-panel");if(!panel)return;
+  try{
+    const me=await api("/api/admin/me");if(!me.is_admin)return;
+    panel.hidden=false;
+    const data=await api("/api/admin/overview");
+    const stats=document.getElementById("admin-stats");
+    stats.innerHTML=[["Пользователи",data.users],["Баланс пользователей",`${Number(data.total_balance_g).toLocaleString("ru-RU")} G`],["Зачислено через Stars",`${Number(data.stars_credited_g).toLocaleString("ru-RU")} G`],["Оплачено счетов",data.paid_invoices],["Ожидают оплаты",data.pending_invoices]].map(([a,b])=>`<div class="admin-stat"><small>${a}</small><b>${b}</b></div>`).join("");
+  }catch(e){console.warn("Admin panel unavailable",e);}
+}
+async function searchAdminUsers(){
+  const q=document.getElementById("admin-user-query")?.value.trim()||"";
+  const root=document.getElementById("admin-users");if(!root)return;
+  try{const data=await api(`/api/admin/users?q=${encodeURIComponent(q)}`);root.innerHTML=data.users.length?data.users.map(u=>`<div class="admin-user"><span>${escapeHtml(u.client_id)}<small> · ${u.tx_count} операций</small></span><b>${Number(u.balance).toLocaleString("ru-RU")} G</b></div>`).join(""):"<small>Пользователи не найдены.</small>";}catch(e){root.textContent=e.message;}
+}
+document.getElementById("admin-user-search")?.addEventListener("click",searchAdminUsers);
+document.getElementById("admin-adjust")?.addEventListener("click",async()=>{
+  const status=document.getElementById("admin-status");
+  const rawId=document.getElementById("admin-target-id")?.value.trim()||"";
+  const client_id=rawId.startsWith("tg_")?rawId:`tg_${rawId}`;
+  const amount_g=Number(document.getElementById("admin-amount")?.value);
+  const reason=document.getElementById("admin-reason")?.value.trim()||"";
+  if(!/^tg_[0-9]{5,15}$/.test(client_id)||!Number.isInteger(amount_g)||amount_g===0||reason.length<3){status.textContent="Проверь Telegram ID, сумму и причину.";return;}
+  try{const result=await api("/api/admin/balance",{method:"POST",body:JSON.stringify({client_id,amount_g,reason})});status.textContent=`Готово. Новый баланс: ${result.balance} G.`;await loadAdminPanel();await searchAdminUsers();}catch(e){status.textContent=e.message;}
+});
+
+async function initializeTelegramAccount(){
+  if(!telegramInitData){
+    const status=document.getElementById("stars-payment-status");
+    if(status)status.textContent="Для пополнения открой Mini App из Telegram-бота.";
+    const out=document.getElementById("case-result");
+    if(out)out.textContent="Открой приложение через Telegram, чтобы загрузить свой профиль.";
+    return;
+  }
+  try{
+    const auth=await api("/api/auth",{method:"POST",body:JSON.stringify({init_data:telegramInitData})});
+    clientId=auth.client_id;telegramUser=auth.user;setBalance(auth.balance);
+    await refreshDemoState();
+    await loadAdminPanel();
+    updateStarsSummary();
+  }catch(error){
+    const status=document.getElementById("stars-payment-status");
+    if(status)status.textContent=error.message;
+    console.error("Telegram authentication failed",error);
+  }
+}
+initializeTelegramAccount();

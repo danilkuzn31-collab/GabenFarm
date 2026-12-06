@@ -18,7 +18,7 @@
 
   <section class="wallet-strip">
     <button class="deposit-btn" data-page="deposit">Пополнить</button>
-    <div class="balance"><span class="coin">G</span><b id="balance">100</b></div>
+    <div class="balance"><span class="coin">G</span><b id="balance">0</b></div>
     <button class="mini-icon" data-page="profile" aria-label="Профиль">👤</button>
     <button class="mini-icon" data-page="profile" aria-label="Инвентарь">🎒</button>
   </section>
@@ -108,7 +108,7 @@
     <section class="page" id="page-tasks"><div class="page-title">▤ Задания</div><div class="empty-state">📋<b>Заданий пока нет</b><small>Здесь будут задания и награды.</small></div></section>
     <section class="page" id="page-shop">
       <div class="page-title">🛍️ Магазин <small>Каталог компьютерных игр Steam</small></div>
-      <div class="shop-balance"><span>Твой баланс</span><b id="shop-balance-value">100 G</b></div>
+      <div class="shop-balance"><span>Твой баланс</span><b id="shop-balance-value">0 G</b></div>
       <div class="store-search-row"><input id="steam-search" type="search" placeholder="Найти игру в Steam…"><button id="steam-search-btn">Найти</button></div>
       <div class="store-categories" id="steam-categories">
         <button class="active" data-query="popular">Популярное</button><button data-query="top sellers">Топ продаж</button><button data-query="new releases">Новинки</button><button data-query="RPG">RPG</button><button data-query="action">Экшен</button><button data-query="strategy">Стратегии</button><button data-query="simulation">Симуляторы</button>
@@ -118,12 +118,39 @@
       <div class="store-note">Покупки работают только в демо-балансе G. Реальная лицензия Steam после оплаты не выдаётся.</div>
     </section>
     <section class="page" id="page-friends"><div class="page-title">👥 Друзья</div><div class="empty-state">🤝<b>Приглашай друзей</b><small>Твоя реферальная ссылка появится после подключения Telegram.</small></div><button class="primary-btn">Скопировать ссылку</button></section>
-    <section class="page" id="page-profile"><div class="page-title">👤 Профиль</div><div class="profile-card"><div class="avatar">👤</div><b id="username">Игрок</b><small>ID: demo</small><div class="profile-balance">100 G</div></div><div class="profile-menu"><button>🎒 Инвентарь <span>›</span></button><button>📊 Статистика <span>›</span></button><button data-page="deposit">💳 Пополнение <span>›</span></button><button>⚙️ Настройки <span>›</span></button></div>
+    <section class="page" id="page-profile"><div class="page-title">👤 Профиль</div><div class="profile-card"><div class="avatar">👤</div><b id="username">Игрок</b><small>ID: demo</small><div class="profile-balance">0 G</div></div><div class="profile-menu"><button>🎒 Инвентарь <span>›</span></button><button>📊 Статистика <span>›</span></button><button data-page="deposit">💳 Пополнение <span>›</span></button><button>⚙️ Настройки <span>›</span></button></div>
       <div class="panel"><b>Мой инвентарь CS2</b><div id="inventory-list" class="inventory-list"><small>Предметы появятся после открытия демо-кейса.</small></div></div>
       <div class="panel"><b>Мои игры Steam</b><div id="owned-games-list" class="owned-games-list"><small>Купленные в демо-магазине игры появятся здесь.</small></div></div>
       <div class="panel"><b>История покупок</b><div id="game-purchase-history" class="purchase-history"><small>Покупок пока нет.</small></div></div>
+      <div class="panel"><b>История операций</b><div id="balance-transactions" class="purchase-history"><small>Операций пока нет.</small></div></div>
+      <section id="admin-panel" class="admin-panel" hidden>
+        <div class="page-title">🛠️ Админ-панель</div>
+        <div class="admin-stats" id="admin-stats"></div>
+        <div class="panel"><b>Найти пользователя</b><div class="admin-search"><input id="admin-user-query" inputmode="numeric" placeholder="Telegram ID"><button id="admin-user-search">Найти</button></div><div id="admin-users" class="admin-users"></div></div>
+        <div class="panel"><b>Изменить баланс</b><label class="admin-field">Telegram ID<input id="admin-target-id" inputmode="numeric" placeholder="Например, 123456789"></label><label class="admin-field">Сумма G (плюс или минус)<input id="admin-amount" type="number" step="1" placeholder="1000 или -500"></label><label class="admin-field">Причина операции<input id="admin-reason" maxlength="160" placeholder="Например, компенсация"></label><button class="primary-btn" id="admin-adjust">Применить изменение</button><div id="admin-status" class="store-status"></div></div>
+      </section>
     </section>
-    <section class="page" id="page-deposit"><div class="page-title">💳 Пополнение</div><div class="deposit-hero">⭐<b>Пополнение баланса</b><small>Платёжные способы подключим на следующем этапе</small></div><div class="package-grid"><button>100 G<small>Telegram Stars</small></button><button>500 G<small>Telegram Stars</small></button><button>1 000 G<small>Telegram Stars</small></button><button>2 500 G<small>Telegram Stars</small></button></div></section>
+    <section class="page" id="page-deposit">
+      <div class="page-title">💳 Пополнение баланса</div>
+      <div class="stars-panel">
+        <button class="stars-provider" type="button"><span class="stars-big">★</span><b>Telegram Stars</b><small>TELEGRAM</small></button>
+        <div class="stars-label">СКОЛЬКО ЗВЁЗД</div>
+        <div class="stars-packages">
+          <button data-stars-package="50"><b>⭐ 50</b><small>750 🟡</small></button>
+          <button data-stars-package="100"><b>⭐ 100</b><small>1.500 🟡</small></button>
+          <button data-stars-package="250" class="selected"><i>ХИТ</i><b>⭐ 250</b><small>3.750 🟡</small></button>
+          <button data-stars-package="500"><b>⭐ 500</b><small>7.500 🟡</small></button>
+          <button data-stars-package="1000"><b>⭐ 1.000</b><small>15.000 🟡</small></button>
+          <button data-stars-package="2500"><b>⭐ 2.500</b><small>37.500 🟡</small></button>
+        </div>
+        <label class="stars-custom"><span>⭐</span><input id="stars-custom-amount" type="number" min="1" max="10000" step="1" placeholder="Своё количество звёзд"></label>
+        <div class="stars-summary" id="stars-summary">3.750 G + 0 G = <b>3.750 G</b></div>
+        <label class="stars-label promo-label" for="stars-promo">ПРОМОКОД:</label>
+        <input id="stars-promo" class="stars-promo" type="text" maxlength="40" placeholder="Введите промокод">
+        <button class="stars-pay" id="stars-pay-button" type="button">Оплатить 250 ⭐</button>
+        <div class="stars-payment-status" id="stars-payment-status">Курс: 1 ⭐ = 15 G. Зачисление после подтверждения платежа Telegram.</div>
+      </div>
+    </section>
   </main>
 
   <nav class="bottom-nav">

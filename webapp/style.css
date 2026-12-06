@@ -175,3 +175,33 @@ button:disabled{opacity:.48;filter:saturate(.6);cursor:not-allowed}
 @keyframes orbit{to{transform:rotate(360deg)}}
 .mystery-card{box-shadow:0 0 25px #ffc13d25,inset 0 0 25px #ffc13d15;animation:floatArt 3s ease-in-out infinite}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important}}
+
+
+/* STAGE 8 — Telegram Stars checkout, visual language matched to the supplied screen */
+.stars-panel{position:relative;padding:16px 13px 18px;border-radius:22px;background:radial-gradient(ellipse at 50% 20%,#62517b 0%,#344b73 48%,#263d5e 75%,#39415a 100%);box-shadow:0 12px 32px #0006,inset 0 1px #ffffff20;overflow:hidden}
+.stars-panel:before{content:"";position:absolute;inset:0;background:radial-gradient(circle at 12% 45%,#e0a45b33,transparent 28%),radial-gradient(circle at 88% 84%,#e5a84c33,transparent 30%);pointer-events:none}
+.stars-provider{position:relative;width:100%;height:112px;margin:12px 0 24px;border:2px solid #ffc13d;border-radius:18px;background:linear-gradient(120deg,#5b5369aa,#283d61dd);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px}
+.stars-big{font-size:45px;line-height:48px;color:#ffca47;text-shadow:0 2px #fff,0 0 14px #ffcf5b66}
+.stars-provider b{font-size:14px;font-weight:950}.stars-provider small{font-size:8px;color:#4cc2ff;margin-top:5px}
+.stars-label{position:relative;display:block;margin:0 0 12px;color:#fff;font-size:12px;font-weight:950;letter-spacing:.1px}
+.stars-packages{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.stars-packages button{position:relative;min-width:0;min-height:77px;padding:10px 8px;border:1px solid #35445c;border-radius:17px;background:linear-gradient(145deg,#17263b,#101b2c);color:#fff;text-align:left;display:flex;flex-direction:column;justify-content:center;gap:8px;transition:transform .16s,border-color .16s,box-shadow .16s}
+.stars-packages button:active{transform:scale(.97)}
+.stars-packages button b{font-size:17px;white-space:nowrap;letter-spacing:-.4px}.stars-packages button small{font-size:12px;color:#ffb629;font-weight:950;white-space:nowrap}
+.stars-packages button.selected{border:2px solid #ffc13d;background:linear-gradient(145deg,#3b4650,#182638);box-shadow:0 0 17px #ffc13d22}
+.stars-packages button i{position:absolute;right:5px;top:-10px;padding:4px 7px;border-radius:7px;background:#42c7f5;color:#07233a;font-size:8px;font-style:normal;font-weight:1000}
+.stars-custom{position:relative;display:flex;align-items:center;gap:12px;margin-top:10px;padding:0 13px;height:53px;border-radius:14px;background:#111a2a;border:1px solid #273951;color:#ffc13d}
+.stars-custom span{font-size:19px}.stars-custom input{width:100%;min-width:0;border:0;outline:0;background:transparent;color:#fff;font:inherit;font-size:12px}.stars-custom input::placeholder{color:#8794a8}
+.stars-summary{position:relative;margin-top:9px;min-height:51px;border-radius:14px;background:#101a2b;display:flex;align-items:center;justify-content:center;gap:5px;color:#fff;font-size:12px}.stars-summary span{color:#40bfff}.stars-summary b{font-weight:950}.promo-label{margin-top:24px;margin-bottom:12px}
+.stars-promo{position:relative;width:100%;height:52px;padding:0 14px;border:1px solid #263a55;border-radius:13px;background:#111a2a;color:#fff;outline:0;font:inherit;font-size:13px}
+.stars-promo:focus,.stars-custom:focus-within{border-color:#ffc13d;box-shadow:0 0 0 2px #ffc13d22}
+.stars-pay{position:relative;width:100%;min-height:52px;margin-top:25px;border:0;border-radius:13px;background:linear-gradient(100deg,#ffcf42,#f4ae22);color:#241b0b;font-size:14px;font-weight:1000;box-shadow:0 5px 16px #f4ae2233;transition:transform .15s,filter .15s}
+.stars-pay:active{transform:scale(.985)}.stars-pay:disabled{opacity:.55;filter:saturate(.6)}
+.stars-payment-status{position:relative;margin-top:10px;text-align:center;color:#d0d9e8;font-size:9px;line-height:1.45;min-height:18px}
+@media(max-width:360px){.stars-packages button{padding:8px 6px}.stars-packages button b{font-size:15px}.stars-packages button small{font-size:10px}.stars-panel{padding-left:10px;padding-right:10px}}
+
+/* Stage 9 — ledger and protected admin panel */
+.transaction-row{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid #263955;font-size:10px}
+.transaction-row span{display:flex;min-width:0;flex-direction:column;gap:4px}
+.transaction-row b{color:#eef3fc;overflow-wrap:anywhere}.transaction-row small{color:#8194af;font-size:8px}.transaction-row strong{white-space:nowrap;font-size:10px}.transaction-row .positive{color:#54d69a}.transaction-row .negative{color:#ff8585}
+.admin-panel{margin-top:14px;padding-top:12px;border-top:1px solid #344966}.admin-panel[hidden]{display:none}.admin-stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}.admin-stat{padding:11px;border:1px solid #304766;border-radius:10px;background:#14243b}.admin-stat small,.admin-stat b{display:block}.admin-stat small{color:#91a5c4;font-size:9px}.admin-stat b{margin-top:5px;color:#ffc13d;font-size:17px}.admin-search{display:flex;gap:7px;margin:9px 0}.admin-search input,.admin-field input{width:100%;min-width:0;background:#0b1525;border:1px solid #304766;border-radius:8px;color:#eef4ff;padding:10px;font-size:11px}.admin-search button{border:0;border-radius:8px;padding:0 13px;background:#ffc13d;color:#241a08;font-weight:900}.admin-field{display:block;color:#9eb0ca;font-size:9px;margin:10px 0}.admin-field input{display:block;margin-top:5px}.admin-users{display:flex;flex-direction:column;gap:7px}.admin-user{padding:9px;border-radius:8px;background:#0e1b2e;border:1px solid #2c4362;font-size:10px;display:flex;justify-content:space-between;gap:8px}.admin-user b{color:#ffc13d}
