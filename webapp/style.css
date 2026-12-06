@@ -482,3 +482,71 @@ body{background:radial-gradient(ellipse at 50% -15%,#18345b 0,#091426 42%,#060d1
 .home-showcase-reference button:focus-visible,.bottom-nav button:focus-visible,.primary-btn:focus-visible,.secondary-btn:focus-visible{outline:2px solid #ffd36b;outline-offset:2px}
 @media(max-width:380px){.home-main-cases{min-height:202px}.home-side-stack{gap:8px}.home-top-grid{gap:8px}.home-random-wide{min-height:100px}.home-bottom-grid .home-feature{min-height:100px}}
 @media(min-width:600px){.home-main-cases{min-height:280px}.home-random-wide{min-height:145px}}
+
+
+/* VISUAL UPDATE 17 — coherent header, image-safe home tiles and premium game surfaces */
+.reference-topbar{
+  position:relative;isolation:isolate;overflow:hidden;height:68px;
+  grid-template-columns:minmax(0,1fr) minmax(112px,1.05fr) 30px 48px;
+  gap:8px;margin:0 -10px 12px;padding:0 10px;
+  border-bottom:1px solid rgba(108,158,255,.28);
+  background:#061126 url('/static/media/header-premium.jpg') center/100% 100% no-repeat;
+  box-shadow:0 8px 24px #0008;
+}
+.reference-topbar:before{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(90deg,rgba(3,9,22,.20),rgba(3,9,22,.08) 44%,rgba(3,9,22,.88) 72%,rgba(3,9,22,.72));}
+.brand-art-wrap{display:none!important}
+.wallet-pill{grid-column:2;height:40px;max-width:100%;background:rgba(5,16,37,.88);border-color:rgba(151,181,255,.36);backdrop-filter:blur(10px)}
+.header-bell{grid-column:3;color:#b9c9ff}
+.header-avatar{grid-column:4;width:46px;height:42px;background:rgba(5,16,37,.82);border-color:rgba(151,181,255,.4);backdrop-filter:blur(10px)}
+.home-showcase-reference{gap:10px;margin:4px 0 18px}
+.home-top-grid{grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr);gap:9px;align-items:stretch}
+.home-main-cases{aspect-ratio:574/494;min-height:0;background-size:100% 100%!important;background-position:center!important}
+.home-side-stack{grid-template-rows:1fr 1fr;gap:9px;min-height:0}
+.home-side-stack>button{min-height:0;background-size:100% 100%!important;background-position:center!important}
+.home-side-mines{background-image:url('/static/media/mines.jpg')!important}
+.home-side-upgrade{background-image:url('/static/media/upgrade.jpg')!important}
+.home-random-wide{aspect-ratio:414/170;min-height:0;background-image:url('/static/media/random.jpg')!important;background-size:100% 100%!important;background-position:center!important}
+.home-bottom-grid{gap:9px}
+.home-bottom-grid .home-feature{aspect-ratio:366/245;min-height:0;background-size:100% 100%!important;background-position:center!important}
+.home-giveaway{background-image:url('/static/media/banner-giveaway.jpg')!important}
+.home-race{background-image:url('/static/media/banner-race.jpg')!important}
+.home-showcase-reference .tile-caption,.home-showcase-reference .tile-subcaption{display:none!important}
+.home-showcase-reference button{border:1px solid rgba(144,184,255,.28);border-radius:16px;box-shadow:0 9px 24px #0008,inset 0 0 0 1px #ffffff0b}
+/* Case catalog: individual cards, consistent image stage and clean spacing. */
+.case-grid{gap:11px!important}
+.loot-card{position:relative;overflow:hidden;min-width:0;padding:10px 9px 12px!important;border:1px solid rgba(112,157,226,.28)!important;border-radius:17px!important;background:linear-gradient(155deg,#142c50,#09172d 72%)!important;box-shadow:0 9px 22px #0006,inset 0 1px #ffffff0a!important;text-align:left!important}
+.loot-card:after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,transparent 42%,rgba(2,8,20,.48))}
+.loot-art{height:112px!important;display:grid;place-items:center;margin:-1px -1px 9px!important;border-radius:12px!important;background:radial-gradient(ellipse at 50% 65%,rgba(50,127,255,.25),transparent 68%),linear-gradient(145deg,#193a68,#0a1830)!important;overflow:hidden}
+.loot-art img{width:100%!important;height:100%!important;object-fit:contain!important;filter:drop-shadow(0 9px 9px #0008);transform:scale(1.05)}
+.loot-card>b,.loot-card>small{position:relative;z-index:1}.loot-card>b{display:block;font-size:13px!important;font-weight:900;letter-spacing:.1px}.loot-card>small{display:block;margin-top:5px;color:#a9c5ed!important;font-size:11px!important}
+/* Upgrade: distinct source/target stages and catalog surfaces. */
+.upgrade-stage{padding:18px!important;border-radius:22px!important;background:radial-gradient(ellipse at 50% 0%,#264a79,#102441 52%,#08172c)!important;border-color:rgba(115,167,245,.35)!important}
+.upgrade-ring{border-color:#f5c45b!important;box-shadow:0 0 28px rgba(245,190,69,.22),inset 0 0 24px rgba(245,190,69,.12)!important}
+.upgrade-picker{border-radius:17px!important;background:linear-gradient(155deg,#122b4d,#08162b)!important;border-color:rgba(116,158,220,.3)!important}
+.upgrade-picker .skin-item{transition:transform .16s,border-color .16s,box-shadow .16s}
+.upgrade-picker .skin-item:active{transform:scale(.97)}
+.catalog-filter input,.catalog-filter select{min-height:40px;border-radius:10px!important;background:#07152a!important;border-color:#2b4d7b!important;color:#eef5ff!important}
+/* Mines: board and controls feel like one game console. */
+.mines-board{gap:8px!important;padding:11px!important;border-radius:20px!important;background:linear-gradient(145deg,#18385d,#08172c)!important;border-color:rgba(106,159,230,.38)!important}
+.mine-cell{aspect-ratio:1/1;border-radius:11px!important;background:linear-gradient(145deg,#294b72,#102744)!important;border-color:rgba(147,186,231,.36)!important;box-shadow:inset 0 1px #ffffff18,0 4px 8px #0005!important}
+.mines-key-legend{border-radius:15px!important;background:linear-gradient(100deg,#142e50,#0a1a31)!important;border-color:rgba(117,165,227,.28)!important}
+/* Steam market: clear hierarchy and richer product rows. */
+.shop-balance{border:1px solid rgba(113,161,231,.32)!important;border-radius:15px!important;background:linear-gradient(100deg,#17365e,#0b1a31)!important;box-shadow:0 8px 20px #0004}
+.store-search-row input{min-height:43px!important;border-radius:12px!important;background:#07152a!important;border:1px solid #2c4e7a!important;color:#fff!important}
+.store-search-row button{border-radius:12px!important;background:linear-gradient(135deg,#237dff,#6248ef)!important;color:white!important}
+.store-categories button{border-radius:20px!important;padding:8px 12px!important;background:#0d203c!important;border-color:#2b4a75!important}
+.store-categories button.active{background:linear-gradient(120deg,#246fe3,#6946e8)!important;border-color:#8c9dff!important;color:#fff!important}
+.steam-game-row{min-height:76px!important;padding:8px!important;border-radius:13px!important;background:linear-gradient(110deg,#142e50,#09182d)!important;border-color:rgba(112,158,221,.28)!important}
+.steam-game-thumb{width:108px!important;height:61px!important;border-radius:8px!important}
+.steam-buy-btn{border-radius:9px!important;background:linear-gradient(130deg,#237dff,#6847ed)!important;color:#fff!important}
+@media(max-width:520px){
+ .reference-topbar{height:64px;grid-template-columns:minmax(0,1fr) minmax(100px,1.05fr) 27px 43px;gap:5px;padding:0 8px}
+ .header-avatar{width:42px;height:39px}.header-avatar>b{display:none}
+ .wallet-pill{height:37px;padding-left:7px;gap:4px}.wallet-pill b{font-size:13px}.wallet-plus{flex-basis:26px;height:26px}
+ .home-top-grid{gap:7px}.home-side-stack{gap:7px}
+ .home-random-wide{aspect-ratio:414/180}
+ .home-bottom-grid{gap:7px}
+ .loot-art{height:clamp(82px,25vw,112px)!important}
+ .upgrade-pickers{gap:8px}
+}
+@media(max-width:380px){.home-showcase-reference{gap:8px}.home-main-cases{min-height:0}.home-random-wide{aspect-ratio:414/190}.home-bottom-grid .home-feature{min-height:0}.reference-topbar{height:60px}}
