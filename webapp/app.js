@@ -120,6 +120,17 @@ async function showPage(name){
   if(name==="profile" || name==="upgrade") refreshDemoState();
 }
 document.querySelectorAll("[data-page]").forEach(b=>b.addEventListener("click",()=>showPage(b.dataset.page)));
+const quickMenu=document.getElementById("quick-menu");
+const quickMenuBackdrop=document.getElementById("quick-menu-backdrop");
+function closeQuickMenu(){if(quickMenu)quickMenu.hidden=true;if(quickMenuBackdrop)quickMenuBackdrop.hidden=true;}
+document.getElementById("header-hamburger")?.addEventListener("click",()=>{
+  if(!quickMenu||!quickMenuBackdrop)return;
+  const opening=quickMenu.hidden;
+  quickMenu.hidden=!opening;quickMenuBackdrop.hidden=!opening;
+});
+quickMenuBackdrop?.addEventListener("click",closeQuickMenu);
+quickMenu?.querySelectorAll("[data-page]").forEach(b=>b.addEventListener("click",closeQuickMenu));
+
 
 const avatarToggle=document.getElementById("avatar-menu-toggle");
 const avatarDrawer=document.getElementById("avatar-drawer");
