@@ -208,11 +208,44 @@ document.getElementById("open-case").addEventListener("click", async()=>{
   finally{opening=false;button.disabled=!selectedCase;button.textContent="Открыть выбранный кейс";}
 });
 
+function renderAuthenticBannerSkins(){
+  if(!Array.isArray(catalog)||!catalog.length)return;
+  const choose=(exact,weaponPrefix)=>{
+    const exactName=exact.toLowerCase();
+    return catalog.find(x=>(x.name||"").toLowerCase()===exactName)
+      ||catalog.find(x=>(x.name||"").toLowerCase().startsWith(weaponPrefix.toLowerCase()+" | "))
+      ||null;
+  };
+  const sets={
+    "banner-cases-skins":[
+      choose("AK-47 | Neon Revolution","AK-47"),
+      choose("AWP | Asiimov","AWP"),
+      choose("Desert Eagle | Printstream","Desert Eagle")
+    ],
+    "banner-upgrade-skins":[
+      choose("M4A1-S | Printstream","M4A1-S"),
+      choose("AK-47 | Fire Serpent","AK-47")
+    ],
+    "banner-random-skins":[
+      choose("AWP | Dragon Lore","AWP"),
+      choose("USP-S | Kill Confirmed","USP-S"),
+      choose("AK-47 | Neon Revolution","AK-47"),
+      choose("Desert Eagle | Printstream","Desert Eagle")
+    ]
+  };
+  Object.entries(sets).forEach(([id,items])=>{
+    const root=document.getElementById(id);if(!root)return;
+    const valid=items.filter(item=>item&&item.image);
+    if(!valid.length)return;
+    root.innerHTML=valid.map(item=>`<span class="auth-skin-chip"><img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}" title="${escapeHtml(item.name)}" loading="lazy" referrerpolicy="no-referrer"></span>`).join("");
+  });
+}
 async function loadCatalog(){
   try{
     const data=await api("/api/demo/catalog");
     catalog=data.items||[];
     renderCatalog();
+    renderAuthenticBannerSkins();
   }catch(e){document.getElementById("upgrade-catalog").textContent=e.message;}
 }
 function renderUpgradeInventory(){
