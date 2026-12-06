@@ -32,12 +32,12 @@ app = FastAPI(title="Пухлый Габен Mini App")
 app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
 
 CASES = {
-    "warmup": {"name": "Разогрев", "price": 15},
-    "weapon": {"name": "Оружейный", "price": 50},
-    "premium": {"name": "Премиум", "price": 100},
-    "secret": {"name": "Тайный", "price": 250},
-    "dragon": {"name": "Драконий", "price": 500},
-    "legend": {"name": "Легенда", "price": 1000},
+    "warmup": {"name": "CS:GO Weapon Case", "price": 15},
+    "weapon": {"name": "eSports 2013 Case", "price": 60},
+    "premium": {"name": "Operation Bravo Case", "price": 100},
+    "secret": {"name": "CS:GO Weapon Case 2", "price": 250},
+    "dragon": {"name": "eSports 2013 Winter Case", "price": 500},
+    "legend": {"name": "Winter Offensive Weapon Case", "price": 1000},
 }
 PRIZES = [
     {"name": "MP9 | Sand Dashed", "rarity": "Consumer Grade", "value": 4, "weight": 42, "emoji": "🔫"},
@@ -112,19 +112,39 @@ def get_cs2_crates():
     _CS2_CRATES_CACHE.update({"at": now, "items": items})
     return items
 
-def choose_cs2_prize():
+def choose_cs2_prize(case_price=50):
+    """Select a CS2 item with a rarity prior tilted to a theoretical 70% case RTP.
+
+    Item values are demo G tiers (not market prices). The weighting is calculated
+    server-side per case price, so the expected sum of demo item values approaches
+    70% of the case cost over a sufficiently large number of openings.
+    """
     try:
         items = get_cs2_skins()
-        # Weighted toward common items; rare items remain possible.
         pool = [x for x in items if x["rarity"] in ("Consumer Grade", "Industrial Grade", "Mil-Spec Grade", "Restricted", "Classified", "Covert", "Extraordinary", "Contraband")]
         if not pool:
             pool = items
-        weights = []
-        for item in pool:
-            rarity = item["rarity"]
-            weights.append({"Consumer Grade": 34, "Industrial Grade": 27, "Mil-Spec Grade": 22,
-                            "Restricted": 11, "Classified": 4, "Covert": 1.5,
-                            "Extraordinary": .35, "Contraband": .05}.get(rarity, 1))
+        rarity_prior = {"Consumer Grade": 34, "Industrial Grade": 27, "Mil-Spec Grade": 22,
+                        "Restricted": 11, "Classified": 4, "Covert": 1.5,
+                        "Extraordinary": .35, "Contraband": .05}
+        values = [float(x["value"]) for x in pool]
+        base = [rarity_prior.get(x["rarity"], 1.0) for x in pool]
+        low, high = min(values), max(values)
+        target = max(low, min(high, float(case_price) * 0.70))
+        span = max(1.0, high - low)
+        def weighted_mean(k):
+            ws = [b * math.exp(max(-60.0, min(60.0, -k * (v-low) / span))) for b,v in zip(base,values)]
+            total = sum(ws) or 1.0
+            return sum(v*w for v,w in zip(values,ws)) / total
+        left, right = -60.0, 60.0
+        for _ in range(48):
+            mid = (left + right) / 2
+            if weighted_mean(mid) > target:
+                left = mid
+            else:
+                right = mid
+        k = (left + right) / 2
+        weights = [b * math.exp(max(-60.0, min(60.0, -k * (v-low) / span))) for b,v in zip(base,values)]
         chosen = secrets.SystemRandom().choices(pool, weights=weights, k=1)[0]
         return {"id": chosen["id"], "name": chosen["name"], "rarity": chosen["rarity"],
                 "value": chosen["value"], "image": chosen["image"], "emoji": ""}
@@ -329,6 +349,9 @@ def init_db():
         con.execute("""CREATE TABLE IF NOT EXISTS daily_claims (
             client_id TEXT PRIMARY KEY, streak INTEGER NOT NULL DEFAULT 0,
             last_claim_date TEXT NOT NULL, total_claims INTEGER NOT NULL DEFAULT 1)""")
+        daily_cols = {row[1] for row in con.execute("PRAGMA table_info(daily_claims)").fetchall()}
+        if 'last_claim_at' not in daily_cols:
+            con.execute("ALTER TABLE daily_claims ADD COLUMN last_claim_at TEXT NOT NULL DEFAULT ''")
         con.execute("""CREATE TABLE IF NOT EXISTS task_claims (
             id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL,
             task_id TEXT NOT NULL, reward_g INTEGER NOT NULL,
@@ -338,6 +361,9 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, prize TEXT NOT NULL,
             description TEXT NOT NULL DEFAULT '', ends_at TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        giveaway_cols = {row[1] for row in con.execute("PRAGMA table_info(giveaways)").fetchall()}
+        if 'prize_image' not in giveaway_cols:
+            con.execute("ALTER TABLE giveaways ADD COLUMN prize_image TEXT NOT NULL DEFAULT ''")
         con.execute("""CREATE TABLE IF NOT EXISTS giveaway_entries (
             id INTEGER PRIMARY KEY AUTOINCREMENT, giveaway_id INTEGER NOT NULL,
             client_id TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -359,6 +385,38 @@ def init_db():
             client_id TEXT NOT NULL, place INTEGER NOT NULL, reward_g INTEGER NOT NULL,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(season_key,client_id), UNIQUE(season_key,place))""")
+        # Extended admin controls: skin prizes, editable tasks/free case, moderation and risk log.
+        con.execute("""CREATE TABLE IF NOT EXISTS race_prizes (
+            place INTEGER PRIMARY KEY CHECK(place BETWEEN 1 AND 10),
+            item_name TEXT NOT NULL DEFAULT '', image_url TEXT NOT NULL DEFAULT '',
+            reward_g INTEGER NOT NULL DEFAULT 0)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS admin_tasks (
+            task_id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+            kind TEXT NOT NULL, goal INTEGER NOT NULL DEFAULT 1, reward_g INTEGER NOT NULL DEFAULT 0,
+            active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS app_settings (
+            setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS antifraud_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL DEFAULT '',
+            event_type TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'medium',
+            details TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        user_cols = {row[1] for row in con.execute("PRAGMA table_info(demo_users)").fetchall()}
+        if 'status' not in user_cols:
+            con.execute("ALTER TABLE demo_users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+        race_cols = {row[1] for row in con.execute("PRAGMA table_info(race_awards)").fetchall()}
+        if 'prize_name' not in race_cols:
+            con.execute("ALTER TABLE race_awards ADD COLUMN prize_name TEXT NOT NULL DEFAULT ''")
+        if 'prize_image' not in race_cols:
+            con.execute("ALTER TABLE race_awards ADD COLUMN prize_image TEXT NOT NULL DEFAULT ''")
+        con.execute("INSERT OR IGNORE INTO app_settings(setting_key,setting_value) VALUES('free_case_enabled','1'),('free_case_reward','10'),('free_case_cooldown_hours','24')")
+        default_tasks = [
+            ('first_open','Первое открытие','Открой любой кейс','case',1,20),
+            ('invite_one','Позови друга','Пригласи одного нового игрока','referral',1,50),
+            ('daily_three','Постоянный игрок','Получи ежедневную награду три раза','daily3',3,35),
+        ]
+        for row in default_tasks:
+            con.execute("INSERT OR IGNORE INTO admin_tasks(task_id,title,description,kind,goal,reward_g) VALUES(?,?,?,?,?,?)", row)
 
 @app.on_event("startup")
 def startup():
@@ -403,10 +461,17 @@ def verify_telegram_init_data(init_data: str):
     except Exception as exc:
         raise HTTPException(status_code=401, detail="Не удалось подтвердить Telegram-пользователя") from exc
 
+def ensure_not_blocked(client_id: str):
+    with connect() as con:
+        row = con.execute("SELECT status FROM demo_users WHERE client_id=?", (client_id,)).fetchone()
+    if row and row["status"] == "blocked":
+        raise HTTPException(status_code=403, detail="Доступ к аккаунту ограничен администрацией. Обратись в поддержку.")
+
 def require_telegram_user(request: Request, client_id: str):
     user = verify_telegram_init_data(request.headers.get("X-Telegram-Init-Data", ""))
     if client_id != user["client_id"]:
         raise HTTPException(status_code=403, detail="Профиль не соответствует Telegram-аккаунту")
+    ensure_not_blocked(client_id)
     return user
 
 def telegram_bot_api(method: str, payload: dict):
@@ -490,10 +555,18 @@ async def admin_overview(request: Request):
         paid_stars = con.execute("SELECT COALESCE(SUM(credit_g),0) AS n FROM stars_invoices WHERE status='paid'").fetchone()["n"]
         paid_invoices = con.execute("SELECT COUNT(*) AS n FROM stars_invoices WHERE status='paid'").fetchone()["n"]
         pending_invoices = con.execute("SELECT COUNT(*) AS n FROM stars_invoices WHERE status='pending'").fetchone()["n"]
+        openings = con.execute("SELECT COUNT(*) n FROM demo_openings").fetchone()["n"]
+        mines = con.execute("SELECT COUNT(*) n FROM demo_mines").fetchone()["n"]
+        giveaways = con.execute("SELECT COUNT(*) n FROM giveaways").fetchone()["n"]
+        promos = con.execute("SELECT COUNT(*) n FROM promo_codes").fetchone()["n"]
+        open_risks = con.execute("SELECT COUNT(*) n FROM antifraud_events WHERE status='open'").fetchone()["n"]
+        blocked_users = con.execute("SELECT COUNT(*) n FROM demo_users WHERE status='blocked'").fetchone()["n"]
         recent = con.execute("""SELECT t.client_id,t.amount_g,t.kind,t.description,t.created_at
             FROM balance_transactions t ORDER BY t.id DESC LIMIT 20""").fetchall()
     return {"users": users, "total_balance_g": total_balance, "stars_credited_g": paid_stars,
             "paid_invoices": paid_invoices, "pending_invoices": pending_invoices,
+            "openings":openings,"mines_rounds":mines,"giveaways":giveaways,"promocodes":promos,
+            "antifraud_open":open_risks,"blocked_users":blocked_users,
             "recent_transactions": [dict(x) for x in recent]}
 
 
@@ -506,11 +579,11 @@ async def admin_users(request: Request, q: str = ""):
     with connect() as con:
         if q:
             client_id = q if q.startswith("tg_") else f"tg_{q}"
-            rows = con.execute("""SELECT u.client_id,u.balance,
+            rows = con.execute("""SELECT u.client_id,u.balance,u.status,
                 (SELECT COUNT(*) FROM balance_transactions t WHERE t.client_id=u.client_id) AS tx_count
                 FROM demo_users u WHERE u.client_id=? LIMIT 20""", (client_id,)).fetchall()
         else:
-            rows = con.execute("""SELECT u.client_id,u.balance,
+            rows = con.execute("""SELECT u.client_id,u.balance,u.status,
                 (SELECT COUNT(*) FROM balance_transactions t WHERE t.client_id=u.client_id) AS tx_count
                 FROM demo_users u ORDER BY u.rowid DESC LIMIT 50""").fetchall()
     return {"users": [dict(x) for x in rows]}
@@ -564,10 +637,21 @@ async def authenticate_telegram(request: Request):
     user = verify_telegram_init_data(str(body.get("init_data", "")))
     with connect() as con:
         ensure_user(con, user["client_id"])
+        status_row = con.execute("SELECT status FROM demo_users WHERE client_id=?", (user["client_id"],)).fetchone()
+        if status_row and status_row["status"] == "blocked":
+            raise HTTPException(status_code=403, detail="Доступ к аккаунту ограничен администрацией. Обратись в поддержку.")
         start_param = str(body.get("start_param", "") or "")
         referrer = start_param.removeprefix("ref_")
         if re.fullmatch(r"tg_[0-9]{5,15}", referrer) and referrer != user["client_id"]:
-            con.execute("INSERT OR IGNORE INTO referrals(referrer_id,referred_id) VALUES(?,?)", (referrer, user["client_id"]))
+            cur = con.execute("INSERT OR IGNORE INTO referrals(referrer_id,referred_id) VALUES(?,?)", (referrer, user["client_id"]))
+            if cur.rowcount == 0:
+                con.execute("INSERT INTO antifraud_events(client_id,event_type,severity,details) VALUES(?,?,?,?)", (user["client_id"], "duplicate_referral", "low", f"Повторная попытка привязки реферала от {referrer}"))
+            else:
+                burst=con.execute("SELECT COUNT(*) n FROM referrals WHERE referrer_id=? AND created_at>=datetime('now','-10 minutes')",(referrer,)).fetchone()["n"]
+                if burst>=10:
+                    con.execute("INSERT INTO antifraud_events(client_id,event_type,severity,details) VALUES(?,?,?,?)",(referrer,"referral_burst","high",f"Зафиксировано {burst} новых реферальных регистраций за 10 минут"))
+        elif referrer == user["client_id"] and referrer:
+            con.execute("INSERT INTO antifraud_events(client_id,event_type,severity,details) VALUES(?,?,?,?)", (user["client_id"], "self_referral", "high", "Попытка самоприглашения"))
         balance = get_user_balance(con, user["client_id"])
     return {"ok": True, "client_id": user["client_id"], "user": user, "balance": balance}
 
@@ -629,12 +713,13 @@ async def purchase_steam_game(payload: SteamPurchaseRequest, request: Request):
 async def admin_create_giveaway(request: Request):
     require_admin(request); body=await request.json()
     title=str(body.get("title","")).strip()[:100]; prize=str(body.get("prize","")).strip()[:120]
+    prize_image=str(body.get("prize_image","")).strip()[:1000]
     description=str(body.get("description","")).strip()[:400]; ends_at=str(body.get("ends_at","")).strip()
     try: datetime.datetime.fromisoformat(ends_at.replace("Z","+00:00"))
     except Exception: raise HTTPException(status_code=400,detail="Укажи корректную дату окончания")
     if not title or not prize: raise HTTPException(status_code=400,detail="Название и приз обязательны")
     with connect() as con:
-        cur=con.execute("INSERT INTO giveaways(title,prize,description,ends_at) VALUES(?,?,?,?)",(title,prize,description,ends_at.replace("T"," ").replace("Z","")))
+        cur=con.execute("INSERT INTO giveaways(title,prize,description,ends_at,prize_image) VALUES(?,?,?,?,?)",(title,prize,description,ends_at.replace("T"," ").replace("Z",""),prize_image))
     return {"ok":True,"id":cur.lastrowid}
 
 @app.post("/api/admin/giveaways/{giveaway_id}/draw")
@@ -666,11 +751,16 @@ async def admin_settle_race(request: Request):
         if not leaders: raise HTTPException(status_code=400,detail="В этом месяце ещё нет приглашений")
         paid=[]
         for place,row in enumerate(leaders,1):
-            reward=rewards[place-1]; cid=row["referrer_id"]; ensure_user(con,cid)
-            con.execute("UPDATE demo_users SET balance=balance+? WHERE client_id=?",(reward,cid))
-            con.execute("INSERT INTO race_awards(season_key,client_id,place,reward_g) VALUES(?,?,?,?)",(season,cid,place,reward))
-            con.execute("INSERT INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",(cid,reward,"race_reward",f"race_{season}_{cid}",f"Награда гонки рефералов · место {place}"))
-            paid.append({"client_id":cid,"place":place,"reward":reward,"invites":row["invites"]})
+            prize=con.execute("SELECT item_name,image_url,reward_g FROM race_prizes WHERE place=?",(place,)).fetchone()
+            reward=int(prize["reward_g"]) if prize else rewards[place-1]
+            prize_name=str(prize["item_name"] or "") if prize else ""
+            prize_image=str(prize["image_url"] or "") if prize else ""
+            cid=row["referrer_id"]; ensure_user(con,cid)
+            if reward:
+                con.execute("UPDATE demo_users SET balance=balance+? WHERE client_id=?",(reward,cid))
+                con.execute("INSERT INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",(cid,reward,"race_reward",f"race_{season}_{cid}",f"Награда гонки рефералов · место {place}"))
+            con.execute("INSERT INTO race_awards(season_key,client_id,place,reward_g,prize_name,prize_image) VALUES(?,?,?,?,?,?)",(season,cid,place,reward,prize_name,prize_image))
+            paid.append({"client_id":cid,"place":place,"reward":reward,"prize_name":prize_name,"prize_image":prize_image,"invites":row["invites"]})
         con.commit(); return {"ok":True,"season":season,"awards":paid}
     except HTTPException: con.rollback(); raise
     except Exception as exc: con.rollback(); raise HTTPException(status_code=500,detail="Не удалось начислить награды гонки") from exc
@@ -686,6 +776,100 @@ async def admin_create_promo(request: Request):
         with connect() as con: con.execute("INSERT INTO promo_codes(code,percent,max_uses) VALUES(?,?,?)",(code,percent,max_uses))
     except sqlite3.IntegrityError: raise HTTPException(status_code=409,detail="Такой промокод уже существует")
     return {"ok":True,"code":code,"percent":percent}
+
+# ---------------- EXTENDED ADMIN CONTROL CENTER ----------------
+@app.get("/api/admin/skin-catalog")
+async def admin_skin_catalog(request: Request, q: str = "", limit: int = 100):
+    require_admin(request)
+    try:
+        rows = get_cs2_skins()
+    except Exception:
+        raise HTTPException(status_code=503, detail="Каталог CS2 временно недоступен. Попробуй обновить позже.")
+    query = q.strip().casefold()
+    filtered = [x for x in rows if not query or query in x["name"].casefold() or query in x["rarity"].casefold()]
+    return {"items": [{"id":x["id"],"name":x["name"],"rarity":x["rarity"],"image":x["image"],"rarity_color":x["rarity_color"]} for x in filtered[:max(1,min(limit,250))]], "count":len(filtered), "prices_included":False}
+
+@app.get("/api/admin/control-center")
+async def admin_control_center(request: Request):
+    require_admin(request)
+    with connect() as con:
+        promos=[dict(x) for x in con.execute("SELECT code,percent,max_uses,uses,active,created_at FROM promo_codes ORDER BY created_at DESC LIMIT 100")]
+        race=[dict(x) for x in con.execute("SELECT place,item_name,image_url,reward_g FROM race_prizes ORDER BY place")]
+        tasks=[dict(x) for x in con.execute("SELECT task_id,title,description,kind,goal,reward_g,active FROM admin_tasks ORDER BY created_at DESC")]
+        settings={x["setting_key"]:x["setting_value"] for x in con.execute("SELECT setting_key,setting_value FROM app_settings")}
+        risks=[dict(x) for x in con.execute("SELECT id,client_id,event_type,severity,details,status,created_at FROM antifraud_events ORDER BY id DESC LIMIT 100")]
+        giveaways=[dict(x) for x in con.execute("SELECT g.id,g.title,g.prize,g.prize_image,g.description,g.ends_at,g.status,(SELECT COUNT(*) FROM giveaway_entries e WHERE e.giveaway_id=g.id) participants FROM giveaways g ORDER BY g.id DESC LIMIT 50")]
+        blocked=[dict(x) for x in con.execute("SELECT client_id,balance,status FROM demo_users WHERE status='blocked' ORDER BY client_id LIMIT 100")]
+    return {"promos":promos,"race_prizes":race,"tasks":tasks,"settings":settings,"antifraud":risks,"giveaways":giveaways,"blocked_users":blocked}
+
+@app.post("/api/admin/race/prizes")
+async def admin_save_race_prizes(request: Request):
+    require_admin(request); body=await request.json(); prizes=body.get("prizes",[])
+    if not isinstance(prizes,list) or len(prizes)>10: raise HTTPException(status_code=400,detail="Нужно передать до 10 призовых мест")
+    with connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+        for p in prizes:
+            place=int(p.get("place",0)); name=str(p.get("item_name","")).strip()[:180]; image=str(p.get("image_url","")).strip()[:1000]; reward=int(p.get("reward_g",0))
+            if not 1<=place<=10 or reward<0 or reward>1000000: raise HTTPException(status_code=400,detail="Проверь место и денежную награду")
+            con.execute("INSERT INTO race_prizes(place,item_name,image_url,reward_g) VALUES(?,?,?,?) ON CONFLICT(place) DO UPDATE SET item_name=excluded.item_name,image_url=excluded.image_url,reward_g=excluded.reward_g",(place,name,image,reward))
+    return {"ok":True,"saved":len(prizes)}
+
+@app.post("/api/admin/tasks")
+async def admin_save_task(request: Request):
+    require_admin(request); b=await request.json()
+    task_id=re.sub(r"[^a-z0-9_-]","",str(b.get("task_id","")).lower())[:40]
+    title=str(b.get("title","")).strip()[:100]; desc=str(b.get("description","")).strip()[:300]
+    kind=str(b.get("kind","case")); goal=int(b.get("goal",1)); reward=int(b.get("reward_g",0))
+    if len(task_id)<3 or not title or kind not in {"case","referral","daily3"} or not 1<=goal<=100000 or not 0<=reward<=100000: raise HTTPException(status_code=400,detail="Проверь параметры задания")
+    with connect() as con:
+        con.execute("INSERT INTO admin_tasks(task_id,title,description,kind,goal,reward_g,active) VALUES(?,?,?,?,?,?,1) ON CONFLICT(task_id) DO UPDATE SET title=excluded.title,description=excluded.description,kind=excluded.kind,goal=excluded.goal,reward_g=excluded.reward_g,active=1",(task_id,title,desc,kind,goal,reward))
+    return {"ok":True,"task_id":task_id}
+
+@app.post("/api/admin/tasks/{task_id}/toggle")
+async def admin_toggle_task(task_id: str, request: Request):
+    require_admin(request); b=await request.json(); active=1 if b.get("active") else 0
+    with connect() as con: cur=con.execute("UPDATE admin_tasks SET active=? WHERE task_id=?",(active,task_id))
+    if not cur.rowcount: raise HTTPException(status_code=404,detail="Задание не найдено")
+    return {"ok":True,"active":bool(active)}
+
+@app.post("/api/admin/free-case")
+async def admin_free_case(request: Request):
+    require_admin(request); b=await request.json()
+    enabled="1" if b.get("enabled") else "0"; reward=int(b.get("reward_g",10)); cooldown=int(b.get("cooldown_hours",24))
+    if not 0<=reward<=100000 or not 1<=cooldown<=720: raise HTTPException(status_code=400,detail="Проверь награду и интервал")
+    with connect() as con:
+        con.executemany("INSERT INTO app_settings(setting_key,setting_value) VALUES(?,?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value",[("free_case_enabled",enabled),("free_case_reward",str(reward)),("free_case_cooldown_hours",str(cooldown))])
+    return {"ok":True,"enabled":enabled=="1","reward_g":reward,"cooldown_hours":cooldown}
+
+@app.post("/api/admin/promocodes/{code}/toggle")
+async def admin_toggle_promo(code: str, request: Request):
+    require_admin(request); b=await request.json(); active=1 if b.get("active") else 0
+    with connect() as con: cur=con.execute("UPDATE promo_codes SET active=? WHERE code=?",(active,code.upper()))
+    if not cur.rowcount: raise HTTPException(status_code=404,detail="Промокод не найден")
+    return {"ok":True,"active":bool(active)}
+
+@app.get("/api/admin/antifraud")
+async def admin_antifraud(request: Request, status: str = "open"):
+    require_admin(request)
+    with connect() as con:
+        rows=con.execute("SELECT id,client_id,event_type,severity,details,status,created_at FROM antifraud_events WHERE (?='all' OR status=?) ORDER BY id DESC LIMIT 200",(status,status)).fetchall()
+    return {"events":[dict(x) for x in rows]}
+
+@app.post("/api/admin/antifraud/{event_id}/resolve")
+async def admin_resolve_antifraud(event_id: int, request: Request):
+    require_admin(request); b=await request.json(); status="resolved" if b.get("resolved",True) else "open"
+    with connect() as con: cur=con.execute("UPDATE antifraud_events SET status=? WHERE id=?",(status,event_id))
+    if not cur.rowcount: raise HTTPException(status_code=404,detail="Событие не найдено")
+    return {"ok":True,"status":status}
+
+@app.post("/api/admin/users/{client_id}/status")
+async def admin_user_status(client_id: str, request: Request):
+    admin=require_admin(request); b=await request.json(); status="blocked" if b.get("blocked") else "active"
+    validate_client_id(client_id)
+    with connect() as con:
+        con.execute("UPDATE demo_users SET status=? WHERE client_id=?",(status,client_id))
+        con.execute("INSERT INTO antifraud_events(client_id,event_type,severity,details,status) VALUES(?,?,?,?,?)",(client_id,"admin_moderation","high",f"Статус изменён на {status} администратором {admin['id']}","resolved"))
+    return {"ok":True,"status":status}
 
 class StarsInvoiceRequest(BaseModel):
     stars: int = Field(ge=1, le=10000)
@@ -798,6 +982,7 @@ TASKS = [
 async def features_overview(request: Request):
     user = verify_telegram_init_data(request.headers.get("X-Telegram-Init-Data", ""))
     cid = user["client_id"]
+    ensure_not_blocked(cid)
     today = datetime.date.today().isoformat()
     with connect() as con:
         ensure_user(con, cid)
@@ -806,34 +991,57 @@ async def features_overview(request: Request):
         claimed = {r["task_id"] for r in con.execute("SELECT task_id FROM task_claims WHERE client_id=?", (cid,)).fetchall()}
         cases = con.execute("SELECT COUNT(*) n FROM demo_openings WHERE client_id=?", (cid,)).fetchone()["n"]
         task_rows=[]
-        for task in TASKS:
+        configured_tasks = con.execute("SELECT task_id id,title,description,kind,goal,reward_g reward FROM admin_tasks WHERE active=1 ORDER BY created_at,id").fetchall()
+        for task_row in configured_tasks:
+            task=dict(task_row)
             progress = cases if task["kind"]=="case" else referrals if task["kind"]=="referral" else (int(daily["total_claims"]) if daily else 0)
-            goal = 1 if task["kind"]!="daily3" else 3
+            goal = int(task["goal"])
             task_rows.append({**task,"progress":min(progress,goal),"goal":goal,"claimed":task["id"] in claimed,"completed":progress>=goal})
         season_start=datetime.date.today().replace(day=1).isoformat()
         leaderboard=con.execute("SELECT r.referrer_id,COUNT(*) invites FROM referrals r WHERE r.created_at>=? GROUP BY r.referrer_id ORDER BY invites DESC, r.referrer_id LIMIT 20",(season_start,)).fetchall()
-        events=con.execute("SELECT g.id,g.title,g.prize,g.description,g.ends_at,(SELECT COUNT(*) FROM giveaway_entries e WHERE e.giveaway_id=g.id) participants, EXISTS(SELECT 1 FROM giveaway_entries e WHERE e.giveaway_id=g.id AND e.client_id=?) joined FROM giveaways g WHERE g.status='active' AND g.ends_at>CURRENT_TIMESTAMP ORDER BY g.ends_at",(cid,)).fetchall()
+        events=con.execute("SELECT g.id,g.title,g.prize,g.prize_image,g.description,g.ends_at,(SELECT COUNT(*) FROM giveaway_entries e WHERE e.giveaway_id=g.id) participants, EXISTS(SELECT 1 FROM giveaway_entries e WHERE e.giveaway_id=g.id AND e.client_id=?) joined FROM giveaways g WHERE g.status='active' AND g.ends_at>CURRENT_TIMESTAMP ORDER BY g.ends_at",(cid,)).fetchall()
         entry_count=con.execute("SELECT COUNT(*) n FROM referrals WHERE referrer_id=?",(cid,)).fetchone()["n"]
         opening_count=con.execute("SELECT COUNT(*) n FROM demo_openings WHERE client_id=?",(cid,)).fetchone()["n"]
         mine_count=con.execute("SELECT COUNT(*) n FROM demo_mines WHERE client_id=?",(cid,)).fetchone()["n"]
     streak = int(daily["streak"]) if daily and daily["last_claim_date"]==today else (int(daily["streak"]) if daily and daily["last_claim_date"]==(datetime.date.today()-datetime.timedelta(days=1)).isoformat() else 0)
     score=opening_count+mine_count*2+entry_count*10
     rank="НОВИЧОК" if score<5 else "БРОНЗА" if score<20 else "СЕРЕБРО" if score<50 else "ЗОЛОТО" if score<120 else "ЭЛИТА"
-    return {"daily":{"streak":streak,"claimed_today":bool(daily and daily["last_claim_date"]==today),"next_reward":DAILY_REWARDS[min(streak,6)],"rewards":DAILY_REWARDS},"tasks":task_rows,"referrals":{"count":entry_count,"link":f"https://t.me/{os.getenv('BOT_USERNAME','') or 'YOUR_BOT'}?startapp=ref_{cid}"},"leaderboard":[dict(x) for x in leaderboard],"giveaways":[dict(x) for x in events],"profile":{"rank":rank,"score":score,"openings":opening_count,"mines":mine_count,"referrals":entry_count},"demo_mode":True}
+    with connect() as settings_con:
+        settings={r["setting_key"]:r["setting_value"] for r in settings_con.execute("SELECT setting_key,setting_value FROM app_settings")}
+        race_prizes=[dict(r) for r in settings_con.execute("SELECT place,item_name,image_url,reward_g FROM race_prizes ORDER BY place")]
+    daily_reward=int(settings.get("free_case_reward",10))
+    cooldown_hours=max(1,int(settings.get("free_case_cooldown_hours",24)))
+    cooldown_remaining=0
+    if daily and daily["last_claim_at"]:
+        try: cooldown_remaining=max(0,int(cooldown_hours*3600-(datetime.datetime.utcnow()-datetime.datetime.fromisoformat(daily["last_claim_at"])).total_seconds()))
+        except ValueError: pass
+    return {"daily":{"streak":streak,"claimed_today":bool(daily and daily["last_claim_date"]==today),"cooldown_remaining":cooldown_remaining,"next_reward":daily_reward,"rewards":[daily_reward]*7,"enabled":settings.get("free_case_enabled","1")=="1"},"tasks":task_rows,"referrals":{"count":entry_count,"link":f"https://t.me/{os.getenv('BOT_USERNAME','') or 'YOUR_BOT'}?startapp=ref_{cid}"},"leaderboard":[dict(x) for x in leaderboard],"race_prizes":race_prizes,"giveaways":[dict(x) for x in events],"profile":{"rank":rank,"score":score,"openings":opening_count,"mines":mine_count,"referrals":entry_count},"demo_mode":True}
 
 @app.post("/api/daily/claim")
 async def claim_daily(request: Request):
     user=verify_telegram_init_data(request.headers.get("X-Telegram-Init-Data","")); cid=user["client_id"]
+    ensure_not_blocked(cid)
     today=datetime.date.today(); today_s=today.isoformat(); yesterday=(today-datetime.timedelta(days=1)).isoformat()
     con=connect()
     try:
         con.execute("BEGIN IMMEDIATE"); ensure_user(con,cid)
+        settings={r["setting_key"]:r["setting_value"] for r in con.execute("SELECT setting_key,setting_value FROM app_settings")}
+        if settings.get("free_case_enabled","1") != "1": raise HTTPException(status_code=403,detail="Бесплатная награда временно отключена")
         row=con.execute("SELECT * FROM daily_claims WHERE client_id=?",(cid,)).fetchone()
-        if row and row["last_claim_date"]==today_s: raise HTTPException(status_code=409,detail="Ежедневная награда уже получена")
+        cooldown_hours=max(1,int(settings.get("free_case_cooldown_hours",24)))
+        now_dt=datetime.datetime.utcnow()
+        if row and not row["last_claim_at"] and row["last_claim_date"]==today_s:
+            raise HTTPException(status_code=409,detail="Ежедневная награда уже получена сегодня")
+        if row and row["last_claim_at"]:
+            try:
+                last_dt=datetime.datetime.fromisoformat(row["last_claim_at"])
+                remaining=cooldown_hours*3600-(now_dt-last_dt).total_seconds()
+                if remaining>0: raise HTTPException(status_code=409,detail=f"Следующая награда будет доступна через {int(remaining//3600)} ч. {int((remaining%3600)//60)} мин.")
+            except ValueError: pass
         streak=min(7,(int(row["streak"])+1 if row and row["last_claim_date"]==yesterday else 1))
-        reward=DAILY_REWARDS[streak-1]
-        if row: con.execute("UPDATE daily_claims SET streak=?,last_claim_date=?,total_claims=total_claims+1 WHERE client_id=?",(streak,today_s,cid))
-        else: con.execute("INSERT INTO daily_claims(client_id,streak,last_claim_date,total_claims) VALUES(?,?,?,1)",(cid,streak,today_s))
+        reward=int(settings.get("free_case_reward", DAILY_REWARDS[streak-1])) if settings.get("free_case_reward") is not None else DAILY_REWARDS[streak-1]
+        if row: con.execute("UPDATE daily_claims SET streak=?,last_claim_date=?,last_claim_at=?,total_claims=total_claims+1 WHERE client_id=?",(streak,today_s,now_dt.isoformat(timespec="seconds"),cid))
+        else: con.execute("INSERT INTO daily_claims(client_id,streak,last_claim_date,total_claims,last_claim_at) VALUES(?,?,?,1,?)",(cid,streak,today_s,now_dt.isoformat(timespec="seconds")))
         con.execute("UPDATE demo_users SET balance=balance+? WHERE client_id=?",(reward,cid))
         con.execute("INSERT INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",(cid,reward,"daily_reward",f"daily_{cid}_{today_s}",f"Ежедневная награда · день {streak}"))
         balance=get_user_balance(con,cid); con.commit()
@@ -845,7 +1053,10 @@ async def claim_daily(request: Request):
 @app.post("/api/tasks/claim")
 async def claim_task(request: Request):
     body=await request.json(); cid=str(body.get("client_id","")); require_telegram_user(request,cid)
-    task_id=str(body.get("task_id","")); task=next((x for x in TASKS if x["id"]==task_id),None)
+    task_id=str(body.get("task_id",""))
+    with connect() as lookup:
+        task_row=lookup.execute("SELECT task_id id,title,description,kind,goal,reward_g reward FROM admin_tasks WHERE task_id=? AND active=1",(task_id,)).fetchone()
+    task=dict(task_row) if task_row else None
     if not task: raise HTTPException(status_code=404,detail="Задание не найдено")
     con=connect()
     try:
@@ -854,7 +1065,7 @@ async def claim_task(request: Request):
         elif task["kind"]=="referral": progress=con.execute("SELECT COUNT(*) n FROM referrals WHERE referrer_id=?",(cid,)).fetchone()["n"]
         else:
             r=con.execute("SELECT total_claims FROM daily_claims WHERE client_id=?",(cid,)).fetchone(); progress=int(r["total_claims"]) if r else 0
-        if progress < (3 if task["kind"]=="daily3" else 1): raise HTTPException(status_code=400,detail="Задание ещё не выполнено")
+        if progress < int(task["goal"]): raise HTTPException(status_code=400,detail="Задание ещё не выполнено")
         con.execute("INSERT INTO task_claims(client_id,task_id,reward_g) VALUES(?,?,?)",(cid,task_id,task["reward"]))
         con.execute("UPDATE demo_users SET balance=balance+? WHERE client_id=?",(task["reward"],cid))
         con.execute("INSERT INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",(cid,task["reward"],"task_reward",f"task_{cid}_{task_id}",f"Награда за задание: {task['title']}"))
@@ -889,6 +1100,7 @@ async def random_play(payload: RandomPlayRequest, request: Request):
 @app.post("/api/giveaways/{giveaway_id}/join")
 async def join_giveaway(giveaway_id: int, request: Request):
     user=verify_telegram_init_data(request.headers.get("X-Telegram-Init-Data","")); cid=user["client_id"]
+    ensure_not_blocked(cid)
     with connect() as con:
         event=con.execute("SELECT id FROM giveaways WHERE id=? AND status='active' AND ends_at>CURRENT_TIMESTAMP",(giveaway_id,)).fetchone()
         if not event: raise HTTPException(status_code=404,detail="Розыгрыш завершён или не найден")
@@ -931,7 +1143,7 @@ async def demo_open_case(payload: OpenCaseRequest, request: Request):
     if not case:
         raise HTTPException(status_code=404, detail="Кейс не найден")
     try:
-        prizes = [choose_cs2_prize() for _ in range(payload.count)]
+        prizes = [choose_cs2_prize(case["price"]) for _ in range(payload.count)]
     except Exception as exc:
         raise HTTPException(status_code=502, detail="Каталог скинов CS2 временно недоступен. Попробуй позже.") from exc
     total_cost = int(case["price"]) * int(payload.count)
@@ -970,7 +1182,14 @@ async def demo_cases():
     import asyncio
     try:
         crates = await asyncio.to_thread(get_cs2_crates)
-        return {"items": crates[:80], "source": "ByMykel CSGO-API"}
+        by_name = {x["name"].casefold():x for x in crates}
+        rows=[]
+        for case_id, config in CASES.items():
+            match=by_name.get(config["name"].casefold())
+            if not match:
+                match=next((x for x in crates if config["name"].casefold() in x["name"].casefold() or x["name"].casefold() in config["name"].casefold()),None)
+            rows.append({"id":case_id,"name":config["name"],"image":match["image"] if match else ""})
+        return {"items": rows, "source": "ByMykel CSGO-API", "demo_prices": True}
     except Exception as exc:
         raise HTTPException(status_code=502, detail="Изображения кейсов CS2 временно недоступны") from exc
 
@@ -1006,7 +1225,7 @@ async def demo_upgrade(payload: UpgradeRequest, request: Request):
         if int(source["value"]) >= int(target["value"]):
             raise HTTPException(status_code=400, detail="Цель должна быть дороже выбранного предмета")
         # Demo chance: source/target ratio with 70% RTP factor, capped at 90%.
-        chance = min(90.0, (int(source["value"]) / int(target["value"])) * 70.0)
+        chance = min(70.0, (int(source["value"]) / int(target["value"])) * 70.0)
         won = secrets.SystemRandom().random() * 100 < chance
         con.execute("DELETE FROM demo_inventory WHERE id=? AND client_id=?", (payload.inventory_id, payload.client_id))
         if won:
