@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <meta name="theme-color" content="#080e1b">
   <title>Пухлый Габен</title>
-  <link rel="stylesheet" href="/static/style.css?v=18">
+  <link rel="stylesheet" href="/static/style.css?v=mega2">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -58,7 +58,8 @@
     </section>
 
     <section class="page" id="page-cases">
-      <div class="page-title"><span>▣</span> Кейсы <small>Выбери свой кейс</small></div>
+      <div class="page-title"><span>▣</span> Кейсы <small>Выбери кейс и количество открытий</small></div>
+      <div class="mode-ribbon"><span class="live-dot"></span> ИГРОВОЙ РЕЖИМ <b>DEMO</b><small>Тестовая валюта G</small></div>
       <div class="case-grid" id="case-grid">
         <button class="loot-card" data-case="warmup"><div class="loot-art"><img src="/static/art/case.webp" alt=""></div><b>Разогрев</b><small>от 15 G</small></button>
         <button class="loot-card" data-case="weapon"><div class="loot-art red"><img src="/static/art/case.webp" alt=""></div><b>Оружейный</b><small>от 50 G</small></button>
@@ -68,6 +69,7 @@
         <button class="loot-card" data-case="legend"><div class="loot-art blue"><img src="/static/art/case.webp" alt=""></div><b>Легенда</b><small>от 1 000 G</small></button>
       </div>
       <div class="panel case-opening-panel">
+        <b>Количество открытий</b><div class="case-multipliers" id="case-multipliers"><button class="selected" data-count="1">×1</button><button data-count="2">×2</button><button data-count="5">×5</button><button data-count="10">×10</button><button data-count="50">×50</button><button data-count="100">×100</button></div>
         <b>Открытие кейсов</b><p>Выбери кейс и запусти демо-рулетку. Результат определяется сервером.</p>
         <div class="roulette-window" id="roulette-window"><div class="roulette-pointer"></div><div class="roulette-track" id="roulette-track"><div class="roulette-placeholder">Выбери кейс для открытия</div></div></div>
         <button class="primary-btn" id="open-case" disabled>Открыть выбранный кейс</button>
@@ -77,6 +79,7 @@
 
     <section class="page" id="page-mines">
       <div class="page-title"><span>✣</span> Минёр <small>Найди безопасные клетки</small></div>
+      <div class="mode-ribbon"><span class="live-dot"></span> 5 × 5 <b>DEMO</b><small>Забери выигрыш до мины</small></div>
       <div class="mines-board" id="mines-board"></div>
       <div class="panel">
         <div class="field-label">Ставка</div><div class="bet-line"><button class="step" data-delta="-10">−</button><input id="bet" type="number" min="1" value="10"><button class="step" data-delta="10">+</button></div>
@@ -89,6 +92,7 @@
 
     <section class="page" id="page-upgrade">
       <div class="page-title"><span>↗</span> Апгрейд <small>Выбери предмет из инвентаря и цель подороже</small></div>
+      <div class="mode-ribbon"><span class="live-dot"></span> ШАНС РАССЧИТЫВАЕТСЯ СЕРВЕРОМ <b>RTP 70%</b></div>
       <div class="upgrade-stage">
         <div class="upgrade-ring" id="upgrade-ring"><b id="upgrade-chance">—</b><small>ШАНС УСПЕХА</small></div>
         <div class="upgrade-items-row">
@@ -110,15 +114,16 @@
 
     <section class="page" id="page-random">
       <div class="page-title">◈ Рандом <small>Испытай удачу</small></div>
+      <div class="mode-ribbon"><span class="live-dot"></span> СЛУЧАЙНЫЙ РЕЗУЛЬТАТ <b>DEMO</b></div>
       <div class="random-stage"><div class="mystery-card"><video src="/static/media/random.mp4" poster="/static/media/random.jpg" autoplay muted loop playsinline preload="metadata"></video></div><p id="random-copy">Нажми кнопку, чтобы открыть случайную карту</p></div>
-      <button class="primary-btn" id="random-btn">Попробовать</button>
+      <div class="panel random-controls"><label class="field-label" for="random-bet">Ставка</label><input id="random-bet" type="number" min="1" max="100000" value="10"><small>Демо-раунд: шанс выигрыша 35%, выплата x2 (математическое ожидание 70%).</small><button class="primary-btn" id="random-btn">Испытать удачу</button><div class="result-line" id="random-result"></div></div>
     </section>
 
-    <section class="page" id="page-giveaways"><div class="page-title">РОЗЫГРЫШИ <small>Забирай призы от проекта</small></div><div class="feature-banner giveaway-feature"><img src="/static/media/giveaway.jpg" alt="Розыгрыш Steam и CS2"><div><b>БОЛЬШИЕ ПРИЗЫ STEAM & CS2</b><small>Следи за активными розыгрышами</small></div></div><div class="empty-state"><b>Пока нет активных розыгрышей</b><small>Новые события появятся здесь.</small></div></section>
+    <section class="page" id="page-giveaways"><div class="page-title">РОЗЫГРЫШИ <small>События проекта и призы</small></div><div class="feature-banner giveaway-feature"><img src="/static/media/giveaway.jpg" alt="Розыгрыш Steam и CS2"><div><b>БОЛЬШИЕ ПРИЗЫ STEAM & CS2</b><small>Участие фиксируется на сервере</small></div></div><div id="giveaway-list" class="feature-list"><div class="empty-state">Загружаем активные события…</div></div></section>
 
-    <section class="page" id="page-race"><div class="page-title">ГОНКА РЕФЕРАЛОВ <small>Приглашай друзей и занимай первые места</small></div><div class="feature-banner race-feature"><img src="/static/media/race.jpg" alt="Гонка рефералов"><div><b>РЕФЕРАЛЬНЫЙ РЕЙТИНГ</b><small>Топ участников и награды</small></div></div><div class="podium"><div>🥈<b>2</b><small>место</small></div><div class="first">🏆<b>1</b><small>место</small></div><div>🥉<b>3</b><small>место</small></div></div><div class="leader-list"><div><b>#</b><b>Участник</b><b>Приглашено</b><b>Приз</b></div><div><span>1</span><span>Игрок</span><span>0</span><span>—</span></div><div><span>2</span><span>Игрок</span><span>0</span><span>—</span></div><div><span>3</span><span>Игрок</span><span>0</span><span>—</span></div></div></section>
+    <section class="page" id="page-race"><div class="page-title">ГОНКА РЕФЕРАЛОВ <small>Приглашай друзей и занимай первые места</small></div><div class="feature-banner race-feature"><img src="/static/media/race.jpg" alt="Гонка рефералов"><div><b>РЕФЕРАЛЬНЫЙ РЕЙТИНГ</b><small>Рейтинг обновляется по фактическим приглашениям</small></div></div><div class="podium" id="race-podium"><div>🥈<b>2</b><small>место</small></div><div class="first">🏆<b>1</b><small>место</small></div><div>🥉<b>3</b><small>место</small></div></div><div class="leader-list" id="race-leaderboard"><div><b>#</b><b>Участник</b><b>Приглашено</b><b>Приз</b></div><div class="empty-state">Пока нет участников</div></div><div class="panel"><b>Твоя реферальная ссылка</b><p id="race-ref-link">Загружаем…</p><button class="primary-btn" id="copy-ref-link">Скопировать приглашение</button></div></section>
 
-    <section class="page" id="page-tasks"><div class="page-title">▤ Задания</div><div class="empty-state"><span class="empty-icon">▤</span><b>Заданий пока нет</b><small>Здесь будут задания и награды.</small></div></section>
+    <section class="page" id="page-tasks"><div class="page-title">▤ Задания <small>Выполняй активности и забирай награды</small></div><div class="panel daily-panel"><div class="daily-head"><div><b>ЕЖЕДНЕВНАЯ НАГРАДА</b><small id="daily-streak">Серия входов: 0 дней</small></div><span>🎁</span></div><div id="daily-rewards" class="daily-rewards"></div><button class="primary-btn" id="daily-claim">Получить награду</button><div id="daily-status" class="result-line"></div></div><div id="task-list" class="feature-list"><div class="empty-state">Загружаем задания…</div></div></section>
     <section class="page" id="page-shop">
       <div class="page-title">Магазин <small>Каталог компьютерных игр Steam</small></div>
       <div class="shop-balance"><span>Твой баланс</span><b id="shop-balance-value">0 G</b></div>
@@ -128,10 +133,10 @@
       </div>
       <div class="store-status" id="steam-store-status">Загружаем каталог Steam…</div>
       <div class="steam-game-grid" id="steam-game-grid"></div>
-      <div class="store-note">Покупки работают только в демо-балансе G. Реальная лицензия Steam после оплаты не выдаётся.</div>
+      <div class="store-note">Каталог и цены Steam показаны для ознакомления. Покупка и выдача лицензий выполняются только на стороне Steam.</div>
     </section>
-    <section class="page" id="page-friends"><div class="page-title">Друзья</div><div class="empty-state"><span class="empty-icon">♧</span><b>Приглашай друзей</b><small>Твоя реферальная ссылка появится после подключения Telegram.</small></div><button class="primary-btn">Скопировать ссылку</button></section>
-    <section class="page" id="page-profile"><div class="page-title">Профиль</div><div class="profile-card"><div class="avatar" id="profile-avatar"><span>PG</span></div><b id="username">Игрок</b><small>ID: demo</small><div class="profile-balance">0 G</div></div><div class="profile-menu"><button>🎒 Инвентарь <span>›</span></button><button>📊 Статистика <span>›</span></button><button data-page="deposit">💳 Пополнение <span>›</span></button><button>⚙️ Настройки <span>›</span></button></div>
+    <section class="page" id="page-friends"><div class="page-title">Друзья <small>Приглашай игроков в Пухлого Габена</small></div><div class="panel referral-card"><div class="referral-icon">♧</div><b id="friends-count">0 приглашённых</b><p id="friends-link">Твоя персональная ссылка появится после авторизации.</p><button class="primary-btn" id="friends-copy">Скопировать ссылку</button><button class="secondary-btn" id="friends-share">Поделиться</button></div><div class="panel"><b>Как работает приглашение</b><p>Новый игрок должен впервые открыть Mini App по твоей персональной ссылке. Повторные регистрации и собственные приглашения не засчитываются.</p></div></section>
+    <section class="page" id="page-profile"><div class="page-title">Профиль</div><div class="profile-card"><div class="avatar" id="profile-avatar"><span>PG</span></div><b id="username">Игрок</b><small>ID: demo</small><div class="profile-balance">0 G</div><div id="profile-rank" class="rank-badge">НОВИЧОК</div><div id="profile-stats" class="profile-stats"></div></div><div class="profile-menu"><button>🎒 Инвентарь <span>›</span></button><button>📊 Статистика <span>›</span></button><button data-page="deposit">💳 Пополнение <span>›</span></button><button>⚙️ Настройки <span>›</span></button></div>
       <div class="panel"><b>Мой инвентарь CS2</b><div id="inventory-list" class="inventory-list"><small>Предметы появятся после открытия демо-кейса.</small></div></div>
       <div class="panel"><b>Мои игры Steam</b><div id="owned-games-list" class="owned-games-list"><small>Купленные в демо-магазине игры появятся здесь.</small></div></div>
       <div class="panel"><b>История покупок</b><div id="game-purchase-history" class="purchase-history"><small>Покупок пока нет.</small></div></div>
@@ -143,6 +148,9 @@
         <div class="admin-stats" id="admin-stats"></div>
         <div class="panel"><b>Найти пользователя</b><div class="admin-search"><input id="admin-user-query" inputmode="numeric" placeholder="Telegram ID"><button id="admin-user-search">Найти</button></div><div id="admin-users" class="admin-users"></div></div>
         <div class="panel"><b>Изменить баланс</b><label class="admin-field">Telegram ID<input id="admin-target-id" inputmode="numeric" placeholder="Например, 123456789"></label><label class="admin-field">Сумма G (плюс или минус)<input id="admin-amount" type="number" step="1" placeholder="1000 или -500"></label><label class="admin-field">Причина операции<input id="admin-reason" maxlength="160" placeholder="Например, компенсация"></label><button class="primary-btn" id="admin-adjust">Применить изменение</button><div id="admin-status" class="store-status"></div></div>
+        <div class="panel"><b>Создать промокод пополнения</b><label class="admin-field">Код<input id="promo-code-create" maxlength="40" placeholder="NIGHT20"></label><label class="admin-field">Бонус (%)<input id="promo-percent-create" type="number" min="1" max="100" value="20"></label><label class="admin-field">Лимит использований (0 — без лимита)<input id="promo-limit-create" type="number" min="0" value="100"></label><button class="primary-btn" id="promo-create">Создать промокод</button><div id="promo-status" class="store-status"></div></div>
+        <div class="panel"><b>Гонка рефералов</b><p>Начисление призов топ-10 за текущий календарный месяц. Операция выполняется один раз.</p><button class="primary-btn" id="race-settle-admin">Завершить месяц и начислить призы</button><div id="race-settle-status" class="store-status"></div></div>
+        <div class="panel"><b>Создать розыгрыш</b><label class="admin-field">Название<input id="giveaway-title-create" maxlength="100" placeholder="Розыгрыш AK-47"></label><label class="admin-field">Приз<input id="giveaway-prize-create" maxlength="120" placeholder="AK-47 | ..."></label><label class="admin-field">Описание<input id="giveaway-description-create" maxlength="400" placeholder="Условия участия"></label><label class="admin-field">Окончание<input id="giveaway-ends-create" type="datetime-local"></label><button class="primary-btn" id="giveaway-create">Опубликовать розыгрыш</button><div id="giveaway-admin-status" class="store-status"></div></div>
       </div>
       <div class="empty-state admin-denied" id="admin-denied" hidden>🔒<b>Нет доступа</b><small>Административная панель доступна только владельцу проекта.</small></div>
     </section>
@@ -177,6 +185,6 @@
     <button class="nav-btn" data-page="profile"><span><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21c0-5 3-8 8-8s8 3 8 8"/></svg></span><small>Профиль</small></button>
   </nav>
 </div>
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=mega2"></script>
 </body>
 </html>

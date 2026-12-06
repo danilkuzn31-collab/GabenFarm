@@ -11,6 +11,7 @@ let clientId = null;
 let telegramUser = null;
 let demoBalance = 0;
 let selectedCase = "";
+let selectedCaseCount = 1;
 let opening = false;
 let inventory = [];
 let catalog = [];
@@ -118,6 +119,7 @@ async function showPage(name){
   closeAvatarDrawer();
   window.scrollTo({top:0,behavior:"smooth"});
   if(name==="profile" || name==="upgrade") refreshDemoState();
+  if(["tasks","friends","race","giveaways"].includes(name)) loadFeatures();
 }
 document.querySelectorAll("[data-page]").forEach(b=>b.addEventListener("click",()=>showPage(b.dataset.page)));
 const quickMenu=document.getElementById("quick-menu");
@@ -156,6 +158,7 @@ document.querySelectorAll(".loot-card").forEach(card=>card.addEventListener("cli
   document.querySelectorAll(".loot-card").forEach(c=>c.classList.remove("chosen"));
   card.classList.add("chosen");
   document.getElementById("open-case").disabled=false;
+  document.getElementById("open-case").textContent=`Открыть ${selectedCaseCount} · ${CASES[selectedCase].price*selectedCaseCount} G`;
   document.getElementById("case-result").textContent=`${CASES[selectedCase].name}: стоимость ${CASES[selectedCase].price} G.`;
   document.getElementById("roulette-track").innerHTML='<div class="roulette-placeholder">Готов к открытию</div>';
 }));
@@ -179,6 +182,13 @@ async function loadRealCaseArtwork(){
   }catch(error){console.warn("CS2 crate images unavailable",error);}
 }
 loadRealCaseArtwork();
+document.querySelectorAll("#case-multipliers [data-count]").forEach(button=>button.addEventListener("click",()=>{
+  selectedCaseCount=Number(button.dataset.count)||1;
+  document.querySelectorAll("#case-multipliers [data-count]").forEach(x=>x.classList.toggle("selected",x===button));
+  const openButton=document.getElementById("open-case");
+  if(openButton){openButton.textContent=`Открыть ${selectedCaseCount}${selectedCase?` · ${CASES[selectedCase].price*selectedCaseCount} G`:""}`;}
+}));
+
 function makeRouletteTile(item, extraClass=""){
   const image=item.image||item.image_url||"";
   return `<div class="roulette-tile ${extraClass}"><span class="roulette-image">${image?`<img src="${escapeHtml(image)}" alt="" loading="lazy">`:'<b>CS2</b>'}</span><b>${escapeHtml(item.name)}</b><small>${Number(item.value)} G</small></div>`;
@@ -189,23 +199,25 @@ document.getElementById("open-case").addEventListener("click", async()=>{
   if(!selectedCase || opening) return;
   opening=true;button.disabled=true;button.textContent="Открываем…";out.textContent="Сервер рассчитывает результат демо-открытия…";
   try{
-    const result=await api("/api/demo/open-case",{method:"POST",body:JSON.stringify({client_id:clientId,case_id:selectedCase})});
+    const result=await api("/api/demo/open-case",{method:"POST",body:JSON.stringify({client_id:clientId,case_id:selectedCase,count:selectedCaseCount})});
     setBalance(result.balance);
     const track=document.getElementById("roulette-track");
     const fillers=[];
     const pool=catalog.length?catalog:[];
+    const finalPrize=(result.prizes||[result.prize]).slice(-1)[0];
     for(let i=0;i<28;i++){
-      const item=pool.length?pool[(i*37+11)%pool.length]:result.prize;
+      const item=pool.length?pool[(i*37+11)%pool.length]:finalPrize;
       fillers.push(item);
     }
-    fillers.push(result.prize);
+    fillers.push(finalPrize);
     track.innerHTML=fillers.map((item,i)=>makeRouletteTile(item,i===24?"winning-tile":"")).join("");
     track.classList.remove("spin");void track.offsetWidth;track.classList.add("spin");
     await new Promise(resolve=>setTimeout(resolve,4300));
-    out.innerHTML=`Выпало: <b>${escapeHtml(result.prize.name)}</b> · ${escapeHtml(result.prize.rarity)} · <b>${result.prize.value} G</b>. <small>Демо-режим.</small>`;
+    const prizes=result.prizes||[result.prize];
+    out.innerHTML=prizes.length===1?`Выпало: <b>${escapeHtml(prizes[0].name)}</b> · ${escapeHtml(prizes[0].rarity)} · <b>${prizes[0].value} G</b>. <small>Демо-режим.</small>`:`Открыто ${prizes.length} кейсов на ${result.cost} G. Получено предметов: ${prizes.length}. <b>Последний дроп: ${escapeHtml(finalPrize.name)}</b>. <small>Демо-режим.</small>`;
     await refreshDemoState();
   }catch(e){out.textContent=e.message;}
-  finally{opening=false;button.disabled=!selectedCase;button.textContent="Открыть выбранный кейс";}
+  finally{opening=false;button.disabled=!selectedCase;button.textContent=`Открыть ${selectedCaseCount} · ${CASES[selectedCase]?.price*selectedCaseCount||0} G`;}
 });
 
 async function loadCatalog(){
@@ -253,7 +265,7 @@ function updateUpgradePreview(){
   const targetBox=document.getElementById("upgrade-target-preview");
   sourceBox.innerHTML=source?`${source.image_url?`<img src="${escapeHtml(source.image_url)}" alt="">`:'<span>CS2</span>'}<small>${escapeHtml(source.item_name)}</small><b>${source.value} G</b>`:'<span>?</span><small>ТВОЙ ПРЕДМЕТ</small>';
   targetBox.innerHTML=target?`${target.image?`<img src="${escapeHtml(target.image)}" alt="">`:'<span>CS2</span>'}<small>${escapeHtml(target.name)}</small><b>${target.value} G</b>`:'<span>★</span><small>ЦЕЛЬ</small>';
-  const chance=source&&target?Math.min(90,source.value/target.value*90):null;
+  const chance=source&&target?Math.min(70,source.value/target.value*70):null;
   document.getElementById("upgrade-chance").textContent=chance===null?"—":chance.toFixed(2)+"%";
   const stage=document.querySelector(".upgrade-stage");if(stage)stage.style.setProperty("--upgrade-chance",`${chance||0}%`);
   const button=document.getElementById("upgrade-btn");
@@ -349,9 +361,20 @@ document.getElementById("mines-cashout").addEventListener("click",async()=>{
     document.getElementById("mines-start").disabled=false;drawBoard();
   }catch(e){document.getElementById("mines-message").textContent=e.message;button.disabled=false;}
 });
-document.getElementById("random-btn").addEventListener("click",()=>{
-  const cards=["Пока нет выигрыша","Сюрприз!","Попробуй ещё раз","Тебе выпала удача!"];
-  document.getElementById("random-copy").textContent=cards[Math.floor(Math.random()*cards.length)]+" — демонстрационный режим.";
+document.getElementById("random-btn").addEventListener("click",async()=>{
+  const button=document.getElementById("random-btn"), result=document.getElementById("random-result");
+  const bet=Math.floor(Number(document.getElementById("random-bet")?.value)||0);
+  if(!clientId){result.textContent="Сначала открой приложение через Telegram.";return;}
+  if(bet<1||bet>100000||bet>demoBalance){result.textContent="Проверь ставку и баланс.";return;}
+  button.disabled=true;button.textContent="Определяем результат…";
+  try{
+    const data=await api("/api/demo/random/play",{method:"POST",body:JSON.stringify({client_id:clientId,bet})});
+    setBalance(data.balance);
+    document.getElementById("random-copy").textContent=data.won?"ПОБЕДА! Карта открыта.":"В этот раз без выигрыша. Попробуй снова.";
+    result.textContent=data.won?`Выигрыш ${data.payout} G · x2`:`Ставка ${data.bet} G проиграла.`;
+    await refreshDemoState();
+  }catch(e){result.textContent=e.message;}
+  finally{button.disabled=false;button.textContent="Испытать удачу";}
 });
 // Telegram account initialization runs after all UI functions are declared.
 
@@ -388,9 +411,8 @@ function renderSteamGames(items){
     const hasPrice=Number.isFinite(Number(game.price_cents)) || game.price_cents===0;
     const priceG=game.price_cents===null || game.price_cents===undefined ? null : Math.ceil(Number(game.price_cents)/100);
     const priceLabel=priceG===null ? 'Цена недоступна' : `${priceG} G`;
-    return `<div class="steam-game-row"><img class="steam-game-thumb" src="${escapeHtml(game.image||game.header_image||'')}" alt="" loading="lazy" onerror="this.style.visibility='hidden'"><div class="steam-game-main"><b>${escapeHtml(game.name)}</b><span>${escapeHtml(priceLabel)}</span></div><button class="steam-buy-btn" data-app-id="${Number(game.app_id)}" ${owned||priceG===null?'disabled':''}>${owned?'Куплено':priceG===null?'Недоступно':'Купить'}</button></div>`;
+    return `<div class="steam-game-row"><img class="steam-game-thumb" src="${escapeHtml(game.image||game.header_image||'')}" alt="" loading="lazy" onerror="this.style.visibility='hidden'"><div class="steam-game-main"><b>${escapeHtml(game.name)}</b><span>${escapeHtml(priceLabel)} · справочная цена</span></div><a class="steam-buy-btn" href="${escapeHtml(game.steam_url||`https://store.steampowered.com/app/${Number(game.app_id)}/`)}" target="_blank" rel="noopener">В Steam ↗</a></div>`;
   }).join("");
-  steamGrid.querySelectorAll('[data-app-id]').forEach(button=>button.addEventListener('click',()=>buySteamGame(Number(button.dataset.appId),button)));
   const featured=document.getElementById("home-steam-featured");
   if(featured && items.length){
     featured.innerHTML=items.slice(0,8).map(game=>`<button class="home-steam-tile" data-steam-open="${Number(game.app_id)}"><img src="${escapeHtml(game.header_image||game.image||'')}" alt="" loading="lazy"><b>${escapeHtml(game.name)}</b></button>`).join("");
@@ -468,7 +490,7 @@ function updateStarsSummary(){
   const amount=currentStarsAmount();
   const valid=Number.isInteger(amount)&&amount>=1&&amount<=10000;
   const credit=valid?amount*STARS_RATE:0;
-  if(starsSummary)starsSummary.innerHTML=valid?`${formatInt(amount*STARS_RATE)} G <span>+ 0 G</span> = <b>${formatInt(credit)} G</b>`:"Укажи количество от 1 до 10 000 ⭐";
+  if(starsSummary)starsSummary.innerHTML=valid?`К зачислению без промокода: <b>${formatInt(credit)} G</b>`:"Укажи количество от 1 до 10 000 ⭐";
   if(starsPayButton){starsPayButton.disabled=!valid||!clientId;starsPayButton.textContent=valid?`Оплатить ${formatInt(amount)} ⭐`:"Укажи количество ⭐";}
   document.querySelectorAll("[data-stars-package]").forEach(b=>b.classList.toggle("selected",!starsAmountInput?.value&&Number(b.dataset.starsPackage)===selectedStars));
 }
@@ -536,6 +558,48 @@ document.getElementById("admin-adjust")?.addEventListener("click",async()=>{
   if(!/^tg_[0-9]{5,15}$/.test(client_id)||!Number.isInteger(amount_g)||amount_g===0||reason.length<3){status.textContent="Проверь Telegram ID, сумму и причину.";return;}
   try{const result=await api("/api/admin/balance",{method:"POST",body:JSON.stringify({client_id,amount_g,reason})});status.textContent=`Готово. Новый баланс: ${result.balance} G.`;await loadAdminPanel();await searchAdminUsers();}catch(e){status.textContent=e.message;}
 });
+document.getElementById("promo-create")?.addEventListener("click",async()=>{
+  const status=document.getElementById("promo-status");
+  try{const result=await api("/api/admin/promocodes",{method:"POST",body:JSON.stringify({code:document.getElementById("promo-code-create").value,percent:Number(document.getElementById("promo-percent-create").value),max_uses:Number(document.getElementById("promo-limit-create").value)})});status.textContent=`Создан ${result.code}: +${result.percent}% к пополнению.`;}catch(e){status.textContent=e.message;}
+});
+document.getElementById("giveaway-create")?.addEventListener("click",async()=>{
+  const status=document.getElementById("giveaway-admin-status");
+  try{const result=await api("/api/admin/giveaways",{method:"POST",body:JSON.stringify({title:document.getElementById("giveaway-title-create").value,prize:document.getElementById("giveaway-prize-create").value,description:document.getElementById("giveaway-description-create").value,ends_at:document.getElementById("giveaway-ends-create").value})});status.textContent=`Розыгрыш #${result.id} опубликован.`;await loadFeatures();}catch(e){status.textContent=e.message;}
+});
+document.getElementById("race-settle-admin")?.addEventListener("click",async()=>{const status=document.getElementById("race-settle-status");if(!confirm("Начислить награды топ-10 за текущий месяц? Отменить операцию будет нельзя."))return;try{const r=await api("/api/admin/race/settle",{method:"POST"});status.textContent=`Начислено наград: ${r.awards.length}. Сезон ${r.season}.`;await loadAdminPanel();}catch(e){status.textContent=e.message;}});
+
+
+let featureOverview=null;
+async function loadFeatures(){
+  if(!clientId)return;
+  try{
+    featureOverview=await api("/api/features/overview");
+    const rank=document.getElementById("profile-rank");if(rank)rank.textContent=featureOverview.profile?.rank||"НОВИЧОК";
+    const ps=document.getElementById("profile-stats"), st=featureOverview.profile||{};if(ps)ps.innerHTML=`<span>Открытия <b>${st.openings||0}</b></span><span>Минёр <b>${st.mines||0}</b></span><span>Друзья <b>${st.referrals||0}</b></span>`;
+    const d=featureOverview.daily||{};
+    const streak=document.getElementById("daily-streak");if(streak)streak.textContent=`Серия входов: ${d.streak||0} дней`;
+    const rewards=document.getElementById("daily-rewards");
+    if(rewards)rewards.innerHTML=(d.rewards||[]).map((v,i)=>`<div class="daily-day ${i<(d.streak||0)?"done":""} ${i===(d.streak||0)&&!d.claimed_today?"active":""}"><b>Д${i+1}</b><small>+${v} G</small></div>`).join("");
+    const dailyBtn=document.getElementById("daily-claim");if(dailyBtn){dailyBtn.disabled=!!d.claimed_today;dailyBtn.textContent=d.claimed_today?"Награда получена сегодня":`Забрать ${d.next_reward||10} G`;}
+    const taskRoot=document.getElementById("task-list");
+    if(taskRoot)taskRoot.innerHTML=(featureOverview.tasks||[]).map(t=>`<div class="feature-card task-card"><div><b>${escapeHtml(t.title)}</b><p>${escapeHtml(t.description)}</p><div class="task-progress"><i style="width:${Math.min(100,100*t.progress/t.goal)}%"></i></div><small>${t.progress}/${t.goal}</small></div><div class="task-reward">+${t.reward} G</div><button class="${t.claimed||!t.completed?"secondary-btn":"primary-btn"}" data-task-claim="${escapeHtml(t.id)}" ${t.claimed||!t.completed?"disabled":""}>${t.claimed?"Получено":t.completed?"Забрать":"Выполняется"}</button></div>`).join("")||'<div class="empty-state">Пока нет доступных заданий.</div>';
+    taskRoot?.querySelectorAll("[data-task-claim]").forEach(btn=>btn.addEventListener("click",async()=>{btn.disabled=true;try{const r=await api("/api/tasks/claim",{method:"POST",body:JSON.stringify({client_id:clientId,task_id:btn.dataset.taskClaim})});setBalance(r.balance);await loadFeatures();await refreshDemoState();}catch(e){btn.disabled=false;alert(e.message);}}));
+    const link=featureOverview.referrals?.link||"";
+    [document.getElementById("race-ref-link"),document.getElementById("friends-link")].forEach(el=>{if(el)el.textContent=link.includes("YOUR_BOT")?"Укажи BOT_USERNAME в Railway Variables, чтобы сформировать ссылку приглашения.":link;});
+    const count=featureOverview.referrals?.count||0;const fc=document.getElementById("friends-count");if(fc)fc.textContent=`${count} приглашённых`;
+    const lb=document.getElementById("race-leaderboard");
+    if(lb){const rows=featureOverview.leaderboard||[];lb.innerHTML='<div><b>#</b><b>Участник</b><b>Приглашено</b><b>Приз</b></div>'+ (rows.length?rows.map((r,i)=>`<div><span>${i+1}</span><span>${escapeHtml(String(r.referrer_id).replace(/^tg_(\d{2})\d+(\d{2})$/,"$1••••$2"))}</span><span>${r.invites}</span><span>${[500,300,150,100,75,50,40,30,20,10][i]?([500,300,150,100,75,50,40,30,20,10][i]+" G"):"—"}</span></div>`).join(""):'<div class="empty-state">Пока нет приглашённых игроков.</div>');}
+    const giveaways=document.getElementById("giveaway-list");
+    if(giveaways){const rows=featureOverview.giveaways||[];giveaways.innerHTML=rows.length?rows.map(g=>`<div class="feature-card"><b>${escapeHtml(g.title)}</b><p>${escapeHtml(g.description||"")}</p><div class="task-reward">Приз: ${escapeHtml(g.prize)}</div><small>Участников: ${g.participants} · до ${escapeHtml(g.ends_at)}</small><button class="${g.joined?"secondary-btn":"primary-btn"}" data-giveaway="${g.id}" ${g.joined?"disabled":""}>${g.joined?"Ты участвуешь":"Участвовать"}</button>${adminAccess?`<button class="secondary-btn" data-draw-giveaway="${g.id}">Выбрать победителя</button>`:""}</div>`).join(""):'<div class="empty-state"><b>Активных розыгрышей пока нет</b><small>Новые события появятся после публикации администратором.</small></div>';}
+    giveaways?.querySelectorAll("[data-giveaway]").forEach(btn=>btn.addEventListener("click",async()=>{btn.disabled=true;try{await api(`/api/giveaways/${btn.dataset.giveaway}/join`,{method:"POST"});await loadFeatures();}catch(e){btn.disabled=false;alert(e.message);}}));
+    giveaways?.querySelectorAll("[data-draw-giveaway]").forEach(btn=>btn.addEventListener("click",async()=>{if(!confirm("Выбрать случайного победителя?"))return;btn.disabled=true;try{const r=await api(`/api/admin/giveaways/${btn.dataset.drawGiveaway}/draw`,{method:"POST"});alert(`Победитель: ${r.winner}. Приз: ${r.prize}. Выдачу необходимо подтвердить вручную.`);await loadFeatures();}catch(e){btn.disabled=false;alert(e.message);}}));
+  }catch(e){console.warn("Feature data unavailable",e);}
+}
+async function copyReferral(){const value=featureOverview?.referrals?.link||"";if(!value||value.includes("YOUR_BOT")){alert("Администратору нужно указать BOT_USERNAME в переменных Railway.");return;}try{await navigator.clipboard.writeText(value);alert("Реферальная ссылка скопирована!");}catch(_){tg?.showPopup?.({message:value});}}
+document.getElementById("copy-ref-link")?.addEventListener("click",copyReferral);
+document.getElementById("friends-copy")?.addEventListener("click",copyReferral);
+document.getElementById("friends-share")?.addEventListener("click",()=>{const value=featureOverview?.referrals?.link||"";if(value&&!value.includes("YOUR_BOT"))tg?.openTelegramLink?.(`https://t.me/share/url?url=${encodeURIComponent(value)}&text=${encodeURIComponent("Присоединяйся к Пухлому Габену!")}`);else alert("Сначала настрой BOT_USERNAME в Railway.");});
+document.getElementById("daily-claim")?.addEventListener("click",async()=>{const btn=document.getElementById("daily-claim"),status=document.getElementById("daily-status");btn.disabled=true;try{const r=await api("/api/daily/claim",{method:"POST"});setBalance(r.balance);status.textContent=`Получено ${r.reward} G · серия ${r.streak} дней`;await loadFeatures();await refreshDemoState();}catch(e){status.textContent=e.message;btn.disabled=false;}});
 
 async function initializeTelegramAccount(){
   if(!telegramInitData){
@@ -546,9 +610,10 @@ async function initializeTelegramAccount(){
     return;
   }
   try{
-    const auth=await api("/api/auth",{method:"POST",body:JSON.stringify({init_data:telegramInitData})});
+    const auth=await api("/api/auth",{method:"POST",body:JSON.stringify({init_data:telegramInitData,start_param:tg?.initDataUnsafe?.start_param||""})});
     clientId=auth.client_id;telegramUser={...auth.user,photo_url:tg?.initDataUnsafe?.user?.photo_url||""};setBalance(auth.balance);
     await refreshDemoState();
+    await loadFeatures();
     await checkAdminAccess(true);
     updateStarsSummary();
   }catch(error){
