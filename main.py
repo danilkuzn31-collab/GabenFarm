@@ -25,7 +25,7 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 WEBHOOK_URL = os.getenv("WEBHOOK_URL", "").strip()
 TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
 ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
-STARS_TO_G = 15
+STARS_TO_G = max(1, int(os.getenv("STARS_TO_G", "15")))
 INIT_DATA_MAX_AGE = 86400
 
 app = FastAPI(title="Пухлый Габен Mini App")
@@ -341,6 +341,35 @@ def init_db():
             reference TEXT NOT NULL UNIQUE,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
         con.execute("CREATE INDEX IF NOT EXISTS idx_balance_transactions_user ON balance_transactions(client_id, id DESC)")
+        # Durable wallet audit ledger. The existing balance column remains the
+        # compatibility balance used by gameplay; triggers ensure every change,
+        # including legacy gameplay/admin paths, is recorded atomically.
+        con.execute("""CREATE TABLE IF NOT EXISTS wallet_ledger (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_id TEXT NOT NULL,
+            delta_g INTEGER NOT NULL,
+            balance_after INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            reference TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_wallet_ledger_user ON wallet_ledger(client_id,id DESC)")
+        con.execute("""INSERT OR IGNORE INTO wallet_ledger(client_id,delta_g,balance_after,event_type,reference)
+            SELECT client_id,balance,balance,'opening_balance','opening_' || client_id FROM demo_users""")
+        con.execute("""CREATE TRIGGER IF NOT EXISTS trg_wallet_balance_insert
+            AFTER INSERT ON demo_users WHEN NEW.balance <> 0 BEGIN
+            INSERT OR IGNORE INTO wallet_ledger(client_id,delta_g,balance_after,event_type,reference)
+            VALUES(NEW.client_id,NEW.balance,NEW.balance,'opening_balance','opening_' || NEW.client_id);
+        END""")
+        con.execute("""CREATE TRIGGER IF NOT EXISTS trg_wallet_balance_update
+            AFTER UPDATE OF balance ON demo_users WHEN NEW.balance <> OLD.balance BEGIN
+            INSERT INTO wallet_ledger(client_id,delta_g,balance_after,event_type,reference)
+            VALUES(NEW.client_id,NEW.balance-OLD.balance,NEW.balance,'balance_change',
+                   'ledger_' || lower(hex(randomblob(16))));
+        END""")
+        con.execute("""CREATE TRIGGER IF NOT EXISTS trg_wallet_ledger_no_update
+            BEFORE UPDATE ON wallet_ledger BEGIN SELECT RAISE(ABORT,'wallet ledger is append-only'); END""")
+        con.execute("""CREATE TRIGGER IF NOT EXISTS trg_wallet_ledger_no_delete
+            BEFORE DELETE ON wallet_ledger BEGIN SELECT RAISE(ABORT,'wallet ledger is append-only'); END""")
         con.execute("CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit(id DESC)")
         con.execute("""CREATE TABLE IF NOT EXISTS referrals (
             id INTEGER PRIMARY KEY AUTOINCREMENT, referrer_id TEXT NOT NULL,
@@ -393,7 +422,8 @@ def init_db():
         con.execute("""CREATE TABLE IF NOT EXISTS admin_tasks (
             task_id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
             kind TEXT NOT NULL, goal INTEGER NOT NULL DEFAULT 1, reward_g INTEGER NOT NULL DEFAULT 0,
-            active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+            active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            target_chat TEXT NOT NULL DEFAULT '')""")
         con.execute("""CREATE TABLE IF NOT EXISTS app_settings (
             setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)""")
         con.execute("""CREATE TABLE IF NOT EXISTS antifraud_events (
@@ -401,6 +431,9 @@ def init_db():
             event_type TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'medium',
             details TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        task_cols = {row[1] for row in con.execute("PRAGMA table_info(admin_tasks)").fetchall()}
+        if 'target_chat' not in task_cols:
+            con.execute("ALTER TABLE admin_tasks ADD COLUMN target_chat TEXT NOT NULL DEFAULT ''")
         user_cols = {row[1] for row in con.execute("PRAGMA table_info(demo_users)").fetchall()}
         if 'status' not in user_cols:
             con.execute("ALTER TABLE demo_users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
@@ -502,7 +535,7 @@ def get_user_balance(con, client_id):
 class OpenCaseRequest(BaseModel):
     client_id: str = Field(min_length=12, max_length=64)
     case_id: str
-    count: int = Field(default=1, ge=1, le=100)
+    count: int = Field(default=1, description="Допустимо только 1, 3 или 5")
 
 class MinesStartRequest(BaseModel):
     client_id: str = Field(min_length=12, max_length=64)
@@ -561,13 +594,59 @@ async def admin_overview(request: Request):
         promos = con.execute("SELECT COUNT(*) n FROM promo_codes").fetchone()["n"]
         open_risks = con.execute("SELECT COUNT(*) n FROM antifraud_events WHERE status='open'").fetchone()["n"]
         blocked_users = con.execute("SELECT COUNT(*) n FROM demo_users WHERE status='blocked'").fetchone()["n"]
+        wallet_entries = con.execute("SELECT COUNT(*) n FROM wallet_ledger").fetchone()["n"]
         recent = con.execute("""SELECT t.client_id,t.amount_g,t.kind,t.description,t.created_at
             FROM balance_transactions t ORDER BY t.id DESC LIMIT 20""").fetchall()
     return {"users": users, "total_balance_g": total_balance, "stars_credited_g": paid_stars,
             "paid_invoices": paid_invoices, "pending_invoices": pending_invoices,
             "openings":openings,"mines_rounds":mines,"giveaways":giveaways,"promocodes":promos,
             "antifraud_open":open_risks,"blocked_users":blocked_users,
+            "wallet_ledger_entries": wallet_entries, "wallet_mode": "live_internal",
             "recent_transactions": [dict(x) for x in recent]}
+
+
+@app.get("/api/admin/wallet/audit")
+async def admin_wallet_audit(request: Request, limit: int = 100):
+    """Read-only reconciliation of live G balances against the append-only ledger."""
+    require_admin(request)
+    limit = max(1, min(int(limit), 500))
+    with connect() as con:
+        rows = con.execute("""SELECT u.client_id, u.balance,
+            COALESCE((SELECT l.balance_after FROM wallet_ledger l
+                      WHERE l.client_id=u.client_id ORDER BY l.id DESC LIMIT 1), 0) AS ledger_balance,
+            (SELECT COUNT(*) FROM wallet_ledger l WHERE l.client_id=u.client_id) AS ledger_rows
+            FROM demo_users u
+            ORDER BY CASE WHEN u.balance != COALESCE((SELECT l.balance_after FROM wallet_ledger l
+                      WHERE l.client_id=u.client_id ORDER BY l.id DESC LIMIT 1), 0) THEN 0 ELSE 1 END,
+                     u.rowid DESC LIMIT ?""", (limit,)).fetchall()
+        totals = con.execute("""SELECT COUNT(*) users,
+            COALESCE(SUM(balance),0) balance_total FROM demo_users""").fetchone()
+        mismatch = con.execute("""SELECT COUNT(*) n FROM demo_users u
+            WHERE u.balance != COALESCE((SELECT l.balance_after FROM wallet_ledger l
+                WHERE l.client_id=u.client_id ORDER BY l.id DESC LIMIT 1), 0)""").fetchone()["n"]
+    return {"ok": True, "read_only": True, "users": int(totals["users"]),
+            "balance_total_g": int(totals["balance_total"]),
+            "mismatch_count": int(mismatch),
+            "accounts": [{**dict(r), "consistent": int(r["balance"]) == int(r["ledger_balance"])} for r in rows]}
+
+
+@app.get("/api/admin/giveaways")
+async def admin_giveaways(request: Request, status: str = "all"):
+    require_admin(request)
+    if status not in {"all", "active", "finished"}:
+        raise HTTPException(status_code=400, detail="Недопустимый статус розыгрыша")
+    with connect() as con:
+        if status == "all":
+            rows = con.execute("""SELECT g.*,
+                (SELECT COUNT(*) FROM giveaway_entries e WHERE e.giveaway_id=g.id) participants,
+                (SELECT winner_client_id FROM giveaway_results r WHERE r.giveaway_id=g.id ORDER BY r.drawn_at DESC LIMIT 1) winner
+                FROM giveaways g ORDER BY g.id DESC LIMIT 200""").fetchall()
+        else:
+            rows = con.execute("""SELECT g.*,
+                (SELECT COUNT(*) FROM giveaway_entries e WHERE e.giveaway_id=g.id) participants,
+                (SELECT winner_client_id FROM giveaway_results r WHERE r.giveaway_id=g.id ORDER BY r.drawn_at DESC LIMIT 1) winner
+                FROM giveaways g WHERE g.status=? ORDER BY g.id DESC LIMIT 200""", (status,)).fetchall()
+    return {"giveaways": [dict(r) for r in rows]}
 
 
 @app.get("/api/admin/users")
@@ -629,7 +708,24 @@ async def health():
 
 @app.get("/api/config")
 async def config():
-    return {"app_name": "Пухлый Габен", "currency": "G", "demo_mode": True, "stars_to_g": STARS_TO_G}
+    return {"app_name": "Пухлый Габен", "currency": "G", "demo_mode": False,
+            "wallet_mode": "live_internal", "stars_to_g": STARS_TO_G,
+            "cash_withdrawal_enabled": False,
+            "wallet_notice": "G Coin — внутренняя валюта приложения. Пополнение подтверждается Telegram Stars; это не банковский или денежный счёт."}
+
+@app.get("/api/wallet/ledger")
+async def wallet_ledger(request: Request, limit: int = 30):
+    user = verify_telegram_init_data(request.headers.get("X-Telegram-Init-Data", ""))
+    ensure_not_blocked(user["client_id"])
+    limit = max(1, min(int(limit), 100))
+    with connect() as con:
+        ensure_user(con, user["client_id"])
+        balance = get_user_balance(con, user["client_id"])
+        rows = con.execute("""SELECT delta_g, balance_after, event_type, created_at
+            FROM wallet_ledger WHERE client_id=? ORDER BY id DESC LIMIT ?""",
+            (user["client_id"], limit)).fetchall()
+    return {"currency": "G", "balance": balance, "entries": [dict(r) for r in rows],
+            "wallet_mode": "live_internal", "cash_withdrawal_enabled": False}
 
 @app.post("/api/auth")
 async def authenticate_telegram(request: Request):
@@ -663,51 +759,13 @@ async def steam_store_search(q: str = "popular"):
             "currency": "G", "demo_conversion": "1 EUR = 100 G"}
 
 @app.post("/api/demo/steam/purchase")
+@app.post("/api/game/steam/purchase")
 async def purchase_steam_game(payload: SteamPurchaseRequest, request: Request):
+    # Steam Store search is informational only. Charging a user's paid G balance
+    # without a supported Steam licence-delivery integration would be misleading.
     require_telegram_user(request, payload.client_id)
-    # Always resolve the app and price server-side; never trust a price sent by the browser.
-    game = await steam_app_details(payload.app_id)
-    con = connect()
-    try:
-        con.execute("BEGIN IMMEDIATE")
-        ensure_user(con, payload.client_id)
-        already_owned = con.execute(
-            "SELECT id FROM demo_owned_games WHERE client_id=? AND app_id=?",
-            (payload.client_id, payload.app_id)
-        ).fetchone()
-        if already_owned:
-            raise HTTPException(status_code=409, detail="Эта игра уже есть в твоём демо-инвентаре")
-        user = con.execute("SELECT balance FROM demo_users WHERE client_id=?", (payload.client_id,)).fetchone()
-        price_g = int(game["price_g"])
-        if int(user["balance"]) < price_g:
-            raise HTTPException(status_code=400, detail=f"Недостаточно G. Нужно {price_g} G, у тебя {user['balance']} G")
-        con.execute("UPDATE demo_users SET balance=balance-? WHERE client_id=?", (price_g, payload.client_id))
-        balance_after = get_user_balance(con, payload.client_id)
-        con.execute(
-            "INSERT INTO demo_owned_games(client_id,app_id,game_name,price_g,steam_price_text,steam_url) VALUES(?,?,?,?,?,?)",
-            (payload.client_id, game["app_id"], game["name"], price_g, game["price_text"], game["steam_url"])
-        )
-        con.execute(
-            "INSERT INTO demo_game_purchases(client_id,app_id,game_name,amount_g,balance_after,steam_price_text) VALUES(?,?,?,?,?,?)",
-            (payload.client_id, game["app_id"], game["name"], price_g, balance_after, game["price_text"])
-        )
-        con.execute("INSERT INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",
-                    (payload.client_id, -price_g, "steam_demo_purchase", f"steam_{payload.client_id}_{game['app_id']}", f"Демо-покупка Steam: {game['name']}"))
-        con.commit()
-    except HTTPException:
-        con.rollback()
-        raise
-    except sqlite3.IntegrityError:
-        con.rollback()
-        raise HTTPException(status_code=409, detail="Эта игра уже куплена")
-    except Exception as exc:
-        con.rollback()
-        raise HTTPException(status_code=500, detail="Не удалось оформить демо-покупку") from exc
-    finally:
-        con.close()
-    return {"ok": True, "game": game, "charged_g": price_g, "balance": balance_after,
-            "demo_mode": True, "steam_license_delivered": False,
-            "message": "Игра добавлена в демо-инвентарь. Лицензия Steam не выдавалась."}
+    raise HTTPException(status_code=501,
+        detail="Покупка игр Steam временно отключена: приложение не может автоматически выдать лицензию. Открой игру непосредственно в Steam.")
 
 @app.post("/api/admin/giveaways")
 async def admin_create_giveaway(request: Request):
@@ -819,10 +877,16 @@ async def admin_save_task(request: Request):
     require_admin(request); b=await request.json()
     task_id=re.sub(r"[^a-z0-9_-]","",str(b.get("task_id","")).lower())[:40]
     title=str(b.get("title","")).strip()[:100]; desc=str(b.get("description","")).strip()[:300]
-    kind=str(b.get("kind","case")); goal=int(b.get("goal",1)); reward=int(b.get("reward_g",0))
-    if len(task_id)<3 or not title or kind not in {"case","referral","daily3"} or not 1<=goal<=100000 or not 0<=reward<=100000: raise HTTPException(status_code=400,detail="Проверь параметры задания")
+    kind=str(b.get("kind","case")); goal=int(b.get("goal",1)); reward=int(b.get("reward_g",0)); target_chat=str(b.get("target_chat","")).strip()[:120]
+    if len(task_id)<3 or not title or kind not in {"case","referral","daily3","subscription","giveaway"} or not 1<=goal<=100000 or not 0<=reward<=100000: raise HTTPException(status_code=400,detail="Проверь параметры задания")
+    if kind=="subscription" and not target_chat: raise HTTPException(status_code=400,detail="Для проверки подписки укажи @username или chat_id канала")
+    if kind=="giveaway":
+        try: giveaway_id=int(target_chat)
+        except (TypeError,ValueError): raise HTTPException(status_code=400,detail="Для задания участия укажи числовой ID внутреннего розыгрыша")
+        with connect() as check_con:
+            if not check_con.execute("SELECT 1 FROM giveaways WHERE id=?",(giveaway_id,)).fetchone(): raise HTTPException(status_code=404,detail="Внутренний розыгрыш с таким ID не найден")
     with connect() as con:
-        con.execute("INSERT INTO admin_tasks(task_id,title,description,kind,goal,reward_g,active) VALUES(?,?,?,?,?,?,1) ON CONFLICT(task_id) DO UPDATE SET title=excluded.title,description=excluded.description,kind=excluded.kind,goal=excluded.goal,reward_g=excluded.reward_g,active=1",(task_id,title,desc,kind,goal,reward))
+        con.execute("INSERT INTO admin_tasks(task_id,title,description,kind,goal,reward_g,active,target_chat) VALUES(?,?,?,?,?,?,1,?) ON CONFLICT(task_id) DO UPDATE SET title=excluded.title,description=excluded.description,kind=excluded.kind,goal=excluded.goal,reward_g=excluded.reward_g,target_chat=excluded.target_chat,active=1",(task_id,title,desc,kind,goal,reward,target_chat))
     return {"ok":True,"task_id":task_id}
 
 @app.post("/api/admin/tasks/{task_id}/toggle")
@@ -908,14 +972,28 @@ async def create_stars_invoice(payload: StarsInvoiceRequest, request: Request):
                 con.execute("UPDATE promo_codes SET uses=uses+1 WHERE code=?",(code,))
             except sqlite3.IntegrityError:
                 raise HTTPException(status_code=409,detail="Промокод уже использован")
-    invoice_url = telegram_bot_api("createInvoiceLink", {
-        "title": f"Пополнение {credit_g} G",
-        "description": f"Зачисление {credit_g} G на баланс Пухлого Габена",
-        "payload": payment_payload,
-        "provider_token": "",
-        "currency": "XTR",
-        "prices": [{"label": f"{stars} Telegram Stars", "amount": stars}]
-    })
+    try:
+        invoice_url = telegram_bot_api("createInvoiceLink", {
+            "title": f"Пополнение {credit_g} G",
+            "description": f"Зачисление {credit_g} G на баланс Пухлого Габена",
+            "payload": payment_payload,
+            "provider_token": "",
+            "currency": "XTR",
+            "prices": [{"label": f"{stars} Telegram Stars", "amount": stars}]
+        })
+    except HTTPException:
+        # Do not leave a failed invoice holding a promo-code reservation.
+        # Mark it terminal before releasing the reservation so it can never
+        # later be credited by a delayed/duplicated webhook.
+        with connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("UPDATE stars_invoices SET status='failed' WHERE payload=? AND status='pending'", (payment_payload,))
+            reserved = con.execute("SELECT code FROM promo_uses WHERE invoice_payload=?", (payment_payload,)).fetchone()
+            if reserved:
+                con.execute("DELETE FROM promo_uses WHERE invoice_payload=?", (payment_payload,))
+                con.execute("UPDATE promo_codes SET uses=MAX(0,uses-1) WHERE code=?", (reserved["code"],))
+            con.commit()
+        raise
     return {"ok": True, "invoice_url": invoice_url, "stars": stars,
             "credit_g": credit_g, "rate": STARS_TO_G}
 
@@ -991,11 +1069,22 @@ async def features_overview(request: Request):
         claimed = {r["task_id"] for r in con.execute("SELECT task_id FROM task_claims WHERE client_id=?", (cid,)).fetchall()}
         cases = con.execute("SELECT COUNT(*) n FROM demo_openings WHERE client_id=?", (cid,)).fetchone()["n"]
         task_rows=[]
-        configured_tasks = con.execute("SELECT task_id id,title,description,kind,goal,reward_g reward FROM admin_tasks WHERE active=1 ORDER BY created_at,id").fetchall()
+        configured_tasks = con.execute("SELECT task_id id,title,description,kind,goal,reward_g reward,target_chat FROM admin_tasks WHERE active=1 ORDER BY created_at,id").fetchall()
         for task_row in configured_tasks:
             task=dict(task_row)
-            progress = cases if task["kind"]=="case" else referrals if task["kind"]=="referral" else (int(daily["total_claims"]) if daily else 0)
-            goal = int(task["goal"])
+            if task["kind"]=="case": progress=cases
+            elif task["kind"]=="referral": progress=referrals
+            elif task["kind"]=="subscription":
+                try:
+                    member=telegram_bot_api("getChatMember",{"chat_id":task["target_chat"],"user_id":user["id"]})
+                    progress=1 if member.get("status") in {"creator","administrator","member"} or (member.get("status")=="restricted" and member.get("is_member")) else 0
+                except HTTPException: progress=0
+            elif task["kind"]=="giveaway":
+                try: giveaway_id=int(task["target_chat"])
+                except (TypeError,ValueError): giveaway_id=0
+                progress=1 if giveaway_id and con.execute("SELECT 1 FROM giveaway_entries WHERE giveaway_id=? AND client_id=?",(giveaway_id,cid)).fetchone() else 0
+            else: progress=int(daily["total_claims"]) if daily else 0
+            goal = 1 if task["kind"] in {"subscription","giveaway"} else int(task["goal"])
             task_rows.append({**task,"progress":min(progress,goal),"goal":goal,"claimed":task["id"] in claimed,"completed":progress>=goal})
         season_start=datetime.date.today().replace(day=1).isoformat()
         leaderboard=con.execute("SELECT r.referrer_id,COUNT(*) invites FROM referrals r WHERE r.created_at>=? GROUP BY r.referrer_id ORDER BY invites DESC, r.referrer_id LIMIT 20",(season_start,)).fetchall()
@@ -1015,7 +1104,7 @@ async def features_overview(request: Request):
     if daily and daily["last_claim_at"]:
         try: cooldown_remaining=max(0,int(cooldown_hours*3600-(datetime.datetime.utcnow()-datetime.datetime.fromisoformat(daily["last_claim_at"])).total_seconds()))
         except ValueError: pass
-    return {"daily":{"streak":streak,"claimed_today":bool(daily and daily["last_claim_date"]==today),"cooldown_remaining":cooldown_remaining,"next_reward":daily_reward,"rewards":[daily_reward]*7,"enabled":settings.get("free_case_enabled","1")=="1"},"tasks":task_rows,"referrals":{"count":entry_count,"link":f"https://t.me/{os.getenv('BOT_USERNAME','') or 'YOUR_BOT'}?startapp=ref_{cid}"},"leaderboard":[dict(x) for x in leaderboard],"race_prizes":race_prizes,"giveaways":[dict(x) for x in events],"profile":{"rank":rank,"score":score,"openings":opening_count,"mines":mine_count,"referrals":entry_count},"demo_mode":True}
+    return {"daily":{"streak":streak,"claimed_today":bool(daily and daily["last_claim_date"]==today),"cooldown_remaining":cooldown_remaining,"next_reward":daily_reward,"rewards":[daily_reward]*7,"enabled":settings.get("free_case_enabled","1")=="1"},"tasks":task_rows,"referrals":{"count":entry_count,"link":f"https://t.me/{os.getenv('BOT_USERNAME','') or 'YOUR_BOT'}?startapp=ref_{cid}"},"leaderboard":[dict(x) for x in leaderboard],"race_prizes":race_prizes,"giveaways":[dict(x) for x in events],"profile":{"rank":rank,"score":score,"openings":opening_count,"mines":mine_count,"referrals":entry_count},"demo_mode":False,"wallet_mode":"live_internal"}
 
 @app.post("/api/daily/claim")
 async def claim_daily(request: Request):
@@ -1045,17 +1134,17 @@ async def claim_daily(request: Request):
         con.execute("UPDATE demo_users SET balance=balance+? WHERE client_id=?",(reward,cid))
         con.execute("INSERT INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",(cid,reward,"daily_reward",f"daily_{cid}_{today_s}",f"Ежедневная награда · день {streak}"))
         balance=get_user_balance(con,cid); con.commit()
-        return {"ok":True,"reward":reward,"streak":streak,"balance":balance,"demo_mode":True}
+        return {"ok":True,"reward":reward,"streak":streak,"balance":balance,"demo_mode":False,"wallet_mode":"live_internal"}
     except HTTPException: con.rollback(); raise
     except Exception as exc: con.rollback(); raise HTTPException(status_code=500,detail="Не удалось получить награду") from exc
     finally: con.close()
 
 @app.post("/api/tasks/claim")
 async def claim_task(request: Request):
-    body=await request.json(); cid=str(body.get("client_id","")); require_telegram_user(request,cid)
+    body=await request.json(); cid=str(body.get("client_id","")); user=require_telegram_user(request,cid)
     task_id=str(body.get("task_id",""))
     with connect() as lookup:
-        task_row=lookup.execute("SELECT task_id id,title,description,kind,goal,reward_g reward FROM admin_tasks WHERE task_id=? AND active=1",(task_id,)).fetchone()
+        task_row=lookup.execute("SELECT task_id id,title,description,kind,goal,reward_g reward,target_chat FROM admin_tasks WHERE task_id=? AND active=1",(task_id,)).fetchone()
     task=dict(task_row) if task_row else None
     if not task: raise HTTPException(status_code=404,detail="Задание не найдено")
     con=connect()
@@ -1063,9 +1152,17 @@ async def claim_task(request: Request):
         con.execute("BEGIN IMMEDIATE"); ensure_user(con,cid)
         if task["kind"]=="case": progress=con.execute("SELECT COUNT(*) n FROM demo_openings WHERE client_id=?",(cid,)).fetchone()["n"]
         elif task["kind"]=="referral": progress=con.execute("SELECT COUNT(*) n FROM referrals WHERE referrer_id=?",(cid,)).fetchone()["n"]
+        elif task["kind"]=="subscription":
+            member=telegram_bot_api("getChatMember",{"chat_id":task["target_chat"],"user_id":user["id"]})
+            progress=1 if member.get("status") in {"creator","administrator","member"} or (member.get("status")=="restricted" and member.get("is_member")) else 0
+        elif task["kind"]=="giveaway":
+            try: giveaway_id=int(task["target_chat"])
+            except (TypeError,ValueError): giveaway_id=0
+            progress=1 if giveaway_id and con.execute("SELECT 1 FROM giveaway_entries WHERE giveaway_id=? AND client_id=?",(giveaway_id,cid)).fetchone() else 0
         else:
             r=con.execute("SELECT total_claims FROM daily_claims WHERE client_id=?",(cid,)).fetchone(); progress=int(r["total_claims"]) if r else 0
-        if progress < int(task["goal"]): raise HTTPException(status_code=400,detail="Задание ещё не выполнено")
+        required=1 if task["kind"] in {"subscription","giveaway"} else int(task["goal"])
+        if progress < required: raise HTTPException(status_code=400,detail="Сначала выполни условия задания")
         con.execute("INSERT INTO task_claims(client_id,task_id,reward_g) VALUES(?,?,?)",(cid,task_id,task["reward"]))
         con.execute("UPDATE demo_users SET balance=balance+? WHERE client_id=?",(task["reward"],cid))
         con.execute("INSERT INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",(cid,task["reward"],"task_reward",f"task_{cid}_{task_id}",f"Награда за задание: {task['title']}"))
@@ -1080,6 +1177,7 @@ class RandomPlayRequest(BaseModel):
     bet: int = Field(ge=1,le=100000)
 
 @app.post("/api/demo/random/play")
+@app.post("/api/game/random/play")
 async def random_play(payload: RandomPlayRequest, request: Request):
     require_telegram_user(request,payload.client_id); con=connect()
     try:
@@ -1110,6 +1208,7 @@ async def join_giveaway(giveaway_id: int, request: Request):
     return {"ok":True,"participants":count}
 
 @app.get("/api/demo/state")
+@app.get("/api/game/state")
 async def demo_state(client_id: str, request: Request):
     require_telegram_user(request, client_id)
     with connect() as con:
@@ -1134,11 +1233,15 @@ async def demo_state(client_id: str, request: Request):
     return {"balance": user["balance"], "inventory": [dict(row) for row in inventory],
             "owned_games": [dict(row) for row in owned_games],
             "purchase_history": [dict(row) for row in purchase_history],
-            "transactions": [dict(row) for row in transactions], "demo_mode": True}
+            "transactions": [dict(row) for row in transactions], "demo_mode": False,
+            "wallet_mode": "live_internal", "cash_withdrawal_enabled": False}
 
 @app.post("/api/demo/open-case")
+@app.post("/api/game/open-case")
 async def demo_open_case(payload: OpenCaseRequest, request: Request):
     require_telegram_user(request, payload.client_id)
+    if payload.count not in (1, 3, 5):
+        raise HTTPException(status_code=400, detail="Можно открыть только 1, 3 или 5 кейсов за раз")
     case = CASES.get(payload.case_id)
     if not case:
         raise HTTPException(status_code=404, detail="Кейс не найден")
@@ -1153,7 +1256,7 @@ async def demo_open_case(payload: OpenCaseRequest, request: Request):
         ensure_user(con, payload.client_id)
         user = con.execute("SELECT balance FROM demo_users WHERE client_id=?", (payload.client_id,)).fetchone()
         if user["balance"] < total_cost:
-            raise HTTPException(status_code=400, detail="Недостаточно демо-баланса")
+            raise HTTPException(status_code=400, detail="Недостаточно G Coin на балансе")
         con.execute("UPDATE demo_users SET balance=balance-? WHERE client_id=?", (total_cost, payload.client_id))
         con.executemany("INSERT INTO demo_inventory(client_id,item_name,rarity,value,image_url) VALUES(?,?,?,?,?)",
                         [(payload.client_id, p["name"], p["rarity"], p["value"], p.get("image", "")) for p in prizes])
@@ -1168,7 +1271,7 @@ async def demo_open_case(payload: OpenCaseRequest, request: Request):
         raise
     except Exception:
         con.rollback()
-        raise HTTPException(status_code=500, detail="Не удалось открыть демо-кейс")
+        raise HTTPException(status_code=500, detail="Не удалось открыть кейс")
     finally:
         con.close()
     return {"ok": True, "balance": balance, "case": case["name"], "cost": total_cost,
@@ -1178,6 +1281,7 @@ async def demo_open_case(payload: OpenCaseRequest, request: Request):
             "demo_mode": True}
 
 @app.get("/api/demo/cases")
+@app.get("/api/game/cases")
 async def demo_cases():
     import asyncio
     try:
@@ -1194,6 +1298,7 @@ async def demo_cases():
         raise HTTPException(status_code=502, detail="Изображения кейсов CS2 временно недоступны") from exc
 
 @app.get("/api/demo/catalog")
+@app.get("/api/game/catalog")
 async def demo_catalog():
     import asyncio
     try:
@@ -1204,6 +1309,7 @@ async def demo_catalog():
         raise HTTPException(status_code=502, detail="Каталог CS2 временно недоступен. Попробуй обновить страницу.") from exc
 
 @app.post("/api/demo/upgrade")
+@app.post("/api/game/upgrade")
 async def demo_upgrade(payload: UpgradeRequest, request: Request):
     require_telegram_user(request, payload.client_id)
     try:
@@ -1255,6 +1361,7 @@ async def demo_upgrade(payload: UpgradeRequest, request: Request):
             "target": target, "new_item": dict(new_item) if new_item else None, "demo_mode": True}
 
 @app.post("/api/demo/mines/start")
+@app.post("/api/game/mines/start")
 async def mines_start(payload: MinesStartRequest, request: Request):
     require_telegram_user(request, payload.client_id)
     con = connect()
@@ -1269,7 +1376,7 @@ async def mines_start(payload: MinesStartRequest, request: Request):
             raise HTTPException(status_code=409, detail="Сначала заверши предыдущий раунд")
         balance = get_user_balance(con, payload.client_id)
         if payload.bet > balance:
-            raise HTTPException(status_code=400, detail="Недостаточно демо-баланса")
+            raise HTTPException(status_code=400, detail="Недостаточно G Coin на балансе")
         mine_cells = sorted(secrets.SystemRandom().sample(range(25), payload.mines))
         con.execute("UPDATE demo_users SET balance=balance-? WHERE client_id=?", (payload.bet, payload.client_id))
         cur = con.execute(
@@ -1286,13 +1393,14 @@ async def mines_start(payload: MinesStartRequest, request: Request):
         raise
     except Exception:
         con.rollback()
-        raise HTTPException(status_code=500, detail="Не удалось начать демо-раунд")
+        raise HTTPException(status_code=500, detail="Не удалось начать раунд")
     finally:
         con.close()
     return {"ok": True, "game_id": game_id, "balance": balance, "bet": payload.bet,
             "mines": payload.mines, "multiplier": 1.0, "opened": [], "demo_mode": True}
 
 @app.post("/api/demo/mines/reveal")
+@app.post("/api/game/mines/reveal")
 async def mines_reveal(payload: MinesRevealRequest, request: Request):
     require_telegram_user(request, payload.client_id)
     con = connect()
@@ -1339,6 +1447,7 @@ async def mines_reveal(payload: MinesRevealRequest, request: Request):
         con.close()
 
 @app.post("/api/demo/mines/cashout")
+@app.post("/api/game/mines/cashout")
 async def mines_cashout(payload: MinesCashoutRequest, request: Request):
     require_telegram_user(request, payload.client_id)
     con = connect()
