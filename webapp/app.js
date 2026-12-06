@@ -210,34 +210,29 @@ document.getElementById("open-case").addEventListener("click", async()=>{
 
 function renderAuthenticBannerSkins(){
   if(!Array.isArray(catalog)||!catalog.length)return;
-  const choose=(exact,weaponPrefix)=>{
-    const exactName=exact.toLowerCase();
-    return catalog.find(x=>(x.name||"").toLowerCase()===exactName)
-      ||catalog.find(x=>(x.name||"").toLowerCase().startsWith(weaponPrefix.toLowerCase()+" | "))
-      ||null;
-  };
+  const exact=(name)=>catalog.find(x=>(x.name||'').toLowerCase()===name.toLowerCase() && x.image) || null;
+  const fallback=(weapon,excluded=[])=>catalog.find(x=>x.image && (x.name||'').toLowerCase().startsWith(weapon.toLowerCase()+' | ') && !excluded.includes((x.name||'').toLowerCase())) || null;
+  const pick=(name,weapon)=>exact(name)||fallback(weapon);
   const sets={
-    "banner-cases-skins":[
-      choose("AK-47 | Neon Revolution","AK-47"),
-      choose("AWP | Asiimov","AWP"),
-      choose("Desert Eagle | Printstream","Desert Eagle")
+    'banner-cases-skins':[
+      pick('AK-47 | Neon Revolution','AK-47'),
+      pick('AWP | Asiimov','AWP'),
+      pick('Desert Eagle | Printstream','Desert Eagle')
     ],
-    "banner-upgrade-skins":[
-      choose("M4A1-S | Printstream","M4A1-S"),
-      choose("AK-47 | Fire Serpent","AK-47")
+    'banner-upgrade-skins':[
+      pick('M4A1-S | Printstream','M4A1-S'),
+      pick('AK-47 | Fire Serpent','AK-47')
     ],
-    "banner-random-skins":[
-      choose("AWP | Dragon Lore","AWP"),
-      choose("USP-S | Kill Confirmed","USP-S"),
-      choose("AK-47 | Neon Revolution","AK-47"),
-      choose("Desert Eagle | Printstream","Desert Eagle")
+    'banner-random-skins':[
+      pick('AWP | Dragon Lore','AWP'),
+      pick('USP-S | Kill Confirmed','USP-S'),
+      pick('AK-47 | Neon Revolution','AK-47')
     ]
   };
   Object.entries(sets).forEach(([id,items])=>{
     const root=document.getElementById(id);if(!root)return;
-    const valid=items.filter(item=>item&&item.image);
-    if(!valid.length)return;
-    root.innerHTML=valid.map(item=>`<span class="auth-skin-chip"><img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}" title="${escapeHtml(item.name)}" loading="lazy" referrerpolicy="no-referrer"></span>`).join("");
+    const valid=items.filter((item,index,array)=>item&&item.image&&array.findIndex(x=>x?.id===item.id)===index);
+    root.innerHTML=valid.map(item=>`<img class="real-skin" src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}" title="${escapeHtml(item.name)}" loading="eager" decoding="async" referrerpolicy="no-referrer">`).join('');
   });
 }
 async function loadCatalog(){
