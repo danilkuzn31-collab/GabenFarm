@@ -20,6 +20,8 @@ let mineGameId = null;
 let mineActive = false;
 let mines = 3;
 let mineOpened = new Set();
+let adminAccess = false;
+let adminAccessChecked = false;
 
 function setBalance(v){
   demoBalance = Number(v);
@@ -42,6 +44,9 @@ async function refreshDemoState(){
     const state=await api(`/api/demo/state?client_id=${encodeURIComponent(clientId)}`);
     setBalance(state.balance);
     if(telegramUser){
+      const avatar=document.getElementById("top-avatar");
+      const fallback=document.getElementById("top-avatar-fallback");
+      if(avatar && telegramUser.photo_url){avatar.src=telegramUser.photo_url;avatar.hidden=false;if(fallback)fallback.hidden=true;}
       const name=document.getElementById("username");
       const id=document.querySelector("#page-profile .profile-card small");
       if(name)name.textContent=telegramUser.username?`@${telegramUser.username}`:telegramUser.first_name;
@@ -68,7 +73,7 @@ function renderInventory(items){
   if(!items.length){root.innerHTML="<small>Предметы появятся после открытия демо-кейса.</small>";return;}
   root.innerHTML=items.map(item=>`
     <div class="inventory-row">
-      <span class="inventory-icon">🔫</span>
+      <span class="inventory-icon">${item.image_url?`<img src="${escapeHtml(item.image_url)}" loading="lazy" alt="">`:'<span class="weapon-fallback">CS2</span>'}</span>
       <span class="inventory-info"><b>${escapeHtml(item.item_name)}</b><small>${escapeHtml(item.rarity)}</small></span>
       <strong>${Number(item.value)} G</strong>
     </div>`).join("");
@@ -76,14 +81,56 @@ function renderInventory(items){
 function escapeHtml(value){
   return String(value).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
-function showPage(name){
+async function checkAdminAccess(force=false){
+  if(adminAccessChecked && !force) return adminAccess;
+  adminAccessChecked=true;
+  adminAccess=false;
+  const link=document.getElementById("admin-drawer-link");
+  try{
+    if(!telegramInitData) throw new Error("Telegram initData отсутствует");
+    const result=await api("/api/admin/me");
+    adminAccess=result.is_admin===true;
+  }catch(_){ adminAccess=false; }
+  if(link) link.hidden=!adminAccess;
+  return adminAccess;
+}
+async function showPage(name){
+  if(name==="admin"){
+    const allowed=await checkAdminAccess(true);
+    if(!allowed){
+      document.getElementById("admin-denied")?.removeAttribute("hidden");
+      name="home";
+    }else{
+      document.getElementById("admin-denied")?.setAttribute("hidden","");
+      await loadAdminPanel();
+    }
+  }
   document.querySelectorAll(".page").forEach(p=>p.classList.toggle("active",p.id===`page-${name}`));
   document.querySelectorAll(".nav-btn").forEach(b=>b.classList.toggle("active",b.dataset.page===name));
+  closeAvatarDrawer();
   window.scrollTo({top:0,behavior:"smooth"});
   if(name==="profile" || name==="upgrade") refreshDemoState();
-  if(name==="profile") loadAdminPanel();
 }
 document.querySelectorAll("[data-page]").forEach(b=>b.addEventListener("click",()=>showPage(b.dataset.page)));
+
+const avatarToggle=document.getElementById("avatar-menu-toggle");
+const avatarDrawer=document.getElementById("avatar-drawer");
+const avatarBackdrop=document.getElementById("avatar-drawer-backdrop");
+function openAvatarDrawer(){
+  if(!avatarDrawer||!avatarBackdrop)return;
+  avatarDrawer.hidden=false;avatarBackdrop.hidden=false;
+  avatarToggle?.setAttribute("aria-expanded","true");
+  requestAnimationFrame(()=>avatarDrawer.classList.add("open"));
+  checkAdminAccess();
+}
+function closeAvatarDrawer(){
+  if(!avatarDrawer||!avatarBackdrop)return;
+  avatarDrawer.classList.remove("open");avatarToggle?.setAttribute("aria-expanded","false");
+  window.setTimeout(()=>{if(!avatarDrawer.classList.contains("open")){avatarDrawer.hidden=true;avatarBackdrop.hidden=true;}},180);
+}
+avatarToggle?.addEventListener("click",()=>avatarDrawer?.hidden?openAvatarDrawer():closeAvatarDrawer());
+document.getElementById("avatar-drawer-close")?.addEventListener("click",closeAvatarDrawer);
+avatarBackdrop?.addEventListener("click",closeAvatarDrawer);
 
 document.querySelectorAll(".loot-card").forEach(card=>card.addEventListener("click",()=>{
   selectedCase=card.dataset.case;
@@ -93,8 +140,29 @@ document.querySelectorAll(".loot-card").forEach(card=>card.addEventListener("cli
   document.getElementById("case-result").textContent=`${CASES[selectedCase].name}: стоимость ${CASES[selectedCase].price} G.`;
   document.getElementById("roulette-track").innerHTML='<div class="roulette-placeholder">Готов к открытию</div>';
 }));
+async function loadRealCaseArtwork(){
+  try{
+    const data=await api("/api/demo/cases");
+    const root=document.getElementById("case-grid");if(!root)return;
+    const ids=Object.keys(CASES);
+    const rows=(data.items||[]).slice(0,ids.length);
+    if(!rows.length)return;
+    root.innerHTML=ids.map((id,i)=>{
+      const crate=rows[i]||rows[0];
+      return `<button class="loot-card" data-case="${id}"><div class="loot-art"><img src="${escapeHtml(crate.image)}" alt="" loading="lazy"></div><b>${escapeHtml(crate.name||CASES[id].name)}</b><small>${CASES[id].price.toLocaleString("ru-RU")} G</small></button>`;
+    }).join("");
+    root.querySelectorAll(".loot-card").forEach(card=>card.addEventListener("click",()=>{
+      selectedCase=card.dataset.case;root.querySelectorAll(".loot-card").forEach(c=>c.classList.toggle("chosen",c===card));
+      document.getElementById("open-case").disabled=false;
+      document.getElementById("case-result").textContent=`${card.querySelector("b").textContent}: ${CASES[selectedCase].price} G`;
+      document.getElementById("roulette-track").innerHTML='<div class="roulette-placeholder">Готов к открытию</div>';
+    }));
+  }catch(error){console.warn("CS2 crate images unavailable",error);}
+}
+loadRealCaseArtwork();
 function makeRouletteTile(item, extraClass=""){
-  return `<div class="roulette-tile ${extraClass}"><span>${item.emoji||"🔫"}</span><b>${escapeHtml(item.name)}</b><small>${Number(item.value)} G</small></div>`;
+  const image=item.image||item.image_url||"";
+  return `<div class="roulette-tile ${extraClass}"><span class="roulette-image">${image?`<img src="${escapeHtml(image)}" alt="" loading="lazy">`:'<b>CS2</b>'}</span><b>${escapeHtml(item.name)}</b><small>${Number(item.value)} G</small></div>`;
 }
 document.getElementById("open-case").addEventListener("click", async()=>{
   const out=document.getElementById("case-result");
@@ -106,14 +174,11 @@ document.getElementById("open-case").addEventListener("click", async()=>{
     setBalance(result.balance);
     const track=document.getElementById("roulette-track");
     const fillers=[];
-    const fake=[
-      {name:"MP9 | Sand Dashed",value:4,emoji:"🔫"},
-      {name:"Glock-18 | High Beam",value:8,emoji:"🔫"},
-      {name:"P90 | Freight",value:15,emoji:"🔫"},
-      {name:"AK-47 | Slate",value:35,emoji:"🎯"},
-      {name:"AWP | Atheris",value:90,emoji:"🎯"}
-    ];
-    for(let i=0;i<24;i++) fillers.push(fake[i%fake.length]);
+    const pool=catalog.length?catalog:[];
+    for(let i=0;i<28;i++){
+      const item=pool.length?pool[(i*37+11)%pool.length]:result.prize;
+      fillers.push(item);
+    }
     fillers.push(result.prize);
     track.innerHTML=fillers.map((item,i)=>makeRouletteTile(item,i===24?"winning-tile":"")).join("");
     track.classList.remove("spin");void track.offsetWidth;track.classList.add("spin");
@@ -137,7 +202,7 @@ function renderUpgradeInventory(){
   if(!inventory.length){root.innerHTML="<small>Инвентарь пуст. Сначала открой демо-кейс.</small>";return;}
   root.innerHTML=inventory.map(item=>`
     <button class="skin-item ${selectedInventoryId===item.id?"selected":""}" data-inventory-id="${item.id}">
-      🔫<small>${escapeHtml(item.item_name)}</small><b>${item.value} G</b>
+      <span class="skin-image">${item.image_url?`<img src="${escapeHtml(item.image_url)}" alt="" loading="lazy">`:'CS2'}</span><small>${escapeHtml(item.item_name)}</small><b>${item.value} G</b>
     </button>`).join("");
   root.querySelectorAll("[data-inventory-id]").forEach(btn=>btn.addEventListener("click",()=>{
     selectedInventoryId=Number(btn.dataset.inventoryId);
@@ -153,9 +218,9 @@ function renderCatalog(){
   let rows=catalog.filter(x=>x.name.toLowerCase().includes(query) && (!source || x.value>source.value));
   rows.sort((a,b)=>sort==="asc"?a.value-b.value:b.value-a.value);
   if(!rows.length){root.innerHTML="<small>Нет целей по выбранному фильтру. Выбери другой предмет или очисти поиск.</small>";return;}
-  root.innerHTML=rows.map(item=>`
+  root.innerHTML=rows.slice(0,120).map(item=>`
     <button class="skin-item ${selectedTargetId===item.id?"selected":""}" data-target-id="${escapeHtml(item.id)}">
-      ${item.emoji}<small>${escapeHtml(item.name)}</small><b>${item.value} G</b>
+      <span class="skin-image">${item.image?`<img src="${escapeHtml(item.image)}" alt="" loading="lazy">`:'CS2'}</span><small>${escapeHtml(item.name)}</small><b>${item.value} G</b>
     </button>`).join("");
   root.querySelectorAll("[data-target-id]").forEach(btn=>btn.addEventListener("click",()=>{
     selectedTargetId=btn.dataset.targetId;
@@ -167,10 +232,11 @@ function updateUpgradePreview(){
   const target=catalog.find(x=>x.id===selectedTargetId);
   const sourceBox=document.getElementById("upgrade-source-preview");
   const targetBox=document.getElementById("upgrade-target-preview");
-  sourceBox.innerHTML=source?`<span>🔫</span><small>${escapeHtml(source.item_name)}</small><b>${source.value} G</b>`:'<span>?</span><small>ТВОЙ ПРЕДМЕТ</small>';
-  targetBox.innerHTML=target?`<span>${target.emoji}</span><small>${escapeHtml(target.name)}</small><b>${target.value} G</b>`:'<span>★</span><small>ЦЕЛЬ</small>';
+  sourceBox.innerHTML=source?`${source.image_url?`<img src="${escapeHtml(source.image_url)}" alt="">`:'<span>CS2</span>'}<small>${escapeHtml(source.item_name)}</small><b>${source.value} G</b>`:'<span>?</span><small>ТВОЙ ПРЕДМЕТ</small>';
+  targetBox.innerHTML=target?`${target.image?`<img src="${escapeHtml(target.image)}" alt="">`:'<span>CS2</span>'}<small>${escapeHtml(target.name)}</small><b>${target.value} G</b>`:'<span>★</span><small>ЦЕЛЬ</small>';
   const chance=source&&target?Math.min(90,source.value/target.value*90):null;
   document.getElementById("upgrade-chance").textContent=chance===null?"—":chance.toFixed(2)+"%";
+  const stage=document.querySelector(".upgrade-stage");if(stage)stage.style.setProperty("--upgrade-chance",`${chance||0}%`);
   const button=document.getElementById("upgrade-btn");
   button.disabled=!(source&&target);
   button.textContent=source&&target?"ПРОВЕСТИ АПГРЕЙД":"Выбери предмет и цель";
@@ -306,6 +372,11 @@ function renderSteamGames(items){
     return `<div class="steam-game-row"><img class="steam-game-thumb" src="${escapeHtml(game.image||game.header_image||'')}" alt="" loading="lazy" onerror="this.style.visibility='hidden'"><div class="steam-game-main"><b>${escapeHtml(game.name)}</b><span>${escapeHtml(priceLabel)}</span></div><button class="steam-buy-btn" data-app-id="${Number(game.app_id)}" ${owned||priceG===null?'disabled':''}>${owned?'Куплено':priceG===null?'Недоступно':'Купить'}</button></div>`;
   }).join("");
   steamGrid.querySelectorAll('[data-app-id]').forEach(button=>button.addEventListener('click',()=>buySteamGame(Number(button.dataset.appId),button)));
+  const featured=document.getElementById("home-steam-featured");
+  if(featured && items.length){
+    featured.innerHTML=items.slice(0,8).map(game=>`<button class="home-steam-tile" data-steam-open="${Number(game.app_id)}"><img src="${escapeHtml(game.header_image||game.image||'')}" alt="" loading="lazy"><b>${escapeHtml(game.name)}</b></button>`).join("");
+    featured.querySelectorAll("[data-steam-open]").forEach(tile=>tile.addEventListener("click",()=>showPage("shop")));
+  }
 }
 async function buySteamGame(appId,button){
   if(!Number.isInteger(appId)||appId<1)return;
@@ -424,7 +495,7 @@ function renderBalanceTransactions(items){
 async function loadAdminPanel(){
   const panel=document.getElementById("admin-panel");if(!panel)return;
   try{
-    const me=await api("/api/admin/me");if(!me.is_admin)return;
+    const allowed=await checkAdminAccess(true);if(!allowed){panel.hidden=true;return;}
     panel.hidden=false;
     const data=await api("/api/admin/overview");
     const stats=document.getElementById("admin-stats");
@@ -459,7 +530,7 @@ async function initializeTelegramAccount(){
     const auth=await api("/api/auth",{method:"POST",body:JSON.stringify({init_data:telegramInitData})});
     clientId=auth.client_id;telegramUser=auth.user;setBalance(auth.balance);
     await refreshDemoState();
-    await loadAdminPanel();
+    await checkAdminAccess(true);
     updateStarsSummary();
   }catch(error){
     const status=document.getElementById("stars-payment-status");

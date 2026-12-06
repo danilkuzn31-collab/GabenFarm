@@ -19,23 +19,31 @@
   <section class="wallet-strip">
     <button class="deposit-btn" data-page="deposit">Пополнить</button>
     <div class="balance"><span class="coin">G</span><b id="balance">0</b></div>
-    <button class="mini-icon" data-page="profile" aria-label="Профиль">👤</button>
-    <button class="mini-icon" data-page="profile" aria-label="Инвентарь">🎒</button>
+    <button class="mini-icon avatar-menu-toggle" id="avatar-menu-toggle" type="button" aria-label="Открыть меню профиля" aria-expanded="false"><img id="top-avatar" src="" alt="" hidden><span id="top-avatar-fallback">●</span></button>
+    <button class="mini-icon notification-toggle" data-page="tasks" aria-label="Уведомления"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></button>
+    <button class="mini-icon settings-toggle" data-page="profile" aria-label="Настройки"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6ZM19.4 13.5l1.2.9-1.6 2.8-1.4-.5a7.8 7.8 0 0 1-1.5.9l-.2 1.5h-3.2l-.2-1.5a7.8 7.8 0 0 1-1.5-.9l-1.4.5L8 14.4l1.2-.9a7 7 0 0 1 0-1.8L8 10.8 9.6 8l1.4.5a7.8 7.8 0 0 1 1.5-.9l.2-1.5h3.2l.2 1.5a7.8 7.8 0 0 1 1.5.9L19 8l1.6 2.8-1.2.9a7 7 0 0 1 0 1.8Z"/></svg></button>
   </section>
+
+  <div class="avatar-drawer-backdrop" id="avatar-drawer-backdrop" hidden></div>
+  <aside class="avatar-drawer" id="avatar-drawer" aria-label="Меню аккаунта" hidden>
+    <div class="avatar-drawer-head"><span class="avatar-drawer-icon">👤</span><span><b>Меню аккаунта</b><small>Быстрый переход</small></span><button type="button" id="avatar-drawer-close" aria-label="Закрыть меню">×</button></div>
+    <button class="avatar-drawer-item" type="button" data-page="profile">👤 <span>Мой профиль</span><b>›</b></button>
+    <button class="avatar-drawer-item admin-drawer-item" id="admin-drawer-link" type="button" data-page="admin" hidden>🛠️ <span>Админ-панель</span><b>›</b></button>
+  </aside>
 
   <main id="pages">
     <section class="page active" id="page-home">
       <div class="hero-grid">
         <button class="game-card cases-card tall" data-page="cases">
-          <span class="card-label">♧ КЕЙСЫ</span><img class="art-img case-art" src="/static/art/case.svg" alt="Кейс"><span class="card-chip">Открыть</span>
+          <span class="card-label">♧ КЕЙСЫ</span><img class="art-img case-art" src="/static/art/case.webp" alt="Кейс"><span class="card-chip">Открыть</span>
         </button>
         <div class="right-stack">
-          <button class="game-card mines-card" data-page="mines"><span class="card-label">♧ МИНЁР</span><img class="art-img" src="/static/art/mines.svg" alt="Минёр"></button>
-          <button class="game-card upgrade-card" data-page="upgrade"><span class="card-label">↗ АПГРЕЙД</span><img class="art-img" src="/static/art/upgrade.svg" alt="Апгрейд"></button>
+          <button class="game-card mines-card" data-page="mines"><span class="card-label">♧ МИНЁР</span><img class="art-img" src="/static/art/mines.webp" alt="Минёр"></button>
+          <button class="game-card upgrade-card" data-page="upgrade"><span class="card-label">↗ АПГРЕЙД</span><img class="art-img" src="/static/art/upgrade.webp" alt="Апгрейд"></button>
         </div>
-        <button class="game-card random-card wide" data-page="random"><span class="card-label">◈ РАНДОМ</span><img class="art-img random-art" src="/static/art/random.svg" alt="Рандом"></button>
-        <button class="game-card giveaway-card" data-page="giveaways"><span class="card-label">♙ РОЗЫГРЫШИ</span><img class="art-img" src="/static/art/giveaway.svg" alt="Розыгрыши"></button>
-        <button class="game-card race-card" data-page="race"><span class="card-label">🏆 ГОНКА РЕФЕРАЛОВ</span><img class="art-img" src="/static/art/race.svg" alt="Гонка рефералов"></button>
+        <button class="game-card random-card wide" data-page="random"><span class="card-label">◈ РАНДОМ</span><img class="art-img random-art" src="/static/art/random.webp" alt="Рандом"></button>
+        <button class="game-card giveaway-card" data-page="giveaways"><span class="card-label">♙ РОЗЫГРЫШИ</span><img class="art-img" src="/static/art/giveaway.webp" alt="Розыгрыши"></button>
+        <button class="game-card race-card" data-page="race"><span class="card-label">🏆 ГОНКА РЕФЕРАЛОВ</span><img class="art-img" src="/static/art/race.webp" alt="Гонка рефералов"></button>
       </div>
       <div class="section-heading"><span>⚡</span> Быстрый доступ</div>
       <div class="quick-row">
@@ -43,18 +51,19 @@
         <button data-page="shop">🛍️<small>Магазин</small></button>
         <button data-page="friends">👥<small>Друзья</small></button>
       </div>
-      <div class="notice"><b>Добро пожаловать!</b><span>Открывай режимы и собирай свою коллекцию.</span></div>
+      <div class="home-steam-block"><div class="section-heading"><span>▣</span> STEAM · ПОПУЛЯРНЫЕ ИГРЫ <button data-page="shop">В магазин ›</button></div><div class="home-steam-strip" id="home-steam-featured"><div class="home-steam-loading">Загружаем витрину Steam…</div></div></div>
+      <div class="notice"><b>Жадный Гейб | CS2 & Steam</b><span>Скины Counter-Strike 2 и игры Steam в одном месте.</span></div>
     </section>
 
     <section class="page" id="page-cases">
       <div class="page-title"><span>▣</span> Кейсы <small>Выбери свой кейс</small></div>
-      <div class="case-grid">
-        <button class="loot-card" data-case="warmup"><div class="loot-art"><img src="/static/art/case.svg" alt=""></div><b>Разогрев</b><small>от 15 G</small></button>
-        <button class="loot-card" data-case="weapon"><div class="loot-art red"><img src="/static/art/case.svg" alt=""></div><b>Оружейный</b><small>от 50 G</small></button>
-        <button class="loot-card" data-case="premium"><div class="loot-art purple"><img src="/static/art/case.svg" alt=""></div><b>Премиум</b><small>от 100 G</small></button>
-        <button class="loot-card" data-case="secret"><div class="loot-art gold"><img src="/static/art/case.svg" alt=""></div><b>Тайный</b><small>от 250 G</small></button>
-        <button class="loot-card" data-case="dragon"><div class="loot-art green"><img src="/static/art/case.svg" alt=""></div><b>Драконий</b><small>от 500 G</small></button>
-        <button class="loot-card" data-case="legend"><div class="loot-art blue"><img src="/static/art/case.svg" alt=""></div><b>Легенда</b><small>от 1 000 G</small></button>
+      <div class="case-grid" id="case-grid">
+        <button class="loot-card" data-case="warmup"><div class="loot-art"><img src="/static/art/case.webp" alt=""></div><b>Разогрев</b><small>от 15 G</small></button>
+        <button class="loot-card" data-case="weapon"><div class="loot-art red"><img src="/static/art/case.webp" alt=""></div><b>Оружейный</b><small>от 50 G</small></button>
+        <button class="loot-card" data-case="premium"><div class="loot-art purple"><img src="/static/art/case.webp" alt=""></div><b>Премиум</b><small>от 100 G</small></button>
+        <button class="loot-card" data-case="secret"><div class="loot-art gold"><img src="/static/art/case.webp" alt=""></div><b>Тайный</b><small>от 250 G</small></button>
+        <button class="loot-card" data-case="dragon"><div class="loot-art green"><img src="/static/art/case.webp" alt=""></div><b>Драконий</b><small>от 500 G</small></button>
+        <button class="loot-card" data-case="legend"><div class="loot-art blue"><img src="/static/art/case.webp" alt=""></div><b>Легенда</b><small>от 1 000 G</small></button>
       </div>
       <div class="panel case-opening-panel">
         <b>Открытие кейсов</b><p>Выбери кейс и запусти демо-рулетку. Результат определяется сервером.</p>
@@ -79,12 +88,14 @@
     <section class="page" id="page-upgrade">
       <div class="page-title"><span>↗</span> Апгрейд <small>Выбери предмет из инвентаря и цель подороже</small></div>
       <div class="upgrade-stage">
-        <div class="upgrade-item" id="upgrade-source-preview"><span>?</span><small>ТВОЙ ПРЕДМЕТ</small></div>
-        <div class="upgrade-arrow">➜</div>
-        <div class="upgrade-item target" id="upgrade-target-preview"><span>★</span><small>ЦЕЛЬ</small></div>
+        <div class="upgrade-ring" id="upgrade-ring"><b id="upgrade-chance">—</b><small>ШАНС УСПЕХА</small></div>
+        <div class="upgrade-items-row">
+          <div class="upgrade-item" id="upgrade-source-preview"><span>?</span><small>ТВОЙ ПРЕДМЕТ</small></div>
+          <div class="upgrade-arrow">➜</div>
+          <div class="upgrade-item target" id="upgrade-target-preview"><span>★</span><small>ЦЕЛЬ</small></div>
+        </div>
       </div>
       <div class="panel">
-        <div class="multiplier"><span>Расчётный шанс</span><b id="upgrade-chance">—</b></div>
         <button class="primary-btn" id="upgrade-btn" disabled>Выбери предмет и цель</button>
         <div class="result-line" id="upgrade-message">В демо-режиме не используются реальные деньги или Steam-предметы.</div>
       </div>
@@ -97,13 +108,13 @@
 
     <section class="page" id="page-random">
       <div class="page-title">◈ Рандом <small>Испытай удачу</small></div>
-      <div class="random-stage"><div class="mystery-card">?</div><p id="random-copy">Нажми кнопку, чтобы открыть случайную карту</p></div>
+      <div class="random-stage"><div class="mystery-card"><img src="/static/art/random.webp" alt="Случайная награда"><span>?</span></div><p id="random-copy">Нажми кнопку, чтобы открыть случайную карту</p></div>
       <button class="primary-btn" id="random-btn">Попробовать</button>
     </section>
 
-    <section class="page" id="page-giveaways"><div class="page-title">♙ Розыгрыши</div><div class="empty-state">🎁<b>Пока нет активных розыгрышей</b><small>Загляни позже — здесь появятся призы.</small></div></section>
+    <section class="page" id="page-giveaways"><div class="page-title">РОЗЫГРЫШИ <small>Забирай призы от проекта</small></div><div class="feature-banner giveaway-feature"><img src="/static/art/giveaway.webp" alt="Баннер розыгрыша"><div><b>БОЛЬШИЕ ПРИЗЫ STEAM & CS2</b><small>Следи за активными розыгрышами</small></div></div><div class="empty-state"><b>Пока нет активных розыгрышей</b><small>Новые события появятся здесь.</small></div></section>
 
-    <section class="page" id="page-race"><div class="page-title">🏆 Гонка рефералов</div><div class="podium"><div>🥈<b>2</b><small>место</small></div><div class="first">🏆<b>1</b><small>место</small></div><div>🥉<b>3</b><small>место</small></div></div><div class="leader-list"><div><b>#</b><b>Участник</b><b>Приглашено</b><b>Приз</b></div><div><span>1</span><span>Игрок</span><span>0</span><span>—</span></div><div><span>2</span><span>Игрок</span><span>0</span><span>—</span></div><div><span>3</span><span>Игрок</span><span>0</span><span>—</span></div></div></section>
+    <section class="page" id="page-race"><div class="page-title">ГОНКА РЕФЕРАЛОВ <small>Приглашай друзей и занимай первые места</small></div><div class="feature-banner race-feature"><img src="/static/art/race.webp" alt="Пьедестал победителей"><div><b>РЕФЕРАЛЬНЫЙ РЕЙТИНГ</b><small>Топ участников и награды</small></div></div><div class="podium"><div>🥈<b>2</b><small>место</small></div><div class="first">🏆<b>1</b><small>место</small></div><div>🥉<b>3</b><small>место</small></div></div><div class="leader-list"><div><b>#</b><b>Участник</b><b>Приглашено</b><b>Приз</b></div><div><span>1</span><span>Игрок</span><span>0</span><span>—</span></div><div><span>2</span><span>Игрок</span><span>0</span><span>—</span></div><div><span>3</span><span>Игрок</span><span>0</span><span>—</span></div></div></section>
 
     <section class="page" id="page-tasks"><div class="page-title">▤ Задания</div><div class="empty-state">📋<b>Заданий пока нет</b><small>Здесь будут задания и награды.</small></div></section>
     <section class="page" id="page-shop">
@@ -123,12 +134,15 @@
       <div class="panel"><b>Мои игры Steam</b><div id="owned-games-list" class="owned-games-list"><small>Купленные в демо-магазине игры появятся здесь.</small></div></div>
       <div class="panel"><b>История покупок</b><div id="game-purchase-history" class="purchase-history"><small>Покупок пока нет.</small></div></div>
       <div class="panel"><b>История операций</b><div id="balance-transactions" class="purchase-history"><small>Операций пока нет.</small></div></div>
-      <section id="admin-panel" class="admin-panel" hidden>
-        <div class="page-title">🛠️ Админ-панель</div>
+    </section>
+    <section class="page admin-page" id="page-admin" aria-label="Административная панель">
+      <div id="admin-panel" class="admin-panel" hidden>
+        <div class="page-title">🛠️ Админ-панель <small>Доступна только владельцу проекта</small></div>
         <div class="admin-stats" id="admin-stats"></div>
         <div class="panel"><b>Найти пользователя</b><div class="admin-search"><input id="admin-user-query" inputmode="numeric" placeholder="Telegram ID"><button id="admin-user-search">Найти</button></div><div id="admin-users" class="admin-users"></div></div>
         <div class="panel"><b>Изменить баланс</b><label class="admin-field">Telegram ID<input id="admin-target-id" inputmode="numeric" placeholder="Например, 123456789"></label><label class="admin-field">Сумма G (плюс или минус)<input id="admin-amount" type="number" step="1" placeholder="1000 или -500"></label><label class="admin-field">Причина операции<input id="admin-reason" maxlength="160" placeholder="Например, компенсация"></label><button class="primary-btn" id="admin-adjust">Применить изменение</button><div id="admin-status" class="store-status"></div></div>
-      </section>
+      </div>
+      <div class="empty-state admin-denied" id="admin-denied" hidden>🔒<b>Нет доступа</b><small>Административная панель доступна только владельцу проекта.</small></div>
     </section>
     <section class="page" id="page-deposit">
       <div class="page-title">💳 Пополнение баланса</div>
@@ -154,11 +168,11 @@
   </main>
 
   <nav class="bottom-nav">
-    <button class="nav-btn active" data-page="home"><span>⌂</span><small>Главная</small></button>
-    <button class="nav-btn" data-page="tasks"><span>▤</span><small>Задания</small></button>
-    <button class="nav-btn" data-page="shop"><span>▣</span><small>Магазин</small></button>
-    <button class="nav-btn" data-page="friends"><span>♧</span><small>Друзья</small></button>
-    <button class="nav-btn" data-page="profile"><span>♙</span><small>Профиль</small></button>
+    <button class="nav-btn active" data-page="home"><span><svg viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1Z"/></svg></span><small>Главная</small></button>
+    <button class="nav-btn" data-page="tasks"><span><svg viewBox="0 0 24 24"><path d="M7 3h10v18H7zM9 7h6M9 11h6M9 15h6"/></svg></span><small>Задания</small></button>
+    <button class="nav-btn" data-page="shop"><span><svg viewBox="0 0 24 24"><path d="M5 8h14l1 13H4L5 8Zm4 0V6a3 3 0 0 1 6 0v2"/></svg></span><small>Магазин</small></button>
+    <button class="nav-btn" data-page="friends"><span><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><circle cx="17" cy="9" r="2.8"/><path d="M2 20c0-4 3-6 7-6s7 2 7 6M15 15c3-.5 6 1 7 4"/></svg></span><small>Друзья</small></button>
+    <button class="nav-btn" data-page="profile"><span><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21c0-5 3-8 8-8s8 3 8 8"/></svg></span><small>Профиль</small></button>
   </nav>
 </div>
 <script src="/static/app.js"></script>
