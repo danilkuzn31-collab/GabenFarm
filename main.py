@@ -71,9 +71,14 @@ def _steam_item(item: dict):
     if not app_id:
         return None
     price = item.get("price") or {}
-    final_price = price.get("final", item.get("final_price"))
-    currency = price.get("currency", item.get("currency"))
-    price_text = price.get("final_formatted") or item.get("final_formatted")
+    if item.get("is_free"):
+        final_price = 0
+        currency = "EUR"
+        price_text = "Бесплатно"
+    else:
+        final_price = price.get("final", item.get("final_price"))
+        currency = price.get("currency", item.get("currency"))
+        price_text = price.get("final_formatted") or item.get("final_formatted")
     if not price_text and final_price is not None:
         symbols = {"EUR": "€", "USD": "$", "GBP": "£", "RUB": "₽"}
         price_text = f"{int(final_price) / 100:.2f} {symbols.get(currency, currency or '')}".strip()
@@ -87,6 +92,47 @@ def _steam_item(item: dict):
         "currency": currency,
         "steam_url": f"https://store.steampowered.com/app/{app_id}/",
     }
+
+def _steam_app_details_sync(app_id: int):
+    params = urllib.parse.urlencode({"appids": app_id, "cc": STEAM_COUNTRY, "l": STEAM_LANGUAGE})
+    payload = _steam_request_json("https://store.steampowered.com/api/appdetails?" + params)
+    entry = payload.get(str(app_id), {}) or {}
+    if not entry.get("success") or not isinstance(entry.get("data"), dict):
+        raise HTTPException(status_code=404, detail="Игра не найдена в Steam")
+    data = entry["data"]
+    price = data.get("price_overview") or {}
+    if data.get("is_free"):
+        price_cents = 0
+        currency = "EUR"
+        price_text = "Бесплатно"
+    elif price:
+        price_cents = int(price.get("final", 0))
+        currency = str(price.get("currency", "EUR"))
+        price_text = str(price.get("final_formatted", "Цена не указана"))
+    else:
+        raise HTTPException(status_code=400, detail="У этой игры сейчас нет доступной цены в Steam")
+    # Demo conversion only: 1 EUR = 100 G. It is not a real exchange rate or payment price.
+    if currency != "EUR":
+        raise HTTPException(status_code=400, detail="Покупка в демо-магазине доступна только для цен Steam в EUR")
+    price_g = int((price_cents + 99) // 100)
+    return {
+        "app_id": app_id,
+        "name": str(data.get("name", "Steam game")),
+        "price_cents": price_cents,
+        "currency": currency,
+        "price_text": price_text,
+        "price_g": price_g,
+        "steam_url": f"https://store.steampowered.com/app/{app_id}/",
+    }
+
+async def steam_app_details(app_id: int):
+    import asyncio
+    try:
+        return await asyncio.to_thread(_steam_app_details_sync, app_id)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Не удалось проверить актуальную цену игры в Steam") from exc
 
 def _steam_search_sync(term: str):
     common = {"l": STEAM_LANGUAGE, "cc": STEAM_COUNTRY}
@@ -147,6 +193,27 @@ def init_db():
             bet INTEGER NOT NULL, mine_count INTEGER NOT NULL, mine_cells TEXT NOT NULL,
             opened_cells TEXT NOT NULL DEFAULT '[]', multiplier REAL NOT NULL DEFAULT 1,
             status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS demo_owned_games (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_id TEXT NOT NULL,
+            app_id INTEGER NOT NULL,
+            game_name TEXT NOT NULL,
+            price_g INTEGER NOT NULL,
+            steam_price_text TEXT NOT NULL,
+            steam_url TEXT NOT NULL,
+            purchased_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(client_id, app_id))""")
+        con.execute("""CREATE TABLE IF NOT EXISTS demo_game_purchases (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_id TEXT NOT NULL,
+            app_id INTEGER NOT NULL,
+            game_name TEXT NOT NULL,
+            amount_g INTEGER NOT NULL,
+            balance_after INTEGER NOT NULL,
+            steam_price_text TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_owned_games_client ON demo_owned_games(client_id, id DESC)")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_game_purchases_client ON demo_game_purchases(client_id, id DESC)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_demo_inventory_client ON demo_inventory(client_id, id DESC)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_demo_mines_client ON demo_mines(client_id, id DESC)")
 
@@ -191,6 +258,10 @@ class UpgradeRequest(BaseModel):
     inventory_id: int = Field(ge=1)
     target_id: str
 
+class SteamPurchaseRequest(BaseModel):
+    client_id: str = Field(min_length=12, max_length=64)
+    app_id: int = Field(ge=1, le=99999999)
+
 @app.get("/")
 async def index():
     return FileResponse(WEB_DIR / "index.html")
@@ -207,7 +278,53 @@ async def config():
 async def steam_store_search(q: str = "popular"):
     items = await steam_search(q)
     return {"items": items, "query": q, "country": STEAM_COUNTRY,
-            "language": STEAM_LANGUAGE, "mode": "catalog_preview", "purchasing_enabled": False}
+            "language": STEAM_LANGUAGE, "mode": "demo_store", "purchasing_enabled": True,
+            "currency": "G", "demo_conversion": "1 EUR = 100 G"}
+
+@app.post("/api/demo/steam/purchase")
+async def purchase_steam_game(payload: SteamPurchaseRequest):
+    validate_client_id(payload.client_id)
+    # Always resolve the app and price server-side; never trust a price sent by the browser.
+    game = await steam_app_details(payload.app_id)
+    con = connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        ensure_user(con, payload.client_id)
+        already_owned = con.execute(
+            "SELECT id FROM demo_owned_games WHERE client_id=? AND app_id=?",
+            (payload.client_id, payload.app_id)
+        ).fetchone()
+        if already_owned:
+            raise HTTPException(status_code=409, detail="Эта игра уже есть в твоём демо-инвентаре")
+        user = con.execute("SELECT balance FROM demo_users WHERE client_id=?", (payload.client_id,)).fetchone()
+        price_g = int(game["price_g"])
+        if int(user["balance"]) < price_g:
+            raise HTTPException(status_code=400, detail=f"Недостаточно G. Нужно {price_g} G, у тебя {user['balance']} G")
+        con.execute("UPDATE demo_users SET balance=balance-? WHERE client_id=?", (price_g, payload.client_id))
+        balance_after = get_user_balance(con, payload.client_id)
+        con.execute(
+            "INSERT INTO demo_owned_games(client_id,app_id,game_name,price_g,steam_price_text,steam_url) VALUES(?,?,?,?,?,?)",
+            (payload.client_id, game["app_id"], game["name"], price_g, game["price_text"], game["steam_url"])
+        )
+        con.execute(
+            "INSERT INTO demo_game_purchases(client_id,app_id,game_name,amount_g,balance_after,steam_price_text) VALUES(?,?,?,?,?,?)",
+            (payload.client_id, game["app_id"], game["name"], price_g, balance_after, game["price_text"])
+        )
+        con.commit()
+    except HTTPException:
+        con.rollback()
+        raise
+    except sqlite3.IntegrityError:
+        con.rollback()
+        raise HTTPException(status_code=409, detail="Эта игра уже куплена")
+    except Exception as exc:
+        con.rollback()
+        raise HTTPException(status_code=500, detail="Не удалось оформить демо-покупку") from exc
+    finally:
+        con.close()
+    return {"ok": True, "game": game, "charged_g": price_g, "balance": balance_after,
+            "demo_mode": True, "steam_license_delivered": False,
+            "message": "Игра добавлена в демо-инвентарь. Лицензия Steam не выдавалась."}
 
 @app.get("/api/demo/state")
 async def demo_state(client_id: str):
@@ -219,7 +336,17 @@ async def demo_state(client_id: str):
             "SELECT id, item_name, rarity, value, created_at FROM demo_inventory WHERE client_id=? ORDER BY id DESC LIMIT 100",
             (client_id,)
         ).fetchall()
-    return {"balance": user["balance"], "inventory": [dict(row) for row in inventory], "demo_mode": True}
+        owned_games = con.execute(
+            "SELECT app_id,game_name,price_g,steam_price_text,steam_url,purchased_at FROM demo_owned_games WHERE client_id=? ORDER BY id DESC LIMIT 100",
+            (client_id,)
+        ).fetchall()
+        purchase_history = con.execute(
+            "SELECT app_id,game_name,amount_g,balance_after,steam_price_text,created_at FROM demo_game_purchases WHERE client_id=? ORDER BY id DESC LIMIT 100",
+            (client_id,)
+        ).fetchall()
+    return {"balance": user["balance"], "inventory": [dict(row) for row in inventory],
+            "owned_games": [dict(row) for row in owned_games],
+            "purchase_history": [dict(row) for row in purchase_history], "demo_mode": True}
 
 @app.post("/api/demo/open-case")
 async def demo_open_case(payload: OpenCaseRequest):
