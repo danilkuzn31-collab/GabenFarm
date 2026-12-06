@@ -105,3 +105,132 @@ body{background:radial-gradient(ellipse at 50% -20%,#102d61 0,#050d20 44%,#02061
 .quick-menu{position:fixed;z-index:36;top:62px;left:9px;width:190px;padding:11px;border:1px solid #1d4b91;border-radius:14px;background:linear-gradient(150deg,#10264c,#06132b);box-shadow:0 16px 38px #000b}
 .quick-menu>b{display:block;padding:4px 7px 9px;color:#8fbaff;font-size:11px;text-transform:uppercase;letter-spacing:1px}
 .quick-menu button{display:block;width:100%;margin-top:4px;padding:9px 10px;text-align:left;border:1px solid #183b70;border-radius:8px;background:#0b1c3a;color:#f2f6ff;font-size:12px;font-weight:750}
+
+/* STAGE 17: compact uniform home tiles — no stretched banners or empty grid cells */
+.reference-home-grid{
+  display:grid !important;
+  grid-template-columns:repeat(2,minmax(0,1fr)) !important;
+  grid-auto-flow:row !important;
+  grid-auto-rows:auto !important;
+  align-items:stretch !important;
+  gap:8px !important;
+  margin:2px 0 12px !important;
+}
+.reference-right-stack{display:contents !important}
+.reference-banner{
+  width:100% !important;
+  min-width:0 !important;
+  aspect-ratio:1.28 / 1 !important;
+  height:auto !important;
+  grid-column:auto !important;
+  grid-row:auto !important;
+  background-size:cover !important;
+  background-position:center !important;
+  border-radius:14px !important;
+}
+.banner-cases,.banner-mines,.banner-upgrade,.banner-random,.banner-giveaway,.banner-race{
+  grid-column:auto !important;
+  grid-row:auto !important;
+  aspect-ratio:1.28 / 1 !important;
+}
+.banner-steam{display:none !important}
+@media(max-width:520px){
+  .reference-home-grid{grid-template-columns:repeat(2,minmax(0,1fr)) !important;gap:8px !important}
+  .reference-banner{aspect-ratio:1.28 / 1 !important;border-radius:13px !important}
+}
+
+
+/* STAGE 18 — responsive reference composition, preserve banner artwork proportions */
+.reference-home-grid{
+  display:grid !important;
+  grid-template-columns:repeat(6,minmax(0,1fr)) !important;
+  grid-template-rows:auto auto auto !important;
+  grid-auto-flow:row !important;
+  align-items:stretch !important;
+  gap:8px !important;
+  margin:2px 0 12px !important;
+}
+.reference-banner{
+  display:block !important;
+  width:100% !important;
+  min-width:0 !important;
+  height:auto !important;
+  min-height:0 !important;
+  padding:0 !important;
+  background-repeat:no-repeat !important;
+  background-position:center center !important;
+  background-size:cover !important;
+  border-radius:15px !important;
+  overflow:hidden !important;
+}
+/* Top block: large case tile on the left; two original-ratio horizontal tiles on the right */
+.banner-cases{
+  grid-column:1 / 4 !important;
+  grid-row:1 !important;
+  aspect-ratio:574 / 494 !important;
+}
+.reference-right-stack{
+  display:grid !important;
+  grid-column:4 / 7 !important;
+  grid-row:1 !important;
+  grid-template-columns:minmax(0,1fr) !important;
+  grid-template-rows:1fr 1fr !important;
+  gap:8px !important;
+  min-width:0 !important;
+  min-height:0 !important;
+  aspect-ratio:auto !important;
+}
+.reference-right-stack .banner-mines,
+.reference-right-stack .banner-upgrade{
+  grid-column:1 !important;
+  grid-row:auto !important;
+  width:100% !important;
+  height:100% !important;
+  min-height:0 !important;
+  aspect-ratio:auto !important;
+}
+.banner-mines{background-image:url('/static/media/banner-mines.jpg') !important}
+.banner-upgrade{background-image:url('/static/media/banner-upgrade.jpg') !important}
+/* Three compact cards in one aligned row */
+.banner-random{
+  grid-column:1 / 3 !important;
+  grid-row:2 !important;
+  aspect-ratio:414 / 298 !important;
+  background-image:url('/static/media/banner-random.jpg') !important;
+}
+.banner-giveaway{
+  grid-column:3 / 5 !important;
+  grid-row:2 !important;
+  aspect-ratio:366 / 298 !important;
+  background-image:url('/static/media/banner-giveaway.jpg') !important;
+}
+.banner-race{
+  grid-column:5 / 7 !important;
+  grid-row:2 !important;
+  aspect-ratio:368 / 298 !important;
+  background-image:url('/static/media/banner-race.jpg') !important;
+}
+/* Steam strip across the full width */
+.banner-steam{
+  display:block !important;
+  grid-column:1 / -1 !important;
+  grid-row:3 !important;
+  aspect-ratio:1176 / 166 !important;
+  background-image:url('/static/media/banner-steam.jpg') !important;
+  margin:0 !important;
+}
+@media (max-width:520px){
+  .reference-home-grid{
+    grid-template-columns:repeat(6,minmax(0,1fr)) !important;
+    gap:6px !important;
+    margin-top:2px !important;
+    margin-bottom:12px !important;
+  }
+  .reference-banner{border-radius:11px !important}
+  .reference-right-stack{gap:6px !important}
+}
+@media (max-width:360px){
+  .reference-home-grid{gap:5px !important}
+  .reference-banner{border-radius:9px !important}
+  .reference-right-stack{gap:5px !important}
+}
