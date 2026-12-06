@@ -9,7 +9,7 @@ const CASES = {
 const telegramInitData = tg?.initData || "";
 let clientId = null;
 let telegramUser = null;
-let demoBalance = 0;
+let gBalance = 0;
 let selectedCase = "";
 let selectedCaseCount = 1;
 let opening = false;
@@ -25,11 +25,11 @@ let adminAccess = false;
 let adminAccessChecked = false;
 
 function setBalance(v){
-  demoBalance = Number(v);
+  gBalance = Number(v);
   const el=document.getElementById("balance");
-  if(el) el.textContent=String(demoBalance);
+  if(el) el.textContent=String(gBalance);
   const profile=document.querySelector(".profile-balance");
-  if(profile) profile.textContent=`${demoBalance} G`;
+  if(profile) profile.textContent=`${gBalance} G`;
 }
 async function api(url, options={}) {
   const response = await fetch(url, {
@@ -42,7 +42,7 @@ async function api(url, options={}) {
 }
 async function refreshDemoState(){
   try {
-    const state=await api(`/api/demo/state?client_id=${encodeURIComponent(clientId)}`);
+    const state=await api(`/api/game/state?client_id=${encodeURIComponent(clientId)}`);
     setBalance(state.balance);
     if(telegramUser){
       const avatar=document.getElementById("top-avatar");
@@ -68,18 +68,37 @@ async function refreshDemoState(){
     renderPurchaseHistory(state.purchase_history || []);
     renderBalanceTransactions(state.transactions || []);
     renderSteamGames(lastSteamItems);
+    loadWalletLedger();
     const shopBalance=document.getElementById("shop-balance-value");
     if(shopBalance)shopBalance.textContent=`${state.balance} G`;
   } catch(e) {
     console.error(e);
     const out=document.getElementById("case-result");
-    if(out) out.textContent="Не удалось загрузить демо-профиль. Обнови страницу.";
+    if(out) out.textContent="Не удалось загрузить профиль. Обнови страницу.";
   }
 }
+async function loadWalletLedger(){
+  const root=document.getElementById("wallet-ledger-list");
+  if(!root || !clientId) return;
+  root.innerHTML="<small>Загружаем историю…</small>";
+  try{
+    const data=await api("/api/wallet/ledger?limit=30");
+    const rows=data.entries||[];
+    if(!rows.length){root.innerHTML='<div class="wallet-ledger-empty">Операций пока нет.</div>';return;}
+    root.innerHTML=rows.map(row=>{
+      const delta=Number(row.delta_g||0), positive=delta>=0;
+      const date=row.created_at?new Date(row.created_at.replace(" ","T")+"Z").toLocaleString("ru-RU",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}):"";
+      const label=({opening_balance:"Начальный баланс",balance_change:"Изменение баланса"})[row.event_type]||"Операция с балансом";
+      return `<div class="wallet-ledger-row"><span class="wallet-ledger-icon">${positive?"＋":"−"}</span><span class="wallet-ledger-copy"><b>${label}</b><small>${escapeHtml(date)}</small></span><strong class="${positive?"is-positive":"is-negative"}">${positive?"+":""}${delta.toLocaleString("ru-RU")} G</strong><small class="wallet-ledger-after">Баланс: ${Number(row.balance_after).toLocaleString("ru-RU")} G</small></div>`;
+    }).join("");
+  }catch(e){root.innerHTML=`<div class="wallet-ledger-empty">${escapeHtml(e.message||"Не удалось загрузить историю")}</div>`;}
+}
+document.getElementById("wallet-ledger-refresh")?.addEventListener("click",loadWalletLedger);
+
 function renderInventory(items){
   const root=document.getElementById("inventory-list");
   if(!root) return;
-  if(!items.length){root.innerHTML="<small>Предметы появятся после открытия демо-кейса.</small>";return;}
+  if(!items.length){root.innerHTML="<small>Предметы появятся после открытия кейса.</small>";return;}
   root.innerHTML=items.map(item=>`
     <div class="inventory-row">
       <span class="inventory-icon">${item.image_url?`<img src="${escapeHtml(item.image_url)}" loading="lazy" alt="">`:'<span class="weapon-fallback">CS2</span>'}</span>
@@ -160,6 +179,11 @@ function openCaseDetails(card){
   document.querySelectorAll(".loot-card").forEach(c=>c.classList.toggle("chosen",c.dataset.case===selectedCase));
   const openButton=document.getElementById("open-case");
   openButton.disabled=false;
+  const contents=document.getElementById("case-contents");
+  if(contents){
+    const preview=catalog.length?catalog.slice(0,12):[{name:"Каталог загружается",value:0,rarity:"CS2"}];
+    contents.innerHTML=preview.map(x=>`<div class="case-content-item"><span>${x.image?`<img src="${escapeHtml(x.image)}" alt="" loading="lazy">`:'<b>CS2</b>'}</span><b>${escapeHtml(x.name)}</b><small>${escapeHtml(x.rarity||"CS2")} · ${Number(x.value)} G</small></div>`).join("");
+  }
   openButton.textContent=`Открыть ${selectedCaseCount} · ${CASES[selectedCase].price*selectedCaseCount} G`;
   document.getElementById("case-modal-title").textContent=CASES[selectedCase].name;
   document.getElementById("case-result").textContent=`${CASES[selectedCase].name}: стоимость ${CASES[selectedCase].price} G.`;
@@ -179,7 +203,7 @@ document.getElementById("case-modal-backdrop")?.addEventListener("click",closeCa
 document.addEventListener("keydown",event=>{if(event.key==="Escape")closeCaseDetails();});
 async function loadRealCaseArtwork(){
   try{
-    const data=await api("/api/demo/cases");
+    const data=await api("/api/game/cases");
     const root=document.getElementById("case-grid");if(!root)return;
     const ids=Object.keys(CASES);
     const rows=ids.map(id=>(data.items||[]).find(x=>x.id===id)).filter(Boolean);
@@ -193,7 +217,7 @@ async function loadRealCaseArtwork(){
 }
 loadRealCaseArtwork();
 document.querySelectorAll("#case-multipliers [data-count]").forEach(button=>button.addEventListener("click",()=>{
-  selectedCaseCount=Number(button.dataset.count)||1;
+  selectedCaseCount=[1,3,5].includes(Number(button.dataset.count))?Number(button.dataset.count):1;
   document.querySelectorAll("#case-multipliers [data-count]").forEach(x=>x.classList.toggle("selected",x===button));
   const openButton=document.getElementById("open-case");
   if(openButton){openButton.textContent=`Открыть ${selectedCaseCount}${selectedCase?` · ${CASES[selectedCase].price*selectedCaseCount} G`:""}`;}
@@ -207,25 +231,27 @@ document.getElementById("open-case").addEventListener("click", async()=>{
   const out=document.getElementById("case-result");
   const button=document.getElementById("open-case");
   if(!selectedCase || opening) return;
-  opening=true;button.disabled=true;button.textContent="Открываем…";out.textContent="Сервер рассчитывает результат демо-открытия…";
+  opening=true;button.disabled=true;button.textContent="Открываем…";out.textContent="Сервер рассчитывает результат открытия…";
   try{
-    const result=await api("/api/demo/open-case",{method:"POST",body:JSON.stringify({client_id:clientId,case_id:selectedCase,count:selectedCaseCount})});
+    if(![1,3,5].includes(selectedCaseCount))throw new Error("Можно открыть только 1, 3 или 5 кейсов");
+    const result=await api("/api/game/open-case",{method:"POST",body:JSON.stringify({client_id:clientId,case_id:selectedCase,count:selectedCaseCount})});
     setBalance(result.balance);
-    const track=document.getElementById("roulette-track");
-    const fillers=[];
-    const pool=catalog.length?catalog:[];
-    const finalPrize=(result.prizes||[result.prize]).slice(-1)[0];
-    for(let i=0;i<24;i++){
-      const item=pool.length?pool[(i*37+11)%pool.length]:finalPrize;
-      fillers.push(item);
-    }
-    fillers.push(finalPrize); // server result is exactly under the center marker
-    for(let i=0;i<4;i++) fillers.push(pool.length?pool[(i*19+7)%pool.length]:finalPrize);
-    track.innerHTML=fillers.map((item,i)=>makeRouletteTile(item,i===24?"winning-tile":"")).join("");
-    track.classList.remove("spin");void track.offsetWidth;track.classList.add("spin");
-    await new Promise(resolve=>setTimeout(resolve,4300));
     const prizes=result.prizes||[result.prize];
-    out.innerHTML=prizes.length===1?`Выпало: <b>${escapeHtml(prizes[0].name)}</b> · ${escapeHtml(prizes[0].rarity)} · <b>${prizes[0].value} G</b>. <small>Демо-режим.</small>`:`<b>Открыто ${prizes.length} кейсов · списано ${result.cost} G</b><div class="case-results-grid">${prizes.map(p=>`<div class="case-result-item">${p.image?`<img src="${escapeHtml(p.image)}" alt="">`:""}<b>${escapeHtml(p.name)}</b><small>${escapeHtml(p.rarity)} · ${p.value} G</small></div>`).join("")}</div><small>Демо-режим. Предметы добавлены в инвентарь.</small>`;
+    const rouletteWindow=document.getElementById("roulette-window");
+    const pool=catalog.length?catalog:[];
+    // Для ×3/×5 запускается отдельная рулетка на каждый результат;
+    // центральный выигрышный предмет каждой дорожки возвращён сервером.
+    rouletteWindow.innerHTML=prizes.map((prize,lane)=>{
+      const fillers=[];
+      for(let i=0;i<24;i++) fillers.push(pool.length?pool[(i*37+11+lane*13)%pool.length]:prize);
+      fillers.push(prize);
+      for(let i=0;i<4;i++) fillers.push(pool.length?pool[(i*19+7+lane*5)%pool.length]:prize);
+      return `<div class="roulette-lane"><div class="roulette-pointer"></div><div class="roulette-track">${fillers.map((item,i)=>makeRouletteTile(item,i===24?"winning-tile":"")).join("")}</div></div>`;
+    }).join("");
+    const tracks=[...rouletteWindow.querySelectorAll(".roulette-track")];
+    tracks.forEach((track,index)=>{window.setTimeout(()=>{track.classList.add("spin");},index*180);});
+    await new Promise(resolve=>setTimeout(resolve,4300+Math.max(0,prizes.length-1)*180));
+    out.innerHTML=prizes.length===1?`Выпало: <b>${escapeHtml(prizes[0].name)}</b> · ${escapeHtml(prizes[0].rarity)} · <b>${prizes[0].value} G</b>.`:`<b>Открыто ${prizes.length} кейсов · списано ${result.cost} G</b><div class="case-results-grid">${prizes.map(p=>`<div class="case-result-item">${p.image?`<img src="${escapeHtml(p.image)}" alt="">`:""}<b>${escapeHtml(p.name)}</b><small>${escapeHtml(p.rarity)} · ${p.value} G</small></div>`).join("")}</div><small>Предметы добавлены в инвентарь.</small>`;
     await refreshDemoState();
   }catch(e){out.textContent=e.message;}
   finally{opening=false;button.disabled=!selectedCase;button.textContent=`Открыть ${selectedCaseCount} · ${CASES[selectedCase]?.price*selectedCaseCount||0} G`;}
@@ -233,7 +259,7 @@ document.getElementById("open-case").addEventListener("click", async()=>{
 
 async function loadCatalog(){
   try{
-    const data=await api("/api/demo/catalog");
+    const data=await api("/api/game/catalog");
     catalog=data.items||[];
     renderCatalog();
   }catch(e){document.getElementById("upgrade-catalog").textContent=e.message;}
@@ -241,7 +267,7 @@ async function loadCatalog(){
 function renderUpgradeInventory(){
   const root=document.getElementById("upgrade-inventory");
   if(!root)return;
-  if(!inventory.length){root.innerHTML="<small>Инвентарь пуст. Сначала открой демо-кейс.</small>";return;}
+  if(!inventory.length){root.innerHTML="<small>Инвентарь пуст. Сначала открой кейс.</small>";return;}
   root.innerHTML=inventory.map(item=>`
     <button class="skin-item ${selectedInventoryId===item.id?"selected":""}" data-inventory-id="${item.id}">
       <span class="skin-image">${item.image_url?`<img src="${escapeHtml(item.image_url)}" alt="" loading="lazy">`:'CS2'}</span><small>${escapeHtml(item.item_name)}</small><b>${item.value} G</b>
@@ -294,7 +320,7 @@ document.getElementById("upgrade-btn").addEventListener("click",async()=>{
   button.disabled=true;msg.textContent="Сервер проверяет шанс и проводит апгрейд…";
   if(ring){ring.classList.remove("rolling");void ring.offsetWidth;ring.classList.add("rolling");}
   try{
-    const result=await api("/api/demo/upgrade",{method:"POST",body:JSON.stringify({client_id:clientId,inventory_id:selectedInventoryId,target_id:selectedTargetId})});
+    const result=await api("/api/game/upgrade",{method:"POST",body:JSON.stringify({client_id:clientId,inventory_id:selectedInventoryId,target_id:selectedTargetId})});
     await new Promise(resolve=>setTimeout(resolve,1500));
     if(ring)ring.classList.remove("rolling");
     msg.innerHTML=result.won
@@ -313,7 +339,7 @@ function drawBoard(){
   for(let i=0;i<25;i++){
     const b=document.createElement("button");
     b.className="mine-cell";b.textContent=mineOpened.has(i)?"◆":"＋";
-    if(mineOpened.has(i))b.classList.add("open");
+    if(mineOpened.has(i)){b.classList.add("open");b.innerHTML=`<img class="mine-key-sticker" src="/static/art/stickers/key.svg" alt="Ключ">`;}
     b.disabled=!mineActive||mineOpened.has(i);
     b.addEventListener("click",()=>revealCell(i,b));
     board.appendChild(b);
@@ -323,13 +349,13 @@ async function revealCell(i,el){
   if(!mineActive||mineOpened.has(i)||!mineGameId)return;
   el.disabled=true;
   try{
-    const result=await api("/api/demo/mines/reveal",{method:"POST",body:JSON.stringify({client_id:clientId,game_id:mineGameId,cell:i})});
+    const result=await api("/api/game/mines/reveal",{method:"POST",body:JSON.stringify({client_id:clientId,game_id:mineGameId,cell:i})});
     mineOpened=new Set(result.opened||[]);
     if(result.hit){
       mineActive=false;setBalance(result.balance);
       drawBoard();
-      (result.mine_cells||[]).forEach(n=>{const cell=board.children[n];if(cell){cell.classList.add("boom");cell.textContent="✹";}});
-      document.getElementById("mines-message").textContent="Бомба! Демо-ставка потеряна.";
+      (result.mine_cells||[]).forEach(n=>{const cell=board.children[n];if(cell){cell.classList.add("boom");cell.innerHTML=`<img class="gaben-face-sticker" src="/static/art/stickers/gaben-face.svg" alt="Габен">`;}});
+      document.getElementById("mines-message").textContent="Бомба! Ставка потеряна.";
       document.getElementById("mines-cashout").disabled=true;
       document.getElementById("mines-start").disabled=false;
     }else{
@@ -352,10 +378,10 @@ document.getElementById("mines-start").addEventListener("click",async()=>{
   const bet=Number(document.getElementById("bet").value)||0;
   const msg=document.getElementById("mines-message");
   if(mineActive){msg.textContent="Сначала заверши текущий раунд.";return;}
-  if(bet<=0||bet>demoBalance){msg.textContent="Недостаточно демо-баланса.";return;}
+  if(bet<=0||bet>gBalance){msg.textContent="Недостаточно G Coin на балансе.";return;}
   const button=document.getElementById("mines-start");button.disabled=true;
   try{
-    const result=await api("/api/demo/mines/start",{method:"POST",body:JSON.stringify({client_id:clientId,bet,mines})});
+    const result=await api("/api/game/mines/start",{method:"POST",body:JSON.stringify({client_id:clientId,bet,mines})});
     mineGameId=result.game_id;mineActive=true;mineOpened.clear();setBalance(result.balance);
     document.getElementById("multiplier").textContent="x1.00";
     document.getElementById("mines-cashout").disabled=true;
@@ -368,7 +394,7 @@ document.getElementById("mines-cashout").addEventListener("click",async()=>{
   if(!mineActive||!mineGameId)return;
   const button=document.getElementById("mines-cashout");button.disabled=true;
   try{
-    const result=await api("/api/demo/mines/cashout",{method:"POST",body:JSON.stringify({client_id:clientId,game_id:mineGameId})});
+    const result=await api("/api/game/mines/cashout",{method:"POST",body:JSON.stringify({client_id:clientId,game_id:mineGameId})});
     mineActive=false;setBalance(result.balance);
     document.getElementById("mines-message").textContent=`Забрано ${result.payout} G · множитель x${Number(result.multiplier).toFixed(2)}.`;
     document.getElementById("mines-start").disabled=false;drawBoard();
@@ -378,10 +404,10 @@ document.getElementById("random-btn").addEventListener("click",async()=>{
   const button=document.getElementById("random-btn"), result=document.getElementById("random-result");
   const bet=Math.floor(Number(document.getElementById("random-bet")?.value)||0);
   if(!clientId){result.textContent="Сначала открой приложение через Telegram.";return;}
-  if(bet<1||bet>100000||bet>demoBalance){result.textContent="Проверь ставку и баланс.";return;}
+  if(bet<1||bet>100000||bet>gBalance){result.textContent="Проверь ставку и баланс.";return;}
   button.disabled=true;button.textContent="Определяем результат…";
   try{
-    const data=await api("/api/demo/random/play",{method:"POST",body:JSON.stringify({client_id:clientId,bet})});
+    const data=await api("/api/game/random/play",{method:"POST",body:JSON.stringify({client_id:clientId,bet})});
     setBalance(data.balance);
     document.getElementById("random-copy").textContent=data.won?"ПОБЕДА! Карта открыта.":"В этот раз без выигрыша. Попробуй снова.";
     result.textContent=data.won?`Выигрыш ${data.payout} G · x2`:`Ставка ${data.bet} G проиграла.`;
@@ -436,9 +462,9 @@ async function buySteamGame(appId,button){
   if(!Number.isInteger(appId)||appId<1)return;
   button.disabled=true;button.textContent="Покупка…";
   try{
-    const result=await api('/api/demo/steam/purchase',{method:'POST',body:JSON.stringify({client_id:clientId,app_id:appId})});
+    const result=await api('/api/game/steam/purchase',{method:'POST',body:JSON.stringify({client_id:clientId,app_id:appId})});
     setBalance(result.balance);
-    steamStatus.textContent=`${result.game.name} добавлена в демо-инвентарь за ${result.charged_g} G.`;
+    steamStatus.textContent=`${result.game.name} добавлена в инвентарь за ${result.charged_g} G.`;
     await refreshDemoState();
   }catch(error){
     steamStatus.textContent=error.message;
@@ -551,6 +577,23 @@ async function loadAdminPanel(){
   try{
     const allowed=await checkAdminAccess(true);if(!allowed){panel.hidden=true;return;}
     panel.hidden=false;
+    if(!document.getElementById("admin-section-nav")){
+      const nav=document.createElement("div");nav.id="admin-section-nav";nav.className="admin-section-nav";
+      const cards=[...panel.querySelectorAll(":scope > .panel")];
+      const names=["Операции","Пользователи","Баланс","Промокод","Гонка","Создать розыгрыш","Каталог CS2","Призы гонки","Ежедневный кейс","Задания","Промокоды","Антифрод","Розыгрыши"];
+      cards.forEach((card,i)=>{card.dataset.adminSection=String(i);card.hidden=i!==0;});
+      const sectionCount=Math.min(names.length,cards.length);
+      nav.innerHTML=names.slice(0,sectionCount).map((n,i)=>`<button type="button" data-admin-section="${i}" class="${i===0?"active":""}">${n}</button>`).join("");
+      panel.insertBefore(nav,panel.querySelector(".admin-stats").nextSibling);
+      const activateAdminSection=(index)=>{
+        nav.querySelectorAll("button").forEach(x=>x.classList.toggle("active",x===nav.querySelector(`[data-admin-section="${index}"]`)));
+        cards.forEach((card,i)=>card.hidden=i!==index);
+        try{sessionStorage.setItem("pg_admin_section",String(index));}catch(_){}
+      };
+      nav.querySelectorAll("button").forEach(btn=>btn.addEventListener("click",()=>activateAdminSection(Number(btn.dataset.adminSection))));
+      let initialSection=0;try{initialSection=Math.min(sectionCount-1,Math.max(0,Number(sessionStorage.getItem("pg_admin_section")||0)));}catch(_){}
+      activateAdminSection(initialSection);
+    }
     const data=await api("/api/admin/overview");
     const stats=document.getElementById("admin-stats");
     const recent=document.getElementById("admin-recent-transactions");if(recent)recent.innerHTML=(data.recent_transactions||[]).map(t=>`<div class="admin-list-row"><span><b>${escapeHtml(t.client_id)} · ${Number(t.amount_g)>0?"+":""}${t.amount_g} G</b><small>${escapeHtml(t.kind)} · ${escapeHtml(t.description)} · ${escapeHtml(t.created_at)}</small></span></div>`).join("")||"<small>Операций пока нет.</small>";
@@ -601,7 +644,7 @@ document.getElementById("admin-skin-search-btn")?.addEventListener("click",searc
 document.getElementById("admin-skin-search")?.addEventListener("keydown",e=>{if(e.key==="Enter")searchAdminSkins();});
 document.getElementById("race-prize-save")?.addEventListener("click",async()=>{const status=document.getElementById("race-prize-status");try{const place=Number(document.getElementById("race-prize-place").value);const item_name=document.getElementById("race-prize-name").value;const image_url=document.getElementById("race-prize-image").value;if(!item_name)throw new Error("Сначала выбери скин из каталога CS2.");await api("/api/admin/race/prizes",{method:"POST",body:JSON.stringify({prizes:[{place,item_name,image_url,reward_g:Number(document.getElementById("race-prize-g").value||0)}]})});status.textContent=`Приз для ${place} места сохранён.`;await loadAdminControlCenter();}catch(e){status.textContent=e.message;}});
 document.getElementById("free-case-save")?.addEventListener("click",async()=>{const status=document.getElementById("free-case-status");try{const r=await api("/api/admin/free-case",{method:"POST",body:JSON.stringify({enabled:document.getElementById("free-case-enabled").checked,reward_g:Number(document.getElementById("free-case-reward").value),cooldown_hours:Number(document.getElementById("free-case-cooldown").value)})});status.textContent=`Настройки сохранены. Награда ${r.reward_g} G.`;await loadAdminControlCenter();}catch(e){status.textContent=e.message;}});
-document.getElementById("task-save")?.addEventListener("click",async()=>{const status=document.getElementById("task-admin-status");try{const r=await api("/api/admin/tasks",{method:"POST",body:JSON.stringify({task_id:document.getElementById("task-id-create").value,title:document.getElementById("task-title-create").value,description:document.getElementById("task-desc-create").value,kind:document.getElementById("task-kind-create").value,goal:Number(document.getElementById("task-goal-create").value),reward_g:Number(document.getElementById("task-reward-create").value)})});status.textContent=`Задание ${r.task_id} сохранено.`;await loadAdminControlCenter();}catch(e){status.textContent=e.message;}});
+document.getElementById("task-save")?.addEventListener("click",async()=>{const status=document.getElementById("task-admin-status");try{const r=await api("/api/admin/tasks",{method:"POST",body:JSON.stringify({task_id:document.getElementById("task-id-create").value,title:document.getElementById("task-title-create").value,description:document.getElementById("task-desc-create").value,kind:document.getElementById("task-kind-create").value,target_chat:document.getElementById("task-target-chat")?.value||"",goal:Number(document.getElementById("task-goal-create").value),reward_g:Number(document.getElementById("task-reward-create").value)})});status.textContent=`Задание ${r.task_id} сохранено.`;await loadAdminControlCenter();}catch(e){status.textContent=e.message;}});
 
 document.getElementById("promo-create")?.addEventListener("click",async()=>{
   const status=document.getElementById("promo-status");
@@ -627,8 +670,9 @@ async function loadFeatures(){
     if(rewards)rewards.innerHTML=(d.rewards||[]).map((v,i)=>`<div class="daily-day ${i<(d.streak||0)?"done":""} ${i===(d.streak||0)&&!d.claimed_today?"active":""}"><b>Д${i+1}</b><small>+${v} G</small></div>`).join("");
     const dailyBtn=document.getElementById("daily-claim");if(dailyBtn){const rem=Number(d.cooldown_remaining||0);dailyBtn.disabled=!!d.claimed_today||d.enabled===false||rem>0;dailyBtn.textContent=d.enabled===false?"Бесплатная награда отключена":d.claimed_today?"Награда получена сегодня":rem>0?`Доступно через ${Math.floor(rem/3600)} ч. ${Math.floor((rem%3600)/60)} мин.`:`Забрать ${d.next_reward||10} G`;}
     const taskRoot=document.getElementById("task-list");
-    if(taskRoot)taskRoot.innerHTML=(featureOverview.tasks||[]).map(t=>`<div class="feature-card task-card"><div><b>${escapeHtml(t.title)}</b><p>${escapeHtml(t.description)}</p><div class="task-progress"><i style="width:${Math.min(100,100*t.progress/t.goal)}%"></i></div><small>${t.progress}/${t.goal}</small></div><div class="task-reward">+${t.reward} G</div><button class="${t.claimed||!t.completed?"secondary-btn":"primary-btn"}" data-task-claim="${escapeHtml(t.id)}" ${t.claimed||!t.completed?"disabled":""}>${t.claimed?"Получено":t.completed?"Забрать":"Выполняется"}</button></div>`).join("")||'<div class="empty-state">Пока нет доступных заданий.</div>';
+    if(taskRoot)taskRoot.innerHTML=(featureOverview.tasks||[]).map(t=>`<div class="feature-card task-card"><div><b>${escapeHtml(t.title)}</b><p>${escapeHtml(t.description)}</p>${(["subscription","giveaway"].includes(t.kind)&&t.target_chat)?`<small class="task-channel">${t.kind==="subscription"?"Канал":"ID розыгрыша"}: ${escapeHtml(t.target_chat)}</small>`:""}<div class="task-progress"><i style="width:${Math.min(100,100*t.progress/t.goal)}%"></i></div><small>${t.progress}/${t.goal}</small></div><div class="task-reward">+${t.reward} G</div>${t.claimed?'<button class="secondary-btn" disabled>Получено</button>':t.completed?`<button class="primary-btn" data-task-claim="${escapeHtml(t.id)}">Забрать</button>`:(["subscription","giveaway"].includes(t.kind))?`<button class="secondary-btn" data-task-check>Проверить</button>`:'<button class="secondary-btn" disabled>Выполняется</button>'}</div>`).join("")||'<div class="empty-state">Пока нет доступных заданий.</div>';
     taskRoot?.querySelectorAll("[data-task-claim]").forEach(btn=>btn.addEventListener("click",async()=>{btn.disabled=true;try{const r=await api("/api/tasks/claim",{method:"POST",body:JSON.stringify({client_id:clientId,task_id:btn.dataset.taskClaim})});setBalance(r.balance);await loadFeatures();await refreshDemoState();}catch(e){btn.disabled=false;alert(e.message);}}));
+    taskRoot?.querySelectorAll("[data-task-check]").forEach(btn=>btn.addEventListener("click",async()=>{btn.disabled=true;btn.textContent="Проверяем…";await loadFeatures();}));
     const link=featureOverview.referrals?.link||"";
     [document.getElementById("race-ref-link"),document.getElementById("friends-link")].forEach(el=>{if(el)el.textContent=link.includes("YOUR_BOT")?"Укажи BOT_USERNAME в Railway Variables, чтобы сформировать ссылку приглашения.":link;});
     const count=featureOverview.referrals?.count||0;const fc=document.getElementById("friends-count");if(fc)fc.textContent=`${count} приглашённых`;
@@ -643,7 +687,7 @@ async function loadFeatures(){
 async function copyReferral(){const value=featureOverview?.referrals?.link||"";if(!value||value.includes("YOUR_BOT")){alert("Администратору нужно указать BOT_USERNAME в переменных Railway.");return;}try{await navigator.clipboard.writeText(value);alert("Реферальная ссылка скопирована!");}catch(_){tg?.showPopup?.({message:value});}}
 document.getElementById("copy-ref-link")?.addEventListener("click",copyReferral);
 document.getElementById("friends-copy")?.addEventListener("click",copyReferral);
-document.getElementById("friends-share")?.addEventListener("click",()=>{const value=featureOverview?.referrals?.link||"";if(value&&!value.includes("YOUR_BOT"))tg?.openTelegramLink?.(`https://t.me/share/url?url=${encodeURIComponent(value)}&text=${encodeURIComponent("Присоединяйся к Пухлому Габену!")}`);else alert("Сначала настрой BOT_USERNAME в Railway.");});
+document.getElementById("friends-share")?.addEventListener("click",()=>{const value=featureOverview?.referrals?.link||"";if(!value||value.includes("YOUR_BOT")){alert("Ссылка появится после настройки BOT_USERNAME.");return;}const shareUrl=`https://t.me/share/url?url=${encodeURIComponent(value)}&text=${encodeURIComponent("Залетай в Пухлого Габена!")}`;if(tg?.openTelegramLink)tg.openTelegramLink(shareUrl);else window.open(shareUrl,"_blank","noopener,noreferrer");});
 document.getElementById("daily-claim")?.addEventListener("click",async()=>{const btn=document.getElementById("daily-claim"),status=document.getElementById("daily-status");btn.disabled=true;try{const r=await api("/api/daily/claim",{method:"POST"});setBalance(r.balance);status.textContent=`Получено ${r.reward} G · серия ${r.streak} дней`;await loadFeatures();await refreshDemoState();}catch(e){status.textContent=e.message;btn.disabled=false;}});
 
 async function initializeTelegramAccount(){

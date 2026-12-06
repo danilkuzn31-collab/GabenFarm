@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <meta name="theme-color" content="#080e1b">
   <title>Пухлый Габен</title>
-  <link rel="stylesheet" href="/static/style.css?v=mega4">
+  <link rel="stylesheet" href="/static/style.css?v=visual16">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -14,7 +14,7 @@
     <button class="header-hamburger" type="button" aria-label="Меню" id="header-hamburger"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
     <div class="brand-art-wrap"><img class="brand-art" src="/static/media/brand-header.jpg" alt="Пухлый Габен"></div>
     <button class="wallet-pill" type="button" data-page="deposit" aria-label="Пополнить баланс">
-      <span class="wallet-star">★</span><b id="balance">0</b><span class="wallet-plus">+</span>
+      <img class="g-coin-mark" src="/static/art/stickers/g-coin.svg" alt="G Coin"><b id="balance">0</b><span class="wallet-plus">+</span>
     </button>
     <button class="header-bell" type="button" data-page="tasks" aria-label="Уведомления"><svg viewBox="0 0 24 24"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></button>
     <button class="header-avatar avatar-menu-toggle" id="avatar-menu-toggle" type="button" aria-label="Открыть меню профиля" aria-expanded="false">
@@ -44,14 +44,18 @@
 
   <main id="pages">
     <section class="page active" id="page-home">
-      <div class="home-showcase">
-        <button class="home-hero" data-page="cases" aria-label="Начать играть"></button>
-        <button class="home-case-feature" data-page="cases" aria-label="Открыть кейсы"></button>
-        <div class="home-feature-grid">
-          <button class="home-feature home-upgrade" data-page="upgrade" aria-label="Апгрейд"></button>
-          <button class="home-feature home-random" data-page="random" aria-label="Рандом"></button>
-          <button class="home-feature home-giveaway" data-page="giveaways" aria-label="Розыгрыши"></button>
-          <button class="home-feature home-race" data-page="race" aria-label="Гонка рефералов"></button>
+      <div class="home-showcase home-showcase-reference">
+        <div class="home-top-grid">
+          <button class="home-main-cases" data-page="cases" aria-label="Открыть кейсы"><span class="tile-caption">▣ КЕЙСЫ</span><span class="tile-subcaption">Открывай и забирай предметы</span></button>
+          <div class="home-side-stack">
+            <button class="home-side-mines" data-page="mines" aria-label="Играть в Минёр"><span class="tile-caption">✣ МИНЁР</span></button>
+            <button class="home-side-upgrade" data-page="upgrade" aria-label="Открыть апгрейд"><span class="tile-caption">↗ АПГРЕЙД</span></button>
+          </div>
+        </div>
+        <button class="home-random-wide" data-page="random" aria-label="Играть в Рандом"><span class="tile-caption">✧ РАНДОМ</span><span class="tile-subcaption">Испытай удачу</span></button>
+        <div class="home-feature-grid home-bottom-grid">
+          <button class="home-feature home-giveaway" data-page="giveaways" aria-label="Розыгрыши"><span class="tile-caption">♛ РОЗЫГРЫШИ</span></button>
+          <button class="home-feature home-race" data-page="race" aria-label="Гонка рефералов"><span class="tile-caption">♜ ГОНКА РЕФОВ</span></button>
         </div>
         <button class="home-daily" data-page="tasks" aria-label="Ежедневные задания">
           <span class="daily-icon">▤</span><span class="daily-copy"><b>Ежедневные задания</b><small>Выполняй задания и получай награды</small></span><span class="daily-cta">Перейти <b>→</b></span>
@@ -75,8 +79,8 @@
       <div class="case-opening-panel case-modal" id="case-modal" hidden>
         <div class="case-modal-head"><div><b id="case-modal-title">Открытие кейса</b><small>Выбери количество и запускай рулетку</small></div><button type="button" id="case-modal-close" aria-label="Закрыть">×</button></div>
         <div class="panel case-modal-content">
-        <b>Количество открытий</b><div class="case-multipliers" id="case-multipliers"><button class="selected" data-count="1">×1</button><button data-count="2">×2</button><button data-count="5">×5</button><button data-count="10">×10</button><button data-count="50">×50</button><button data-count="100">×100</button></div>
-        <b>Открытие кейсов</b><p>Выбери кейс и запусти демо-рулетку. Результат определяется сервером.</p>
+        <b>Количество открытий</b><div class="case-multipliers" id="case-multipliers"><button class="selected" data-count="1">×1</button><button data-count="3">×3</button><button data-count="5">×5</button></div>
+        <b>Каталог предметов</b><p class="case-preview-note">Примеры предметов CS2 из каталога. Значения G являются игровыми оценками по редкости, а не рыночными ценами Steam.</p><div class="case-contents" id="case-contents"></div><b class="case-open-label">Анимация открытия</b>
         <div class="roulette-window" id="roulette-window"><div class="roulette-pointer"></div><div class="roulette-track" id="roulette-track"><div class="roulette-placeholder">Выбери кейс для открытия</div></div></div>
         <button class="primary-btn" id="open-case" disabled>Открыть выбранный кейс</button>
         <div id="case-result" class="result-line"></div>
@@ -87,13 +91,13 @@
     <section class="page" id="page-mines">
       <div class="page-title"><span>✣</span> Минёр <small>Найди безопасные клетки</small></div>
       <div class="mode-ribbon"><span class="live-dot"></span> 5 × 5 <b>DEMO</b><small>Забери выигрыш до мины</small></div>
-      <div class="mines-board" id="mines-board"></div>
+      <div class="mines-key-legend"><span class="illustrated-key"><img src="/static/art/stickers/key.svg" alt="Ключ"></span><span><b>Найди ключ</b><small>Безопасные клетки открывают ключи, ловушки покажут лицо Габена</small></span></div><div class="mines-board" id="mines-board"></div>
       <div class="panel">
         <div class="field-label">Ставка</div><div class="bet-line"><button class="step" data-delta="-10">−</button><input id="bet" type="number" min="1" value="10"><button class="step" data-delta="10">+</button></div>
         <div class="field-label">Количество мин</div><div class="bomb-options"><button class="selected">3</button><button>5</button><button>7</button><button>10</button><button>15</button><button>20</button></div>
         <div class="multiplier"><span>Текущий множитель</span><b id="multiplier">x1.00</b></div>
         <button class="primary-btn" id="mines-start">Начать игру</button><button class="secondary-btn" id="mines-cashout" disabled>Забрать выигрыш</button>
-        <div class="result-line" id="mines-message">Серверный демо-раунд: ставка списывается при старте, выигрыш начисляется при выводе.</div>
+        <div class="result-line" id="mines-message">Ставка списывается при старте раунда, выигрыш начисляется при выводе.</div>
       </div>
     </section>
 
@@ -110,20 +114,16 @@
       </div>
       <div class="panel">
         <button class="primary-btn" id="upgrade-btn" disabled>Выбери предмет и цель</button>
-        <div class="result-line" id="upgrade-message">В демо-режиме не используются реальные деньги или Steam-предметы.</div>
+        <div class="result-line" id="upgrade-message">Апгрейд изменяет только внутренний игровой инвентарь; Steam-предметы не выдаются.</div>
       </div>
-      <div class="section-heading">ТВОЙ ИНВЕНТАРЬ</div>
-      <div class="item-grid" id="upgrade-inventory"><small>Загружаем предметы…</small></div>
-      <div class="section-heading">КАТАЛОГ ЦЕЛЕЙ</div>
-      <div class="catalog-filter"><input id="catalog-search" type="search" placeholder="Поиск скина…"><select id="catalog-sort"><option value="asc">Сначала дешевле</option><option value="desc">Сначала дороже</option></select></div>
-      <div class="item-grid" id="upgrade-catalog"><small>Загружаем каталог…</small></div>
+      <div class="upgrade-pickers"><div class="upgrade-picker"><div class="section-heading">ТВОЙ ИНВЕНТАРЬ</div><div class="item-grid" id="upgrade-inventory"><small>Загружаем предметы…</small></div></div><div class="upgrade-picker"><div class="section-heading">ЦЕЛИ</div><div class="catalog-filter"><input id="catalog-search" type="search" placeholder="Поиск скина…"><select id="catalog-sort"><option value="asc">Дешевле</option><option value="desc">Дороже</option></select></div><div class="item-grid" id="upgrade-catalog"><small>Загружаем каталог…</small></div></div></div>
     </section>
 
     <section class="page" id="page-random">
       <div class="page-title">◈ Рандом <small>Испытай удачу</small></div>
       <div class="mode-ribbon"><span class="live-dot"></span> СЛУЧАЙНЫЙ РЕЗУЛЬТАТ <b>DEMO</b></div>
       <div class="random-stage"><div class="mystery-card"><video src="/static/media/random.mp4" poster="/static/media/random.jpg" autoplay muted loop playsinline preload="metadata"></video></div><p id="random-copy">Нажми кнопку, чтобы открыть случайную карту</p></div>
-      <div class="panel random-controls"><label class="field-label" for="random-bet">Ставка</label><input id="random-bet" type="number" min="1" max="100000" value="10"><small>Демо-раунд: шанс выигрыша 35%, выплата x2 (математическое ожидание 70%).</small><button class="primary-btn" id="random-btn">Испытать удачу</button><div class="result-line" id="random-result"></div></div>
+      <div class="panel random-controls"><label class="field-label" for="random-bet">Ставка</label><input id="random-bet" type="number" min="1" max="100000" value="10"><small>Игровой раунд: шанс выигрыша 35%, выплата x2 (математическое ожидание 70%).</small><button class="primary-btn" id="random-btn">Испытать удачу</button><div class="result-line" id="random-result"></div></div>
     </section>
 
     <section class="page" id="page-giveaways"><div class="page-title">РОЗЫГРЫШИ <small>События проекта и призы</small></div><div class="feature-banner giveaway-feature"><img src="/static/media/giveaway.jpg" alt="Розыгрыш Steam и CS2"><div><b>БОЛЬШИЕ ПРИЗЫ STEAM & CS2</b><small>Участие фиксируется на сервере</small></div></div><div id="giveaway-list" class="feature-list"><div class="empty-state">Загружаем активные события…</div></div></section>
@@ -144,10 +144,11 @@
     </section>
     <section class="page" id="page-friends"><div class="page-title">Друзья <small>Приглашай игроков в Пухлого Габена</small></div><div class="panel referral-card"><div class="referral-icon">♧</div><b id="friends-count">0 приглашённых</b><p id="friends-link">Твоя персональная ссылка появится после авторизации.</p><button class="primary-btn" id="friends-copy">Скопировать ссылку</button><button class="secondary-btn" id="friends-share">Поделиться</button></div><div class="panel"><b>Как работает приглашение</b><p>Новый игрок должен впервые открыть Mini App по твоей персональной ссылке. Повторные регистрации и собственные приглашения не засчитываются.</p></div></section>
     <section class="page" id="page-profile"><div class="page-title">Профиль</div><div class="profile-card"><div class="avatar" id="profile-avatar"><span>PG</span></div><b id="username">Игрок</b><small>ID: demo</small><div class="profile-balance">0 G</div><div id="profile-rank" class="rank-badge">НОВИЧОК</div><div id="profile-stats" class="profile-stats"></div></div><div class="profile-menu"><button>🎒 Инвентарь <span>›</span></button><button>📊 Статистика <span>›</span></button><button data-page="deposit">💳 Пополнение <span>›</span></button><button>⚙️ Настройки <span>›</span></button></div>
-      <div class="panel"><b>Мой инвентарь CS2</b><div id="inventory-list" class="inventory-list"><small>Предметы появятся после открытия демо-кейса.</small></div></div>
-      <div class="panel"><b>Мои игры Steam</b><div id="owned-games-list" class="owned-games-list"><small>Купленные в демо-магазине игры появятся здесь.</small></div></div>
+      <div class="panel"><b>Мой инвентарь CS2</b><div id="inventory-list" class="inventory-list"><small>Предметы появятся после открытия кейса.</small></div></div>
+      <div class="panel"><b>Мои игры Steam</b><div id="owned-games-list" class="owned-games-list"><small>Подтверждённые покупки появятся здесь.</small></div></div>
       <div class="panel"><b>История покупок</b><div id="game-purchase-history" class="purchase-history"><small>Покупок пока нет.</small></div></div>
       <div class="panel"><b>История операций</b><div id="balance-transactions" class="purchase-history"><small>Операций пока нет.</small></div></div>
+      <div class="panel wallet-ledger-panel"><div class="wallet-ledger-heading"><b>История баланса G Coin</b><button type="button" id="wallet-ledger-refresh" class="secondary-btn">Обновить</button></div><div id="wallet-ledger-list" class="wallet-ledger-list"><small>Загружаем историю…</small></div><small class="wallet-ledger-note">G Coin — внутренняя валюта приложения. Вывод в деньги не включён.</small></div>
     </section>
     <section class="page admin-page" id="page-admin" aria-label="Административная панель">
       <div id="admin-panel" class="admin-panel" hidden>
@@ -162,7 +163,7 @@
         <div class="panel admin-wide"><b>Каталог скинов CS2 · без цен</b><p>Выбирай реальные названия и изображения предметов. Цены не загружаются и не используются.</p><div class="admin-search"><input id="admin-skin-search" placeholder="Поиск: AK-47, AWP, нож, перчатки"><button id="admin-skin-search-btn">Найти</button></div><div id="admin-skin-results" class="admin-skin-results"><small>Введи название предмета для поиска.</small></div></div>
         <div class="panel"><b>Призы гонки рефералов · топ-10</b><label class="admin-field">Место<select id="race-prize-place"><option value="1">1 место</option><option value="2">2 место</option><option value="3">3 место</option><option value="4">4 место</option><option value="5">5 место</option><option value="6">6 место</option><option value="7">7 место</option><option value="8">8 место</option><option value="9">9 место</option><option value="10">10 место</option></select></label><div id="race-prize-selected" class="selected-skin-preview">Предмет не выбран</div><input id="race-prize-name" type="hidden"><input id="race-prize-image" type="hidden"><label class="admin-field">Дополнительная награда G (0 — только скин)<input id="race-prize-g" type="number" min="0" value="0"></label><button class="primary-btn" id="race-prize-save">Сохранить приз места</button><div id="race-prize-status" class="store-status"></div><div id="race-prize-list" class="admin-list"></div></div>
         <div class="panel"><b>Бесплатный кейс / ежедневная награда</b><label class="admin-check"><input id="free-case-enabled" type="checkbox" checked> Включён</label><label class="admin-field">Награда G<input id="free-case-reward" type="number" min="0" value="10"></label><label class="admin-field">Интервал, часов<input id="free-case-cooldown" type="number" min="1" max="720" value="24"></label><button class="primary-btn" id="free-case-save">Сохранить настройки</button><div id="free-case-status" class="store-status"></div></div>
-        <div class="panel"><b>Конструктор заданий</b><label class="admin-field">ID задания<input id="task-id-create" placeholder="open_5"></label><label class="admin-field">Название<input id="task-title-create" placeholder="Открой 5 кейсов"></label><label class="admin-field">Описание<input id="task-desc-create" placeholder="Открой любые пять кейсов"></label><label class="admin-field">Тип<select id="task-kind-create"><option value="case">Открытия кейсов</option><option value="referral">Приглашения</option><option value="daily3">Ежедневные награды</option></select></label><label class="admin-field">Цель<input id="task-goal-create" type="number" min="1" value="5"></label><label class="admin-field">Награда G<input id="task-reward-create" type="number" min="0" value="50"></label><button class="primary-btn" id="task-save">Сохранить задание</button><div id="task-admin-status" class="store-status"></div><div id="task-admin-list" class="admin-list"></div></div>
+        <div class="panel"><b>Конструктор заданий</b><label class="admin-field">ID задания<input id="task-id-create" placeholder="open_5"></label><label class="admin-field">Название<input id="task-title-create" placeholder="Открой 5 кейсов"></label><label class="admin-field">Описание<input id="task-desc-create" placeholder="Открой любые пять кейсов"></label><label class="admin-field">Тип<select id="task-kind-create"><option value="case">Открытия кейсов</option><option value="referral">Приглашения</option><option value="daily3">Ежедневные награды</option><option value="subscription">Подписка на Telegram-канал</option><option value="giveaway">Участие во внутреннем розыгрыше</option></select></label><label class="admin-field">Канал @username / ID внутреннего розыгрыша<input id="task-target-chat" placeholder="@my_channel"></label><label class="admin-field">Цель<input id="task-goal-create" type="number" min="1" value="5"></label><label class="admin-field">Награда G<input id="task-reward-create" type="number" min="0" value="50"></label><button class="primary-btn" id="task-save">Сохранить задание</button><div id="task-admin-status" class="store-status"></div><div id="task-admin-list" class="admin-list"></div></div>
         <div class="panel"><b>Промокоды</b><div id="promo-admin-list" class="admin-list"></div></div>
         <div class="panel"><b>Антифрод и модерация</b><p>Автоматический журнал подозрительных событий, самоприглашений и повторных реферальных привязок.</p><div id="antifraud-admin-list" class="admin-list"></div></div>
         <div class="panel"><b>Опубликованные розыгрыши</b><div id="giveaway-admin-list" class="admin-list"></div></div>
@@ -201,6 +202,6 @@
     <button class="nav-btn" data-page="profile"><span><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21c0-5 3-8 8-8s8 3 8 8"/></svg></span><small>Профиль</small></button>
   </nav>
 </div>
-<script src="/static/app.js?v=mega4"></script>
+<script src="/static/app.js?v=visual16"></script>
 </body>
 </html>
