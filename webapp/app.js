@@ -2,9 +2,9 @@ const tg = window.Telegram?.WebApp;
 if (tg) { tg.ready(); tg.expand(); }
 
 const CASES = {
-  warmup:{name:"Разогрев",price:15}, weapon:{name:"Оружейный",price:50},
-  premium:{name:"Премиум",price:100}, secret:{name:"Тайный",price:250},
-  dragon:{name:"Драконий",price:500}, legend:{name:"Легенда",price:1000}
+  warmup:{name:"CS:GO Weapon Case",price:15}, weapon:{name:"eSports 2013 Case",price:60},
+  premium:{name:"Operation Bravo Case",price:100}, secret:{name:"CS:GO Weapon Case 2",price:250},
+  dragon:{name:"eSports 2013 Winter Case",price:500}, legend:{name:"Winter Offensive Weapon Case",price:1000}
 };
 const telegramInitData = tg?.initData || "";
 let clientId = null;
@@ -167,10 +167,10 @@ async function loadRealCaseArtwork(){
     const data=await api("/api/demo/cases");
     const root=document.getElementById("case-grid");if(!root)return;
     const ids=Object.keys(CASES);
-    const rows=(data.items||[]).slice(0,ids.length);
+    const rows=ids.map(id=>(data.items||[]).find(x=>x.id===id)).filter(Boolean);
     if(!rows.length)return;
     root.innerHTML=ids.map((id,i)=>{
-      const crate=rows[i]||rows[0];
+      const crate=rows[i]||{name:CASES[id].name,image:""};
       return `<button class="loot-card" data-case="${id}"><div class="loot-art"><img src="${escapeHtml(crate.image)}" alt="" loading="lazy"></div><b>${escapeHtml(crate.name||CASES[id].name)}</b><small>${CASES[id].price.toLocaleString("ru-RU")} G</small></button>`;
     }).join("");
     root.querySelectorAll(".loot-card").forEach(card=>card.addEventListener("click",()=>{
@@ -205,16 +205,17 @@ document.getElementById("open-case").addEventListener("click", async()=>{
     const fillers=[];
     const pool=catalog.length?catalog:[];
     const finalPrize=(result.prizes||[result.prize]).slice(-1)[0];
-    for(let i=0;i<28;i++){
+    for(let i=0;i<24;i++){
       const item=pool.length?pool[(i*37+11)%pool.length]:finalPrize;
       fillers.push(item);
     }
-    fillers.push(finalPrize);
+    fillers.push(finalPrize); // server result is exactly under the center marker
+    for(let i=0;i<4;i++) fillers.push(pool.length?pool[(i*19+7)%pool.length]:finalPrize);
     track.innerHTML=fillers.map((item,i)=>makeRouletteTile(item,i===24?"winning-tile":"")).join("");
     track.classList.remove("spin");void track.offsetWidth;track.classList.add("spin");
     await new Promise(resolve=>setTimeout(resolve,4300));
     const prizes=result.prizes||[result.prize];
-    out.innerHTML=prizes.length===1?`Выпало: <b>${escapeHtml(prizes[0].name)}</b> · ${escapeHtml(prizes[0].rarity)} · <b>${prizes[0].value} G</b>. <small>Демо-режим.</small>`:`Открыто ${prizes.length} кейсов на ${result.cost} G. Получено предметов: ${prizes.length}. <b>Последний дроп: ${escapeHtml(finalPrize.name)}</b>. <small>Демо-режим.</small>`;
+    out.innerHTML=prizes.length===1?`Выпало: <b>${escapeHtml(prizes[0].name)}</b> · ${escapeHtml(prizes[0].rarity)} · <b>${prizes[0].value} G</b>. <small>Демо-режим.</small>`:`<b>Открыто ${prizes.length} кейсов · списано ${result.cost} G</b><div class="case-results-grid">${prizes.map(p=>`<div class="case-result-item">${p.image?`<img src="${escapeHtml(p.image)}" alt="">`:""}<b>${escapeHtml(p.name)}</b><small>${escapeHtml(p.rarity)} · ${p.value} G</small></div>`).join("")}</div><small>Демо-режим. Предметы добавлены в инвентарь.</small>`;
     await refreshDemoState();
   }catch(e){out.textContent=e.message;}
   finally{opening=false;button.disabled=!selectedCase;button.textContent=`Открыть ${selectedCaseCount} · ${CASES[selectedCase]?.price*selectedCaseCount||0} G`;}
@@ -278,18 +279,20 @@ document.getElementById("catalog-sort").addEventListener("change",renderCatalog)
 document.getElementById("upgrade-btn").addEventListener("click",async()=>{
   const msg=document.getElementById("upgrade-message");
   const button=document.getElementById("upgrade-btn");
+  const ring=document.getElementById("upgrade-ring");
   if(!selectedInventoryId||!selectedTargetId)return;
-  button.disabled=true;msg.textContent="Сервер проводит демо-апгрейд…";
+  button.disabled=true;msg.textContent="Сервер проверяет шанс и проводит апгрейд…";
+  if(ring){ring.classList.remove("rolling");void ring.offsetWidth;ring.classList.add("rolling");}
   try{
-    const result=await api("/api/demo/upgrade",{method:"POST",body:JSON.stringify({
-      client_id:clientId,inventory_id:selectedInventoryId,target_id:selectedTargetId
-    })});
+    const result=await api("/api/demo/upgrade",{method:"POST",body:JSON.stringify({client_id:clientId,inventory_id:selectedInventoryId,target_id:selectedTargetId})});
+    await new Promise(resolve=>setTimeout(resolve,1500));
+    if(ring)ring.classList.remove("rolling");
     msg.innerHTML=result.won
-      ?`УСПЕХ! Получен <b>${escapeHtml(result.target.name)}</b> за ${result.target.value} G. Шанс был ${result.chance}%.`
-      :`Неудача. Предмет ${escapeHtml(result.source.name)} сгорел. Шанс был ${result.chance}%.`;
+      ?`<b>УСПЕХ!</b> Получен <b>${escapeHtml(result.target.name)}</b> · шанс ${result.chance}%.`
+      :`<b>НЕУДАЧА</b> Исходный предмет потерян · шанс ${result.chance}%.`;
     selectedInventoryId=null;selectedTargetId=null;
     await refreshDemoState();updateUpgradePreview();
-  }catch(e){msg.textContent=e.message;}
+  }catch(e){if(ring)ring.classList.remove("rolling");msg.textContent=e.message;}
   finally{button.disabled=!(selectedInventoryId&&selectedTargetId);}
 });
 loadCatalog();
@@ -540,13 +543,16 @@ async function loadAdminPanel(){
     panel.hidden=false;
     const data=await api("/api/admin/overview");
     const stats=document.getElementById("admin-stats");
-    stats.innerHTML=[["Пользователи",data.users],["Баланс пользователей",`${Number(data.total_balance_g).toLocaleString("ru-RU")} G`],["Зачислено через Stars",`${Number(data.stars_credited_g).toLocaleString("ru-RU")} G`],["Оплачено счетов",data.paid_invoices],["Ожидают оплаты",data.pending_invoices]].map(([a,b])=>`<div class="admin-stat"><small>${a}</small><b>${b}</b></div>`).join("");
+    const recent=document.getElementById("admin-recent-transactions");if(recent)recent.innerHTML=(data.recent_transactions||[]).map(t=>`<div class="admin-list-row"><span><b>${escapeHtml(t.client_id)} · ${Number(t.amount_g)>0?"+":""}${t.amount_g} G</b><small>${escapeHtml(t.kind)} · ${escapeHtml(t.description)} · ${escapeHtml(t.created_at)}</small></span></div>`).join("")||"<small>Операций пока нет.</small>";
+    stats.innerHTML=[["Пользователи",data.users],["Баланс игроков",`${Number(data.total_balance_g).toLocaleString("ru-RU")} G`],["Зачислено Stars",`${Number(data.stars_credited_g).toLocaleString("ru-RU")} G`],["Оплачено счетов",data.paid_invoices],["Ожидают оплаты",data.pending_invoices],["Открытия кейсов",data.openings],["Раунды минёра",data.mines_rounds],["Розыгрыши",data.giveaways],["Промокоды",data.promocodes],["Антифрод-события",data.antifraud_open],["Ограниченные аккаунты",data.blocked_users]].map(([a,b])=>`<div class="admin-stat"><small>${a}</small><b>${b}</b></div>`).join("");
+    await loadAdminControlCenter();
   }catch(e){console.warn("Admin panel unavailable",e);}
 }
 async function searchAdminUsers(){
   const q=document.getElementById("admin-user-query")?.value.trim()||"";
   const root=document.getElementById("admin-users");if(!root)return;
-  try{const data=await api(`/api/admin/users?q=${encodeURIComponent(q)}`);root.innerHTML=data.users.length?data.users.map(u=>`<div class="admin-user"><span>${escapeHtml(u.client_id)}<small> · ${u.tx_count} операций</small></span><b>${Number(u.balance).toLocaleString("ru-RU")} G</b></div>`).join(""):"<small>Пользователи не найдены.</small>";}catch(e){root.textContent=e.message;}
+  try{const data=await api(`/api/admin/users?q=${encodeURIComponent(q)}`);root.innerHTML=data.users.length?data.users.map(u=>`<div class="admin-user"><span>${escapeHtml(u.client_id)}<small> · ${u.tx_count} операций · ${u.status||"active"}</small></span><b>${Number(u.balance).toLocaleString("ru-RU")} G</b><button class="secondary-btn" data-user-block="${escapeHtml(u.client_id)}" data-blocked="${u.status==="blocked"?"1":"0"}">${u.status==="blocked"?"Разблокировать":"Ограничить"}</button></div>`).join(""):"<small>Пользователи не найдены.</small>";
+    root.querySelectorAll("[data-user-block]").forEach(btn=>btn.addEventListener("click",async()=>{const blocked=btn.dataset.blocked!=="1";if(!confirm(blocked?"Ограничить доступ этому аккаунту?":"Снять ограничение с аккаунта?"))return;try{await api(`/api/admin/users/${encodeURIComponent(btn.dataset.userBlock)}/status`,{method:"POST",body:JSON.stringify({blocked})});await searchAdminUsers();}catch(e){alert(e.message);}}));}catch(e){root.textContent=e.message;}
 }
 document.getElementById("admin-user-search")?.addEventListener("click",searchAdminUsers);
 document.getElementById("admin-adjust")?.addEventListener("click",async()=>{
@@ -558,13 +564,42 @@ document.getElementById("admin-adjust")?.addEventListener("click",async()=>{
   if(!/^tg_[0-9]{5,15}$/.test(client_id)||!Number.isInteger(amount_g)||amount_g===0||reason.length<3){status.textContent="Проверь Telegram ID, сумму и причину.";return;}
   try{const result=await api("/api/admin/balance",{method:"POST",body:JSON.stringify({client_id,amount_g,reason})});status.textContent=`Готово. Новый баланс: ${result.balance} G.`;await loadAdminPanel();await searchAdminUsers();}catch(e){status.textContent=e.message;}
 });
+let adminControlCache=null;
+async function loadAdminControlCenter(){
+  const d=await api("/api/admin/control-center");adminControlCache=d;
+  const settings=d.settings||{};
+  const enabled=document.getElementById("free-case-enabled");if(enabled)enabled.checked=settings.free_case_enabled!=="0";
+  const reward=document.getElementById("free-case-reward");if(reward)reward.value=settings.free_case_reward||10;
+  const cooldown=document.getElementById("free-case-cooldown");if(cooldown)cooldown.value=settings.free_case_cooldown_hours||24;
+  const raceList=document.getElementById("race-prize-list");if(raceList)raceList.innerHTML=(d.race_prizes||[]).map(x=>`<div class="admin-list-row"><span><b>${x.place} место</b><small>${escapeHtml(x.item_name||"Предмет не выбран")} · ${x.reward_g||0} G</small></span></div>`).join("")||"<small>Призы ещё не настроены.</small>";
+  const taskList=document.getElementById("task-admin-list");if(taskList)taskList.innerHTML=(d.tasks||[]).map(t=>`<div class="admin-list-row"><span><b>${escapeHtml(t.title)}</b><small>${escapeHtml(t.task_id)} · цель ${t.goal} · ${t.reward_g} G</small></span><button class="secondary-btn" data-task-toggle="${escapeHtml(t.task_id)}" data-active="${t.active?1:0}">${t.active?"Отключить":"Включить"}</button></div>`).join("");
+  taskList?.querySelectorAll("[data-task-toggle]").forEach(btn=>btn.addEventListener("click",async()=>{try{await api(`/api/admin/tasks/${encodeURIComponent(btn.dataset.taskToggle)}/toggle`,{method:"POST",body:JSON.stringify({active:btn.dataset.active!=="1"})});await loadAdminControlCenter();}catch(e){alert(e.message);}}));
+  const promoList=document.getElementById("promo-admin-list");if(promoList)promoList.innerHTML=(d.promos||[]).map(x=>`<div class="admin-list-row"><span><b>${escapeHtml(x.code)} · +${x.percent}%</b><small>${x.uses}/${x.max_uses||"∞"} использований</small></span><button class="secondary-btn" data-promo-toggle="${escapeHtml(x.code)}" data-active="${x.active?1:0}">${x.active?"Выключить":"Включить"}</button></div>`).join("")||"<small>Промокодов пока нет.</small>";
+  promoList?.querySelectorAll("[data-promo-toggle]").forEach(btn=>btn.addEventListener("click",async()=>{try{await api(`/api/admin/promocodes/${encodeURIComponent(btn.dataset.promoToggle)}/toggle`,{method:"POST",body:JSON.stringify({active:btn.dataset.active!=="1"})});await loadAdminControlCenter();}catch(e){alert(e.message);}}));
+  const riskList=document.getElementById("antifraud-admin-list");if(riskList)riskList.innerHTML=(d.antifraud||[]).filter(x=>x.status==="open").map(x=>`<div class="admin-list-row"><span><b>${escapeHtml(x.severity.toUpperCase())} · ${escapeHtml(x.event_type)}</b><small>${escapeHtml(x.client_id)} · ${escapeHtml(x.details)} · ${escapeHtml(x.created_at)}</small></span><button class="secondary-btn" data-risk-resolve="${x.id}">Закрыть</button></div>`).join("")||"<small>Открытых событий нет.</small>";
+  riskList?.querySelectorAll("[data-risk-resolve]").forEach(btn=>btn.addEventListener("click",async()=>{try{await api(`/api/admin/antifraud/${btn.dataset.riskResolve}/resolve`,{method:"POST",body:JSON.stringify({resolved:true})});await loadAdminControlCenter();}catch(e){alert(e.message);}}));
+  const giveawayList=document.getElementById("giveaway-admin-list");if(giveawayList)giveawayList.innerHTML=(d.giveaways||[]).map(x=>`<div class="admin-list-row"><span><b>#${x.id} ${escapeHtml(x.title)}</b><small>${escapeHtml(x.prize)} · ${x.participants} участников · ${escapeHtml(x.status)}</small></span></div>`).join("")||"<small>Розыгрышей пока нет.</small>";
+}
+async function searchAdminSkins(){
+  const q=document.getElementById("admin-skin-search")?.value.trim()||"";const root=document.getElementById("admin-skin-results");if(!root)return;
+  root.innerHTML="<small>Загружаю каталог CS2…</small>";
+  try{const d=await api(`/api/admin/skin-catalog?q=${encodeURIComponent(q)}&limit=100`);root.innerHTML=(d.items||[]).map(x=>`<button class="admin-skin-card" type="button" data-skin-name="${escapeHtml(x.name)}" data-skin-image="${escapeHtml(x.image)}"><img src="${escapeHtml(x.image)}" loading="lazy" alt=""><span><b>${escapeHtml(x.name)}</b><small>${escapeHtml(x.rarity)}</small></span></button>`).join("")||"<small>Ничего не найдено.</small>";
+    root.querySelectorAll("[data-skin-name]").forEach(btn=>btn.addEventListener("click",()=>{const name=btn.dataset.skinName,image=btn.dataset.skinImage;const preview=document.getElementById("race-prize-selected");if(preview)preview.innerHTML=`<img src="${escapeHtml(image)}" alt=""><span>${escapeHtml(name)}</span>`;document.getElementById("race-prize-name").value=name;document.getElementById("race-prize-image").value=image;const giveaway=document.getElementById("giveaway-prize-create");if(giveaway)giveaway.value=name;}));
+  }catch(e){root.textContent=e.message;}
+}
+document.getElementById("admin-skin-search-btn")?.addEventListener("click",searchAdminSkins);
+document.getElementById("admin-skin-search")?.addEventListener("keydown",e=>{if(e.key==="Enter")searchAdminSkins();});
+document.getElementById("race-prize-save")?.addEventListener("click",async()=>{const status=document.getElementById("race-prize-status");try{const place=Number(document.getElementById("race-prize-place").value);const item_name=document.getElementById("race-prize-name").value;const image_url=document.getElementById("race-prize-image").value;if(!item_name)throw new Error("Сначала выбери скин из каталога CS2.");await api("/api/admin/race/prizes",{method:"POST",body:JSON.stringify({prizes:[{place,item_name,image_url,reward_g:Number(document.getElementById("race-prize-g").value||0)}]})});status.textContent=`Приз для ${place} места сохранён.`;await loadAdminControlCenter();}catch(e){status.textContent=e.message;}});
+document.getElementById("free-case-save")?.addEventListener("click",async()=>{const status=document.getElementById("free-case-status");try{const r=await api("/api/admin/free-case",{method:"POST",body:JSON.stringify({enabled:document.getElementById("free-case-enabled").checked,reward_g:Number(document.getElementById("free-case-reward").value),cooldown_hours:Number(document.getElementById("free-case-cooldown").value)})});status.textContent=`Настройки сохранены. Награда ${r.reward_g} G.`;await loadAdminControlCenter();}catch(e){status.textContent=e.message;}});
+document.getElementById("task-save")?.addEventListener("click",async()=>{const status=document.getElementById("task-admin-status");try{const r=await api("/api/admin/tasks",{method:"POST",body:JSON.stringify({task_id:document.getElementById("task-id-create").value,title:document.getElementById("task-title-create").value,description:document.getElementById("task-desc-create").value,kind:document.getElementById("task-kind-create").value,goal:Number(document.getElementById("task-goal-create").value),reward_g:Number(document.getElementById("task-reward-create").value)})});status.textContent=`Задание ${r.task_id} сохранено.`;await loadAdminControlCenter();}catch(e){status.textContent=e.message;}});
+
 document.getElementById("promo-create")?.addEventListener("click",async()=>{
   const status=document.getElementById("promo-status");
   try{const result=await api("/api/admin/promocodes",{method:"POST",body:JSON.stringify({code:document.getElementById("promo-code-create").value,percent:Number(document.getElementById("promo-percent-create").value),max_uses:Number(document.getElementById("promo-limit-create").value)})});status.textContent=`Создан ${result.code}: +${result.percent}% к пополнению.`;}catch(e){status.textContent=e.message;}
 });
 document.getElementById("giveaway-create")?.addEventListener("click",async()=>{
   const status=document.getElementById("giveaway-admin-status");
-  try{const result=await api("/api/admin/giveaways",{method:"POST",body:JSON.stringify({title:document.getElementById("giveaway-title-create").value,prize:document.getElementById("giveaway-prize-create").value,description:document.getElementById("giveaway-description-create").value,ends_at:document.getElementById("giveaway-ends-create").value})});status.textContent=`Розыгрыш #${result.id} опубликован.`;await loadFeatures();}catch(e){status.textContent=e.message;}
+  try{const result=await api("/api/admin/giveaways",{method:"POST",body:JSON.stringify({title:document.getElementById("giveaway-title-create").value,prize:document.getElementById("giveaway-prize-create").value,prize_image:document.getElementById("race-prize-image")?.value||"",description:document.getElementById("giveaway-description-create").value,ends_at:document.getElementById("giveaway-ends-create").value})});status.textContent=`Розыгрыш #${result.id} опубликован.`;await loadFeatures();}catch(e){status.textContent=e.message;}
 });
 document.getElementById("race-settle-admin")?.addEventListener("click",async()=>{const status=document.getElementById("race-settle-status");if(!confirm("Начислить награды топ-10 за текущий месяц? Отменить операцию будет нельзя."))return;try{const r=await api("/api/admin/race/settle",{method:"POST"});status.textContent=`Начислено наград: ${r.awards.length}. Сезон ${r.season}.`;await loadAdminPanel();}catch(e){status.textContent=e.message;}});
 
@@ -580,7 +615,7 @@ async function loadFeatures(){
     const streak=document.getElementById("daily-streak");if(streak)streak.textContent=`Серия входов: ${d.streak||0} дней`;
     const rewards=document.getElementById("daily-rewards");
     if(rewards)rewards.innerHTML=(d.rewards||[]).map((v,i)=>`<div class="daily-day ${i<(d.streak||0)?"done":""} ${i===(d.streak||0)&&!d.claimed_today?"active":""}"><b>Д${i+1}</b><small>+${v} G</small></div>`).join("");
-    const dailyBtn=document.getElementById("daily-claim");if(dailyBtn){dailyBtn.disabled=!!d.claimed_today;dailyBtn.textContent=d.claimed_today?"Награда получена сегодня":`Забрать ${d.next_reward||10} G`;}
+    const dailyBtn=document.getElementById("daily-claim");if(dailyBtn){const rem=Number(d.cooldown_remaining||0);dailyBtn.disabled=!!d.claimed_today||d.enabled===false||rem>0;dailyBtn.textContent=d.enabled===false?"Бесплатная награда отключена":d.claimed_today?"Награда получена сегодня":rem>0?`Доступно через ${Math.floor(rem/3600)} ч. ${Math.floor((rem%3600)/60)} мин.`:`Забрать ${d.next_reward||10} G`;}
     const taskRoot=document.getElementById("task-list");
     if(taskRoot)taskRoot.innerHTML=(featureOverview.tasks||[]).map(t=>`<div class="feature-card task-card"><div><b>${escapeHtml(t.title)}</b><p>${escapeHtml(t.description)}</p><div class="task-progress"><i style="width:${Math.min(100,100*t.progress/t.goal)}%"></i></div><small>${t.progress}/${t.goal}</small></div><div class="task-reward">+${t.reward} G</div><button class="${t.claimed||!t.completed?"secondary-btn":"primary-btn"}" data-task-claim="${escapeHtml(t.id)}" ${t.claimed||!t.completed?"disabled":""}>${t.claimed?"Получено":t.completed?"Забрать":"Выполняется"}</button></div>`).join("")||'<div class="empty-state">Пока нет доступных заданий.</div>';
     taskRoot?.querySelectorAll("[data-task-claim]").forEach(btn=>btn.addEventListener("click",async()=>{btn.disabled=true;try{const r=await api("/api/tasks/claim",{method:"POST",body:JSON.stringify({client_id:clientId,task_id:btn.dataset.taskClaim})});setBalance(r.balance);await loadFeatures();await refreshDemoState();}catch(e){btn.disabled=false;alert(e.message);}}));
@@ -588,9 +623,9 @@ async function loadFeatures(){
     [document.getElementById("race-ref-link"),document.getElementById("friends-link")].forEach(el=>{if(el)el.textContent=link.includes("YOUR_BOT")?"Укажи BOT_USERNAME в Railway Variables, чтобы сформировать ссылку приглашения.":link;});
     const count=featureOverview.referrals?.count||0;const fc=document.getElementById("friends-count");if(fc)fc.textContent=`${count} приглашённых`;
     const lb=document.getElementById("race-leaderboard");
-    if(lb){const rows=featureOverview.leaderboard||[];lb.innerHTML='<div><b>#</b><b>Участник</b><b>Приглашено</b><b>Приз</b></div>'+ (rows.length?rows.map((r,i)=>`<div><span>${i+1}</span><span>${escapeHtml(String(r.referrer_id).replace(/^tg_(\d{2})\d+(\d{2})$/,"$1••••$2"))}</span><span>${r.invites}</span><span>${[500,300,150,100,75,50,40,30,20,10][i]?([500,300,150,100,75,50,40,30,20,10][i]+" G"):"—"}</span></div>`).join(""):'<div class="empty-state">Пока нет приглашённых игроков.</div>');}
+    if(lb){const rows=featureOverview.leaderboard||[];const prizeMap=new Map((featureOverview.race_prizes||[]).map(x=>[Number(x.place),x]));lb.innerHTML='<div><b>#</b><b>Участник</b><b>Приглашено</b><b>Приз</b></div>'+ (rows.length?rows.map((r,i)=>{const p=prizeMap.get(i+1);const prize=p?.item_name?escapeHtml(p.item_name):(p?.reward_g?`${p.reward_g} G`:`${[500,300,150,100,75,50,40,30,20,10][i]||0} G`);return `<div><span>${i+1}</span><span>${escapeHtml(String(r.referrer_id).replace(/^tg_(\d{2})\d+(\d{2})$/,"$1••••$2"))}</span><span>${r.invites}</span><span>${prize}</span></div>`;}).join(""):'<div class="empty-state">Пока нет приглашённых игроков.</div>');}
     const giveaways=document.getElementById("giveaway-list");
-    if(giveaways){const rows=featureOverview.giveaways||[];giveaways.innerHTML=rows.length?rows.map(g=>`<div class="feature-card"><b>${escapeHtml(g.title)}</b><p>${escapeHtml(g.description||"")}</p><div class="task-reward">Приз: ${escapeHtml(g.prize)}</div><small>Участников: ${g.participants} · до ${escapeHtml(g.ends_at)}</small><button class="${g.joined?"secondary-btn":"primary-btn"}" data-giveaway="${g.id}" ${g.joined?"disabled":""}>${g.joined?"Ты участвуешь":"Участвовать"}</button>${adminAccess?`<button class="secondary-btn" data-draw-giveaway="${g.id}">Выбрать победителя</button>`:""}</div>`).join(""):'<div class="empty-state"><b>Активных розыгрышей пока нет</b><small>Новые события появятся после публикации администратором.</small></div>';}
+    if(giveaways){const rows=featureOverview.giveaways||[];giveaways.innerHTML=rows.length?rows.map(g=>`<div class="feature-card"><b>${escapeHtml(g.title)}</b><p>${escapeHtml(g.description||"")}</p><div class="task-reward">${g.prize_image?`<img src="${escapeHtml(g.prize_image)}" alt="" style="width:58px;height:42px;object-fit:contain;vertical-align:middle">`:""} Приз: ${escapeHtml(g.prize)}</div><small>Участников: ${g.participants} · до ${escapeHtml(g.ends_at)}</small><button class="${g.joined?"secondary-btn":"primary-btn"}" data-giveaway="${g.id}" ${g.joined?"disabled":""}>${g.joined?"Ты участвуешь":"Участвовать"}</button>${adminAccess?`<button class="secondary-btn" data-draw-giveaway="${g.id}">Выбрать победителя</button>`:""}</div>`).join(""):'<div class="empty-state"><b>Активных розыгрышей пока нет</b><small>Новые события появятся после публикации администратором.</small></div>';}
     giveaways?.querySelectorAll("[data-giveaway]").forEach(btn=>btn.addEventListener("click",async()=>{btn.disabled=true;try{await api(`/api/giveaways/${btn.dataset.giveaway}/join`,{method:"POST"});await loadFeatures();}catch(e){btn.disabled=false;alert(e.message);}}));
     giveaways?.querySelectorAll("[data-draw-giveaway]").forEach(btn=>btn.addEventListener("click",async()=>{if(!confirm("Выбрать случайного победителя?"))return;btn.disabled=true;try{const r=await api(`/api/admin/giveaways/${btn.dataset.drawGiveaway}/draw`,{method:"POST"});alert(`Победитель: ${r.winner}. Приз: ${r.prize}. Выдачу необходимо подтвердить вручную.`);await loadFeatures();}catch(e){btn.disabled=false;alert(e.message);}}));
   }catch(e){console.warn("Feature data unavailable",e);}

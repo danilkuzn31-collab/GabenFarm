@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <meta name="theme-color" content="#080e1b">
   <title>Пухлый Габен</title>
-  <link rel="stylesheet" href="/static/style.css?v=mega2">
+  <link rel="stylesheet" href="/static/style.css?v=mega3">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -146,11 +146,20 @@
       <div id="admin-panel" class="admin-panel" hidden>
         <div class="page-title">🛠️ Админ-панель <small>Доступна только владельцу проекта</small></div>
         <div class="admin-stats" id="admin-stats"></div>
+        <div class="panel"><b>Последние операции</b><div id="admin-recent-transactions" class="admin-list"></div></div>
         <div class="panel"><b>Найти пользователя</b><div class="admin-search"><input id="admin-user-query" inputmode="numeric" placeholder="Telegram ID"><button id="admin-user-search">Найти</button></div><div id="admin-users" class="admin-users"></div></div>
         <div class="panel"><b>Изменить баланс</b><label class="admin-field">Telegram ID<input id="admin-target-id" inputmode="numeric" placeholder="Например, 123456789"></label><label class="admin-field">Сумма G (плюс или минус)<input id="admin-amount" type="number" step="1" placeholder="1000 или -500"></label><label class="admin-field">Причина операции<input id="admin-reason" maxlength="160" placeholder="Например, компенсация"></label><button class="primary-btn" id="admin-adjust">Применить изменение</button><div id="admin-status" class="store-status"></div></div>
         <div class="panel"><b>Создать промокод пополнения</b><label class="admin-field">Код<input id="promo-code-create" maxlength="40" placeholder="NIGHT20"></label><label class="admin-field">Бонус (%)<input id="promo-percent-create" type="number" min="1" max="100" value="20"></label><label class="admin-field">Лимит использований (0 — без лимита)<input id="promo-limit-create" type="number" min="0" value="100"></label><button class="primary-btn" id="promo-create">Создать промокод</button><div id="promo-status" class="store-status"></div></div>
         <div class="panel"><b>Гонка рефералов</b><p>Начисление призов топ-10 за текущий календарный месяц. Операция выполняется один раз.</p><button class="primary-btn" id="race-settle-admin">Завершить месяц и начислить призы</button><div id="race-settle-status" class="store-status"></div></div>
         <div class="panel"><b>Создать розыгрыш</b><label class="admin-field">Название<input id="giveaway-title-create" maxlength="100" placeholder="Розыгрыш AK-47"></label><label class="admin-field">Приз<input id="giveaway-prize-create" maxlength="120" placeholder="AK-47 | ..."></label><label class="admin-field">Описание<input id="giveaway-description-create" maxlength="400" placeholder="Условия участия"></label><label class="admin-field">Окончание<input id="giveaway-ends-create" type="datetime-local"></label><button class="primary-btn" id="giveaway-create">Опубликовать розыгрыш</button><div id="giveaway-admin-status" class="store-status"></div></div>
+        <div class="panel admin-wide"><b>Каталог скинов CS2 · без цен</b><p>Выбирай реальные названия и изображения предметов. Цены не загружаются и не используются.</p><div class="admin-search"><input id="admin-skin-search" placeholder="Поиск: AK-47, AWP, нож, перчатки"><button id="admin-skin-search-btn">Найти</button></div><div id="admin-skin-results" class="admin-skin-results"><small>Введи название предмета для поиска.</small></div></div>
+        <div class="panel"><b>Призы гонки рефералов · топ-10</b><label class="admin-field">Место<select id="race-prize-place"><option value="1">1 место</option><option value="2">2 место</option><option value="3">3 место</option><option value="4">4 место</option><option value="5">5 место</option><option value="6">6 место</option><option value="7">7 место</option><option value="8">8 место</option><option value="9">9 место</option><option value="10">10 место</option></select></label><div id="race-prize-selected" class="selected-skin-preview">Предмет не выбран</div><input id="race-prize-name" type="hidden"><input id="race-prize-image" type="hidden"><label class="admin-field">Дополнительная награда G (0 — только скин)<input id="race-prize-g" type="number" min="0" value="0"></label><button class="primary-btn" id="race-prize-save">Сохранить приз места</button><div id="race-prize-status" class="store-status"></div><div id="race-prize-list" class="admin-list"></div></div>
+        <div class="panel"><b>Бесплатный кейс / ежедневная награда</b><label class="admin-check"><input id="free-case-enabled" type="checkbox" checked> Включён</label><label class="admin-field">Награда G<input id="free-case-reward" type="number" min="0" value="10"></label><label class="admin-field">Интервал, часов<input id="free-case-cooldown" type="number" min="1" max="720" value="24"></label><button class="primary-btn" id="free-case-save">Сохранить настройки</button><div id="free-case-status" class="store-status"></div></div>
+        <div class="panel"><b>Конструктор заданий</b><label class="admin-field">ID задания<input id="task-id-create" placeholder="open_5"></label><label class="admin-field">Название<input id="task-title-create" placeholder="Открой 5 кейсов"></label><label class="admin-field">Описание<input id="task-desc-create" placeholder="Открой любые пять кейсов"></label><label class="admin-field">Тип<select id="task-kind-create"><option value="case">Открытия кейсов</option><option value="referral">Приглашения</option><option value="daily3">Ежедневные награды</option></select></label><label class="admin-field">Цель<input id="task-goal-create" type="number" min="1" value="5"></label><label class="admin-field">Награда G<input id="task-reward-create" type="number" min="0" value="50"></label><button class="primary-btn" id="task-save">Сохранить задание</button><div id="task-admin-status" class="store-status"></div><div id="task-admin-list" class="admin-list"></div></div>
+        <div class="panel"><b>Промокоды</b><div id="promo-admin-list" class="admin-list"></div></div>
+        <div class="panel"><b>Антифрод и модерация</b><p>Автоматический журнал подозрительных событий, самоприглашений и повторных реферальных привязок.</p><div id="antifraud-admin-list" class="admin-list"></div></div>
+        <div class="panel"><b>Опубликованные розыгрыши</b><div id="giveaway-admin-list" class="admin-list"></div></div>
+
       </div>
       <div class="empty-state admin-denied" id="admin-denied" hidden>🔒<b>Нет доступа</b><small>Административная панель доступна только владельцу проекта.</small></div>
     </section>
@@ -185,6 +194,6 @@
     <button class="nav-btn" data-page="profile"><span><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21c0-5 3-8 8-8s8 3 8 8"/></svg></span><small>Профиль</small></button>
   </nav>
 </div>
-<script src="/static/app.js?v=mega2"></script>
+<script src="/static/app.js?v=mega3"></script>
 </body>
 </html>
