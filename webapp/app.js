@@ -104,6 +104,7 @@ async function checkAdminAccess(force=false){
   return adminAccess;
 }
 async function showPage(name){
+  if(typeof closeCaseDetails==="function") closeCaseDetails();
   if(name==="admin"){
     const allowed=await checkAdminAccess(true);
     if(!allowed){
@@ -153,15 +154,29 @@ avatarToggle?.addEventListener("click",()=>avatarDrawer?.hidden?openAvatarDrawer
 document.getElementById("avatar-drawer-close")?.addEventListener("click",closeAvatarDrawer);
 avatarBackdrop?.addEventListener("click",closeAvatarDrawer);
 
-document.querySelectorAll(".loot-card").forEach(card=>card.addEventListener("click",()=>{
+function openCaseDetails(card){
   selectedCase=card.dataset.case;
-  document.querySelectorAll(".loot-card").forEach(c=>c.classList.remove("chosen"));
-  card.classList.add("chosen");
-  document.getElementById("open-case").disabled=false;
-  document.getElementById("open-case").textContent=`Открыть ${selectedCaseCount} · ${CASES[selectedCase].price*selectedCaseCount} G`;
+  if(!CASES[selectedCase]) return;
+  document.querySelectorAll(".loot-card").forEach(c=>c.classList.toggle("chosen",c.dataset.case===selectedCase));
+  const openButton=document.getElementById("open-case");
+  openButton.disabled=false;
+  openButton.textContent=`Открыть ${selectedCaseCount} · ${CASES[selectedCase].price*selectedCaseCount} G`;
+  document.getElementById("case-modal-title").textContent=CASES[selectedCase].name;
   document.getElementById("case-result").textContent=`${CASES[selectedCase].name}: стоимость ${CASES[selectedCase].price} G.`;
   document.getElementById("roulette-track").innerHTML='<div class="roulette-placeholder">Готов к открытию</div>';
-}));
+  document.getElementById("case-modal").hidden=false;
+  document.getElementById("case-modal-backdrop").hidden=false;
+  document.body.classList.add("case-modal-open");
+}
+function closeCaseDetails(){
+  document.getElementById("case-modal").hidden=true;
+  document.getElementById("case-modal-backdrop").hidden=true;
+  document.body.classList.remove("case-modal-open");
+}
+document.querySelectorAll(".loot-card").forEach(card=>card.addEventListener("click",()=>openCaseDetails(card)));
+document.getElementById("case-modal-close")?.addEventListener("click",closeCaseDetails);
+document.getElementById("case-modal-backdrop")?.addEventListener("click",closeCaseDetails);
+document.addEventListener("keydown",event=>{if(event.key==="Escape")closeCaseDetails();});
 async function loadRealCaseArtwork(){
   try{
     const data=await api("/api/demo/cases");
@@ -173,12 +188,7 @@ async function loadRealCaseArtwork(){
       const crate=rows[i]||{name:CASES[id].name,image:""};
       return `<button class="loot-card" data-case="${id}"><div class="loot-art"><img src="${escapeHtml(crate.image)}" alt="" loading="lazy"></div><b>${escapeHtml(crate.name||CASES[id].name)}</b><small>${CASES[id].price.toLocaleString("ru-RU")} G</small></button>`;
     }).join("");
-    root.querySelectorAll(".loot-card").forEach(card=>card.addEventListener("click",()=>{
-      selectedCase=card.dataset.case;root.querySelectorAll(".loot-card").forEach(c=>c.classList.toggle("chosen",c===card));
-      document.getElementById("open-case").disabled=false;
-      document.getElementById("case-result").textContent=`${card.querySelector("b").textContent}: ${CASES[selectedCase].price} G`;
-      document.getElementById("roulette-track").innerHTML='<div class="roulette-placeholder">Готов к открытию</div>';
-    }));
+    root.querySelectorAll(".loot-card").forEach(card=>card.addEventListener("click",()=>openCaseDetails(card)));
   }catch(error){console.warn("CS2 crate images unavailable",error);}
 }
 loadRealCaseArtwork();

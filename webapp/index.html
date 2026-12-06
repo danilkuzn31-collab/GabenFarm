@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <meta name="theme-color" content="#080e1b">
   <title>Пухлый Габен</title>
-  <link rel="stylesheet" href="/static/style.css?v=mega3">
+  <link rel="stylesheet" href="/static/style.css?v=mega4">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -44,16 +44,19 @@
 
   <main id="pages">
     <section class="page active" id="page-home">
-      <div class="reference-home-grid">
-        <button class="reference-banner banner-cases" data-page="cases" aria-label="Кейсы"></button>
-        <div class="reference-right-stack">
-          <button class="reference-banner banner-mines" data-page="mines" aria-label="Минёр"></button>
-          <button class="reference-banner banner-upgrade" data-page="upgrade" aria-label="Апгрейд"></button>
+      <div class="home-showcase">
+        <button class="home-hero" data-page="cases" aria-label="Начать играть"></button>
+        <button class="home-case-feature" data-page="cases" aria-label="Открыть кейсы"></button>
+        <div class="home-feature-grid">
+          <button class="home-feature home-upgrade" data-page="upgrade" aria-label="Апгрейд"></button>
+          <button class="home-feature home-random" data-page="random" aria-label="Рандом"></button>
+          <button class="home-feature home-giveaway" data-page="giveaways" aria-label="Розыгрыши"></button>
+          <button class="home-feature home-race" data-page="race" aria-label="Гонка рефералов"></button>
         </div>
-        <button class="reference-banner banner-random" data-page="random" aria-label="Рандом"></button>
-        <button class="reference-banner banner-giveaway" data-page="giveaways" aria-label="Розыгрыши"></button>
-        <button class="reference-banner banner-race" data-page="race" aria-label="Гонка рефералов"></button>
-        <button class="reference-banner banner-steam" data-page="shop" aria-label="Магазин Steam"></button>
+        <button class="home-daily" data-page="tasks" aria-label="Ежедневные задания">
+          <span class="daily-icon">▤</span><span class="daily-copy"><b>Ежедневные задания</b><small>Выполняй задания и получай награды</small></span><span class="daily-cta">Перейти <b>→</b></span>
+        </button>
+        <button class="home-steam" data-page="shop" aria-label="Магазин Steam"></button>
       </div>
     </section>
 
@@ -68,12 +71,16 @@
         <button class="loot-card" data-case="dragon"><div class="loot-art green"><img src="/static/art/case.webp" alt=""></div><b>Драконий</b><small>от 500 G</small></button>
         <button class="loot-card" data-case="legend"><div class="loot-art blue"><img src="/static/art/case.webp" alt=""></div><b>Легенда</b><small>от 1 000 G</small></button>
       </div>
-      <div class="panel case-opening-panel">
+      <div class="case-modal-backdrop" id="case-modal-backdrop" hidden></div>
+      <div class="case-opening-panel case-modal" id="case-modal" hidden>
+        <div class="case-modal-head"><div><b id="case-modal-title">Открытие кейса</b><small>Выбери количество и запускай рулетку</small></div><button type="button" id="case-modal-close" aria-label="Закрыть">×</button></div>
+        <div class="panel case-modal-content">
         <b>Количество открытий</b><div class="case-multipliers" id="case-multipliers"><button class="selected" data-count="1">×1</button><button data-count="2">×2</button><button data-count="5">×5</button><button data-count="10">×10</button><button data-count="50">×50</button><button data-count="100">×100</button></div>
         <b>Открытие кейсов</b><p>Выбери кейс и запусти демо-рулетку. Результат определяется сервером.</p>
         <div class="roulette-window" id="roulette-window"><div class="roulette-pointer"></div><div class="roulette-track" id="roulette-track"><div class="roulette-placeholder">Выбери кейс для открытия</div></div></div>
         <button class="primary-btn" id="open-case" disabled>Открыть выбранный кейс</button>
         <div id="case-result" class="result-line"></div>
+        </div>
       </div>
     </section>
 
@@ -194,6 +201,6 @@
     <button class="nav-btn" data-page="profile"><span><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21c0-5 3-8 8-8s8 3 8 8"/></svg></span><small>Профиль</small></button>
   </nav>
 </div>
-<script src="/static/app.js?v=mega3"></script>
+<script src="/static/app.js?v=mega4"></script>
 </body>
 </html>
