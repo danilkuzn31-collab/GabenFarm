@@ -8,9 +8,12 @@ import urllib.parse
 import urllib.request
 import urllib.error
 import time
+import hmac
+import hashlib
+import datetime
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -18,6 +21,12 @@ from pydantic import BaseModel, Field
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "webapp"
 DB_PATH = Path(os.getenv("DB_PATH", str(BASE_DIR / "puhly_gaben.sqlite3")))
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+WEBHOOK_URL = os.getenv("WEBHOOK_URL", "").strip()
+TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
+ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
+STARS_TO_G = 15
+INIT_DATA_MAX_AGE = 86400
 
 app = FastAPI(title="Пухлый Габен Mini App")
 app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
@@ -179,7 +188,7 @@ def init_db():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with connect() as con:
         con.execute("""CREATE TABLE IF NOT EXISTS demo_users (
-            client_id TEXT PRIMARY KEY, balance INTEGER NOT NULL DEFAULT 100)""")
+            client_id TEXT PRIMARY KEY, balance INTEGER NOT NULL DEFAULT 0)""")
         con.execute("""CREATE TABLE IF NOT EXISTS demo_inventory (
             id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL,
             item_name TEXT NOT NULL, rarity TEXT NOT NULL, value INTEGER NOT NULL,
@@ -216,17 +225,96 @@ def init_db():
         con.execute("CREATE INDEX IF NOT EXISTS idx_game_purchases_client ON demo_game_purchases(client_id, id DESC)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_demo_inventory_client ON demo_inventory(client_id, id DESC)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_demo_mines_client ON demo_mines(client_id, id DESC)")
+        con.execute("""CREATE TABLE IF NOT EXISTS stars_invoices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL UNIQUE,
+            client_id TEXT NOT NULL, telegram_user_id INTEGER NOT NULL,
+            stars INTEGER NOT NULL, credit_g INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            telegram_charge_id TEXT UNIQUE,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            paid_at TEXT)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS balance_transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL,
+            amount_g INTEGER NOT NULL, kind TEXT NOT NULL, reference TEXT NOT NULL UNIQUE,
+            description TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_stars_invoices_user ON stars_invoices(client_id, id DESC)")
+        con.execute("""CREATE TABLE IF NOT EXISTS admin_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            admin_telegram_id INTEGER NOT NULL,
+            target_client_id TEXT NOT NULL,
+            amount_g INTEGER NOT NULL,
+            reason TEXT NOT NULL,
+            reference TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_balance_transactions_user ON balance_transactions(client_id, id DESC)")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit(id DESC)")
 
 @app.on_event("startup")
 def startup():
     init_db()
+    if WEBHOOK_URL and TELEGRAM_WEBHOOK_SECRET and BOT_TOKEN:
+        try:
+            telegram_bot_api("setWebhook", {"url": WEBHOOK_URL, "secret_token": TELEGRAM_WEBHOOK_SECRET,
+                              "allowed_updates": ["message", "pre_checkout_query"]})
+        except Exception as exc:
+            print(f"Telegram webhook registration failed: {exc}")
 
 def validate_client_id(client_id: str):
-    if not re.fullmatch(r"[a-zA-Z0-9_-]{12,64}", client_id or ""):
-        raise HTTPException(status_code=400, detail="Некорректный demo client id")
+    if not re.fullmatch(r"tg_[0-9]{5,15}", client_id or ""):
+        raise HTTPException(status_code=400, detail="Некорректный Telegram-профиль")
+
+def verify_telegram_init_data(init_data: str):
+    if not BOT_TOKEN:
+        raise HTTPException(status_code=503, detail="На сервере не настроен BOT_TOKEN")
+    if not init_data:
+        raise HTTPException(status_code=401, detail="Открой приложение через Telegram")
+    try:
+        parsed = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True, strict_parsing=True))
+        received_hash = parsed.pop("hash", "")
+        if not received_hash:
+            raise ValueError("missing hash")
+        check_string = "\n".join(f"{key}={value}" for key, value in sorted(parsed.items()))
+        secret_key = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+        calculated = hmac.new(secret_key, check_string.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(calculated, received_hash):
+            raise ValueError("bad signature")
+        auth_date = int(parsed.get("auth_date", "0"))
+        if auth_date <= 0 or abs(time.time() - auth_date) > INIT_DATA_MAX_AGE:
+            raise ValueError("expired auth")
+        user = json.loads(parsed.get("user", "{}"))
+        user_id = int(user.get("id", 0))
+        if user_id <= 0:
+            raise ValueError("missing user")
+        return {"id": user_id, "first_name": str(user.get("first_name", "Игрок")),
+                "username": str(user.get("username", "")), "client_id": f"tg_{user_id}"}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Не удалось подтвердить Telegram-пользователя") from exc
+
+def require_telegram_user(request: Request, client_id: str):
+    user = verify_telegram_init_data(request.headers.get("X-Telegram-Init-Data", ""))
+    if client_id != user["client_id"]:
+        raise HTTPException(status_code=403, detail="Профиль не соответствует Telegram-аккаунту")
+    return user
+
+def telegram_bot_api(method: str, payload: dict):
+    if not BOT_TOKEN:
+        raise HTTPException(status_code=503, detail="Не настроен BOT_TOKEN")
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
+    request = urllib.request.Request(url, data=json.dumps(payload).encode(),
+        headers={"Content-Type":"application/json", "User-Agent":"PuhlyGabenMiniApp/1.0"}, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            data = json.loads(response.read().decode())
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Telegram временно не ответил. Попробуй ещё раз.") from exc
+    if not data.get("ok"):
+        raise HTTPException(status_code=502, detail="Telegram не смог создать платёж")
+    return data.get("result")
 
 def ensure_user(con, client_id: str):
-    con.execute("INSERT OR IGNORE INTO demo_users(client_id, balance) VALUES (?, 100)", (client_id,))
+    con.execute("INSERT OR IGNORE INTO demo_users(client_id, balance) VALUES (?, 0)", (client_id,))
 
 def weighted_prize():
     return secrets.SystemRandom().choices(PRIZES, weights=[p["weight"] for p in PRIZES], k=1)[0]
@@ -262,6 +350,90 @@ class SteamPurchaseRequest(BaseModel):
     client_id: str = Field(min_length=12, max_length=64)
     app_id: int = Field(ge=1, le=99999999)
 
+class AdminBalanceRequest(BaseModel):
+    client_id: str = Field(min_length=12, max_length=64)
+    amount_g: int = Field(ge=-1000000, le=1000000)
+    reason: str = Field(min_length=3, max_length=160)
+
+
+def require_admin(request: Request):
+    user = verify_telegram_init_data(request.headers.get("X-Telegram-Init-Data", ""))
+    if user["id"] not in ADMIN_IDS:
+        raise HTTPException(status_code=403, detail="Доступ только для администратора")
+    return user
+
+
+@app.get("/api/admin/me")
+async def admin_me(request: Request):
+    user = verify_telegram_init_data(request.headers.get("X-Telegram-Init-Data", ""))
+    return {"is_admin": user["id"] in ADMIN_IDS}
+
+
+@app.get("/api/admin/overview")
+async def admin_overview(request: Request):
+    require_admin(request)
+    with connect() as con:
+        users = con.execute("SELECT COUNT(*) AS n FROM demo_users").fetchone()["n"]
+        total_balance = con.execute("SELECT COALESCE(SUM(balance),0) AS n FROM demo_users").fetchone()["n"]
+        paid_stars = con.execute("SELECT COALESCE(SUM(credit_g),0) AS n FROM stars_invoices WHERE status='paid'").fetchone()["n"]
+        paid_invoices = con.execute("SELECT COUNT(*) AS n FROM stars_invoices WHERE status='paid'").fetchone()["n"]
+        pending_invoices = con.execute("SELECT COUNT(*) AS n FROM stars_invoices WHERE status='pending'").fetchone()["n"]
+        recent = con.execute("""SELECT t.client_id,t.amount_g,t.kind,t.description,t.created_at
+            FROM balance_transactions t ORDER BY t.id DESC LIMIT 20""").fetchall()
+    return {"users": users, "total_balance_g": total_balance, "stars_credited_g": paid_stars,
+            "paid_invoices": paid_invoices, "pending_invoices": pending_invoices,
+            "recent_transactions": [dict(x) for x in recent]}
+
+
+@app.get("/api/admin/users")
+async def admin_users(request: Request, q: str = ""):
+    require_admin(request)
+    q = q.strip()
+    if q and not re.fullmatch(r"(?:tg_)?[0-9]{5,15}", q):
+        raise HTTPException(status_code=400, detail="Введи Telegram ID цифрами")
+    with connect() as con:
+        if q:
+            client_id = q if q.startswith("tg_") else f"tg_{q}"
+            rows = con.execute("""SELECT u.client_id,u.balance,
+                (SELECT COUNT(*) FROM balance_transactions t WHERE t.client_id=u.client_id) AS tx_count
+                FROM demo_users u WHERE u.client_id=? LIMIT 20""", (client_id,)).fetchall()
+        else:
+            rows = con.execute("""SELECT u.client_id,u.balance,
+                (SELECT COUNT(*) FROM balance_transactions t WHERE t.client_id=u.client_id) AS tx_count
+                FROM demo_users u ORDER BY u.rowid DESC LIMIT 50""").fetchall()
+    return {"users": [dict(x) for x in rows]}
+
+
+@app.post("/api/admin/balance")
+async def admin_change_balance(payload: AdminBalanceRequest, request: Request):
+    admin = require_admin(request)
+    validate_client_id(payload.client_id)
+    if payload.amount_g == 0:
+        raise HTTPException(status_code=400, detail="Сумма изменения не может быть нулевой")
+    con = connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        ensure_user(con, payload.client_id)
+        current = get_user_balance(con, payload.client_id)
+        new_balance = current + payload.amount_g
+        if new_balance < 0:
+            raise HTTPException(status_code=400, detail="На балансе недостаточно средств для списания")
+        reference = "admin_" + secrets.token_urlsafe(18)
+        con.execute("UPDATE demo_users SET balance=? WHERE client_id=?", (new_balance, payload.client_id))
+        con.execute("INSERT INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",
+                    (payload.client_id, payload.amount_g, "admin_adjustment", reference, payload.reason.strip()))
+        con.execute("INSERT INTO admin_audit(admin_telegram_id,target_client_id,amount_g,reason,reference) VALUES(?,?,?,?,?)",
+                    (admin["id"], payload.client_id, payload.amount_g, payload.reason.strip(), reference))
+        con.commit()
+    except HTTPException:
+        con.rollback(); raise
+    except Exception as exc:
+        con.rollback(); raise HTTPException(status_code=500, detail="Не удалось изменить баланс") from exc
+    finally:
+        con.close()
+    return {"ok": True, "client_id": payload.client_id, "balance": new_balance, "reference": reference}
+
+
 @app.get("/")
 async def index():
     return FileResponse(WEB_DIR / "index.html")
@@ -272,7 +444,16 @@ async def health():
 
 @app.get("/api/config")
 async def config():
-    return {"app_name": "Пухлый Габен", "currency": "G", "demo_mode": True}
+    return {"app_name": "Пухлый Габен", "currency": "G", "demo_mode": True, "stars_to_g": STARS_TO_G}
+
+@app.post("/api/auth")
+async def authenticate_telegram(request: Request):
+    body = await request.json()
+    user = verify_telegram_init_data(str(body.get("init_data", "")))
+    with connect() as con:
+        ensure_user(con, user["client_id"])
+        balance = get_user_balance(con, user["client_id"])
+    return {"ok": True, "client_id": user["client_id"], "user": user, "balance": balance}
 
 @app.get("/api/steam/search")
 async def steam_store_search(q: str = "popular"):
@@ -282,8 +463,8 @@ async def steam_store_search(q: str = "popular"):
             "currency": "G", "demo_conversion": "1 EUR = 100 G"}
 
 @app.post("/api/demo/steam/purchase")
-async def purchase_steam_game(payload: SteamPurchaseRequest):
-    validate_client_id(payload.client_id)
+async def purchase_steam_game(payload: SteamPurchaseRequest, request: Request):
+    require_telegram_user(request, payload.client_id)
     # Always resolve the app and price server-side; never trust a price sent by the browser.
     game = await steam_app_details(payload.app_id)
     con = connect()
@@ -310,6 +491,8 @@ async def purchase_steam_game(payload: SteamPurchaseRequest):
             "INSERT INTO demo_game_purchases(client_id,app_id,game_name,amount_g,balance_after,steam_price_text) VALUES(?,?,?,?,?,?)",
             (payload.client_id, game["app_id"], game["name"], price_g, balance_after, game["price_text"])
         )
+        con.execute("INSERT INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",
+                    (payload.client_id, -price_g, "steam_demo_purchase", f"steam_{payload.client_id}_{game['app_id']}", f"Демо-покупка Steam: {game['name']}"))
         con.commit()
     except HTTPException:
         con.rollback()
@@ -326,9 +509,80 @@ async def purchase_steam_game(payload: SteamPurchaseRequest):
             "demo_mode": True, "steam_license_delivered": False,
             "message": "Игра добавлена в демо-инвентарь. Лицензия Steam не выдавалась."}
 
+class StarsInvoiceRequest(BaseModel):
+    stars: int = Field(ge=1, le=10000)
+    promo_code: str = Field(default="", max_length=40)
+
+@app.post("/api/stars/create-invoice")
+async def create_stars_invoice(payload: StarsInvoiceRequest, request: Request):
+    user = verify_telegram_init_data(request.headers.get("X-Telegram-Init-Data", ""))
+    if not WEBHOOK_URL or not TELEGRAM_WEBHOOK_SECRET:
+        raise HTTPException(status_code=503, detail="Пополнение временно не настроено: администратору нужно указать WEBHOOK_URL и TELEGRAM_WEBHOOK_SECRET")
+    if payload.promo_code.strip():
+        raise HTTPException(status_code=400, detail="Промокоды для пополнения пока не активированы")
+    stars = int(payload.stars)
+    credit_g = stars * STARS_TO_G
+    # Unique server-generated payload; amount and beneficiary are never accepted from the browser.
+    payment_payload = "pgstars_" + secrets.token_urlsafe(24)
+    with connect() as con:
+        con.execute("INSERT INTO stars_invoices(payload,client_id,telegram_user_id,stars,credit_g) VALUES(?,?,?,?,?)",
+                    (payment_payload, user["client_id"], user["id"], stars, credit_g))
+    invoice_url = telegram_bot_api("createInvoiceLink", {
+        "title": f"Пополнение {credit_g} G",
+        "description": f"Зачисление {credit_g} G на баланс Пухлого Габена",
+        "payload": payment_payload,
+        "provider_token": "",
+        "currency": "XTR",
+        "prices": [{"label": f"{stars} Telegram Stars", "amount": stars}]
+    })
+    return {"ok": True, "invoice_url": invoice_url, "stars": stars,
+            "credit_g": credit_g, "rate": STARS_TO_G}
+
+@app.post("/api/telegram/webhook")
+async def telegram_webhook(request: Request):
+    if not TELEGRAM_WEBHOOK_SECRET or not hmac.compare_digest(
+        request.headers.get("X-Telegram-Bot-Api-Secret-Token", ""), TELEGRAM_WEBHOOK_SECRET):
+        raise HTTPException(status_code=403, detail="Forbidden")
+    update = await request.json()
+    pre = update.get("pre_checkout_query")
+    if pre:
+        payload = str(pre.get("invoice_payload", ""))
+        valid = False
+        with connect() as con:
+            row = con.execute("SELECT stars,telegram_user_id,status FROM stars_invoices WHERE payload=?", (payload,)).fetchone()
+        if row and row["status"] == "pending" and int(pre.get("from", {}).get("id", 0)) == int(row["telegram_user_id"]):
+            valid = int(pre.get("total_amount", 0)) == int(row["stars"]) and pre.get("currency") == "XTR"
+        telegram_bot_api("answerPreCheckoutQuery", {
+            "pre_checkout_query_id": pre["id"],
+            "ok": valid,
+            **({} if valid else {"error_message": "Платёж не найден или его сумма не совпадает. Создай новый счёт."})
+        })
+        return {"ok": True}
+    message = update.get("message") or update.get("edited_message") or {}
+    payment = message.get("successful_payment")
+    if payment:
+        payload = str(payment.get("invoice_payload", ""))
+        charge_id = str(payment.get("telegram_payment_charge_id", ""))
+        payer_id = int((message.get("from") or {}).get("id", 0))
+        stars = int(payment.get("total_amount", 0))
+        if payment.get("currency") != "XTR" or not charge_id:
+            return {"ok": True, "ignored": True}
+        with connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            invoice = con.execute("SELECT * FROM stars_invoices WHERE payload=?", (payload,)).fetchone()
+            if invoice and invoice["status"] == "pending" and int(invoice["telegram_user_id"]) == payer_id and int(invoice["stars"]) == stars:
+                credit_g = int(invoice["credit_g"])
+                con.execute("UPDATE demo_users SET balance=balance+? WHERE client_id=?", (credit_g, invoice["client_id"]))
+                con.execute("UPDATE stars_invoices SET status='paid',telegram_charge_id=?,paid_at=CURRENT_TIMESTAMP WHERE id=?",
+                            (charge_id, invoice["id"]))
+                con.execute("INSERT OR IGNORE INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",
+                            (invoice["client_id"], credit_g, "stars_deposit", charge_id, f"Пополнение {stars} Telegram Stars"))
+            con.commit()
+    return {"ok": True}
+
 @app.get("/api/demo/state")
-async def demo_state(client_id: str):
-    validate_client_id(client_id)
+async def demo_state(client_id: str, request: Request):
+    require_telegram_user(request, client_id)
     with connect() as con:
         ensure_user(con, client_id)
         user = con.execute("SELECT balance FROM demo_users WHERE client_id=?", (client_id,)).fetchone()
@@ -344,13 +598,18 @@ async def demo_state(client_id: str):
             "SELECT app_id,game_name,amount_g,balance_after,steam_price_text,created_at FROM demo_game_purchases WHERE client_id=? ORDER BY id DESC LIMIT 100",
             (client_id,)
         ).fetchall()
+        transactions = con.execute(
+            "SELECT amount_g,kind,description,created_at FROM balance_transactions WHERE client_id=? ORDER BY id DESC LIMIT 100",
+            (client_id,)
+        ).fetchall()
     return {"balance": user["balance"], "inventory": [dict(row) for row in inventory],
             "owned_games": [dict(row) for row in owned_games],
-            "purchase_history": [dict(row) for row in purchase_history], "demo_mode": True}
+            "purchase_history": [dict(row) for row in purchase_history],
+            "transactions": [dict(row) for row in transactions], "demo_mode": True}
 
 @app.post("/api/demo/open-case")
-async def demo_open_case(payload: OpenCaseRequest):
-    validate_client_id(payload.client_id)
+async def demo_open_case(payload: OpenCaseRequest, request: Request):
+    require_telegram_user(request, payload.client_id)
     case = CASES.get(payload.case_id)
     if not case:
         raise HTTPException(status_code=404, detail="Кейс не найден")
@@ -367,6 +626,8 @@ async def demo_open_case(payload: OpenCaseRequest):
                     (payload.client_id, prize["name"], prize["rarity"], prize["value"]))
         con.execute("INSERT INTO demo_openings(client_id,case_id,cost,item_name,item_value) VALUES(?,?,?,?,?)",
                     (payload.client_id, payload.case_id, case["price"], prize["name"], prize["value"]))
+        con.execute("INSERT INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",
+                    (payload.client_id, -case["price"], "case_open", f"case_{secrets.token_urlsafe(18)}", f"Открытие кейса: {case['name']}"))
         balance = get_user_balance(con, payload.client_id)
         con.commit()
     except HTTPException:
@@ -385,8 +646,8 @@ async def demo_catalog():
     return {"items": UPGRADE_CATALOG, "demo_mode": True}
 
 @app.post("/api/demo/upgrade")
-async def demo_upgrade(payload: UpgradeRequest):
-    validate_client_id(payload.client_id)
+async def demo_upgrade(payload: UpgradeRequest, request: Request):
+    require_telegram_user(request, payload.client_id)
     target = next((x for x in UPGRADE_CATALOG if x["id"] == payload.target_id), None)
     if target is None:
         raise HTTPException(status_code=404, detail="Целевой предмет не найден")
@@ -433,8 +694,8 @@ async def demo_upgrade(payload: UpgradeRequest):
             "target": target, "new_item": dict(new_item) if new_item else None, "demo_mode": True}
 
 @app.post("/api/demo/mines/start")
-async def mines_start(payload: MinesStartRequest):
-    validate_client_id(payload.client_id)
+async def mines_start(payload: MinesStartRequest, request: Request):
+    require_telegram_user(request, payload.client_id)
     con = connect()
     try:
         con.execute("BEGIN IMMEDIATE")
@@ -454,6 +715,8 @@ async def mines_start(payload: MinesStartRequest):
             "INSERT INTO demo_mines(client_id,bet,mine_count,mine_cells,opened_cells,multiplier,status) VALUES(?,?,?,?,?,?,?)",
             (payload.client_id, payload.bet, payload.mines, json.dumps(mine_cells), "[]", 1.0, "active")
         )
+        con.execute("INSERT INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",
+                    (payload.client_id, -payload.bet, "mines_bet", f"mines_bet_{secrets.token_urlsafe(18)}", f"Ставка в Минёре: {payload.mines} мин"))
         game_id = cur.lastrowid
         balance = get_user_balance(con, payload.client_id)
         con.commit()
@@ -469,8 +732,8 @@ async def mines_start(payload: MinesStartRequest):
             "mines": payload.mines, "multiplier": 1.0, "opened": [], "demo_mode": True}
 
 @app.post("/api/demo/mines/reveal")
-async def mines_reveal(payload: MinesRevealRequest):
-    validate_client_id(payload.client_id)
+async def mines_reveal(payload: MinesRevealRequest, request: Request):
+    require_telegram_user(request, payload.client_id)
     con = connect()
     try:
         con.execute("BEGIN IMMEDIATE")
@@ -515,8 +778,8 @@ async def mines_reveal(payload: MinesRevealRequest):
         con.close()
 
 @app.post("/api/demo/mines/cashout")
-async def mines_cashout(payload: MinesCashoutRequest):
-    validate_client_id(payload.client_id)
+async def mines_cashout(payload: MinesCashoutRequest, request: Request):
+    require_telegram_user(request, payload.client_id)
     con = connect()
     try:
         con.execute("BEGIN IMMEDIATE")
@@ -533,6 +796,8 @@ async def mines_cashout(payload: MinesCashoutRequest):
         payout = int(math.floor(int(game["bet"]) * float(game["multiplier"])))
         con.execute("UPDATE demo_users SET balance=balance+? WHERE client_id=?", (payout, payload.client_id))
         con.execute("UPDATE demo_mines SET status='cashed_out' WHERE id=?", (payload.game_id,))
+        con.execute("INSERT INTO balance_transactions(client_id,amount_g,kind,reference,description) VALUES(?,?,?,?,?)",
+                    (payload.client_id, payout, "mines_payout", f"mines_payout_{payload.game_id}", f"Вывод из Минёра x{float(game['multiplier']):.4f}"))
         balance = get_user_balance(con, payload.client_id)
         con.commit()
     except HTTPException:
