@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#080e1b">
+  <title>Пухлый Габен</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+<div class="app-shell">
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">PG</span><div><b>Пухлый Габен</b><small>CS2 • Steam</small></div></div>
+    <div class="top-actions">
+      <button class="round-btn" aria-label="Уведомления">♢</button>
+      <button class="round-btn" aria-label="Настройки">⚙</button>
+    </div>
+  </header>
+
+  <section class="wallet-strip">
+    <button class="deposit-btn" data-page="deposit">Пополнить</button>
+    <div class="balance"><span class="coin">G</span><b id="balance">100</b></div>
+    <button class="mini-icon" data-page="profile" aria-label="Профиль">👤</button>
+    <button class="mini-icon" data-page="profile" aria-label="Инвентарь">🎒</button>
+  </section>
+
+  <main id="pages">
+    <section class="page active" id="page-home">
+      <div class="hero-grid">
+        <button class="game-card cases-card tall" data-page="cases">
+          <span class="card-label">▣ КЕЙСЫ</span><span class="art case-art">📦</span><span class="card-chip">Открыть</span>
+        </button>
+        <div class="right-stack">
+          <button class="game-card mines-card" data-page="mines"><span class="card-label">✣ МИНЫ</span><span class="art">💣</span></button>
+          <button class="game-card upgrade-card" data-page="upgrade"><span class="card-label">↗ АПГРЕЙД</span><span class="art">🎯</span></button>
+        </div>
+        <button class="game-card random-card wide" data-page="random"><span class="card-label">◈ РАНДОМ</span><span class="art">🎁❔</span></button>
+        <button class="game-card giveaway-card" data-page="giveaways"><span class="card-label">♙ РОЗЫГРЫШИ</span><span class="art">🎁</span></button>
+        <button class="game-card race-card" data-page="race"><span class="card-label">🏆 ГОНКА РЕФОВ</span><span class="art">🏆</span></button>
+      </div>
+      <div class="section-heading"><span>⚡</span> Быстрый доступ</div>
+      <div class="quick-row">
+        <button data-page="tasks">📋<small>Задания</small></button>
+        <button data-page="shop">🛍️<small>Магазин</small></button>
+        <button data-page="friends">👥<small>Друзья</small></button>
+      </div>
+      <div class="notice"><b>Добро пожаловать!</b><span>Открывай режимы и собирай свою коллекцию.</span></div>
+    </section>
+
+    <section class="page" id="page-cases">
+      <div class="page-title"><span>▣</span> Кейсы <small>Выбери свой кейс</small></div>
+      <div class="case-grid">
+        <button class="loot-card" data-case="Разогрев"><div class="loot-art">📦</div><b>Разогрев</b><small>от 15 G</small></button>
+        <button class="loot-card" data-case="Оружейный"><div class="loot-art red">🎁</div><b>Оружейный</b><small>от 50 G</small></button>
+        <button class="loot-card" data-case="Премиум"><div class="loot-art purple">💎</div><b>Премиум</b><small>от 100 G</small></button>
+        <button class="loot-card" data-case="Тайный"><div class="loot-art gold">🗝️</div><b>Тайный</b><small>от 250 G</small></button>
+        <button class="loot-card" data-case="Драконий"><div class="loot-art green">🐉</div><b>Драконий</b><small>от 500 G</small></button>
+        <button class="loot-card" data-case="Легенда"><div class="loot-art blue">👑</div><b>Легенда</b><small>от 1 000 G</small></button>
+      </div>
+      <div class="panel"><b>Открытие кейсов</b><p>Выбери кейс, чтобы посмотреть содержимое и стоимость открытия.</p><button class="primary-btn" id="open-case">Открыть выбранный кейс</button><div id="case-result" class="result-line"></div></div>
+    </section>
+
+    <section class="page" id="page-mines">
+      <div class="page-title"><span>✣</span> Минёр <small>Найди безопасные клетки</small></div>
+      <div class="mines-board" id="mines-board"></div>
+      <div class="panel">
+        <div class="field-label">Ставка</div><div class="bet-line"><button class="step" data-delta="-10">−</button><input id="bet" type="number" min="1" value="10"><button class="step" data-delta="10">+</button></div>
+        <div class="field-label">Количество мин</div><div class="bomb-options"><button class="selected">3</button><button>5</button><button>7</button><button>10</button><button>15</button><button>20</button></div>
+        <div class="multiplier"><span>Текущий множитель</span><b id="multiplier">x1.00</b></div>
+        <button class="primary-btn" id="mines-start">Начать игру</button><button class="secondary-btn" id="mines-cashout" disabled>Забрать выигрыш</button>
+        <div class="result-line" id="mines-message">Выбери ставку и начни игру.</div>
+      </div>
+    </section>
+
+    <section class="page" id="page-upgrade">
+      <div class="page-title"><span>↗</span> Апгрейд <small>Улучши свой предмет</small></div>
+      <div class="upgrade-stage"><div class="upgrade-item"><span>?</span><small>ТВОЙ ПРЕДМЕТ</small></div><div class="upgrade-arrow">➜</div><div class="upgrade-item target"><span>★</span><small>ЦЕЛЬ</small></div></div>
+      <div class="panel"><div class="multiplier"><span>Шанс успеха</span><b>—</b></div><button class="primary-btn" id="upgrade-btn">Выбрать предметы</button><div class="result-line" id="upgrade-message">Выбери предмет из инвентаря и цель.</div></div>
+      <div class="section-heading">Доступные предметы</div><div class="item-grid"><button class="skin-item">🔫<small>Предмет 1</small><b>50 G</b></button><button class="skin-item">🗡️<small>Предмет 2</small><b>120 G</b></button><button class="skin-item">🔫<small>Предмет 3</small><b>250 G</b></button></div>
+    </section>
+
+    <section class="page" id="page-random">
+      <div class="page-title">◈ Рандом <small>Испытай удачу</small></div>
+      <div class="random-stage"><div class="mystery-card">?</div><p id="random-copy">Нажми кнопку, чтобы открыть случайную карту</p></div>
+      <button class="primary-btn" id="random-btn">Попробовать</button>
+    </section>
+
+    <section class="page" id="page-giveaways"><div class="page-title">♙ Розыгрыши</div><div class="empty-state">🎁<b>Пока нет активных розыгрышей</b><small>Загляни позже — здесь появятся призы.</small></div></section>
+
+    <section class="page" id="page-race"><div class="page-title">🏆 Гонка рефералов</div><div class="podium"><div>🥈<b>2</b><small>место</small></div><div class="first">🏆<b>1</b><small>место</small></div><div>🥉<b>3</b><small>место</small></div></div><div class="leader-list"><div><b>#</b><b>Участник</b><b>Приглашено</b><b>Приз</b></div><div><span>1</span><span>Игрок</span><span>0</span><span>—</span></div><div><span>2</span><span>Игрок</span><span>0</span><span>—</span></div><div><span>3</span><span>Игрок</span><span>0</span><span>—</span></div></div></section>
+
+    <section class="page" id="page-tasks"><div class="page-title">▤ Задания</div><div class="empty-state">📋<b>Заданий пока нет</b><small>Здесь будут задания и награды.</small></div></section>
+    <section class="page" id="page-shop"><div class="page-title">🛍️ Магазин</div><div class="shop-balance">Баланс магазина <b>100 G</b></div><div class="shop-grid"><div>🎮<b>Игры</b><small>Каталог игр</small></div><div>🎁<b>Подарки</b><small>Цифровые товары</small></div><div>⭐<b>Telegram Gifts</b><small>Подарки Telegram</small></div></div></section>
+    <section class="page" id="page-friends"><div class="page-title">👥 Друзья</div><div class="empty-state">🤝<b>Приглашай друзей</b><small>Твоя реферальная ссылка появится после подключения Telegram.</small></div><button class="primary-btn">Скопировать ссылку</button></section>
+    <section class="page" id="page-profile"><div class="page-title">👤 Профиль</div><div class="profile-card"><div class="avatar">👤</div><b id="username">Игрок</b><small>ID: demo</small><div class="profile-balance">100 G</div></div><div class="profile-menu"><button>🎒 Инвентарь <span>›</span></button><button>📊 Статистика <span>›</span></button><button data-page="deposit">💳 Пополнение <span>›</span></button><button>⚙️ Настройки <span>›</span></button></div></section>
+    <section class="page" id="page-deposit"><div class="page-title">💳 Пополнение</div><div class="deposit-hero">⭐<b>Пополнение баланса</b><small>Платёжные способы подключим на следующем этапе</small></div><div class="package-grid"><button>100 G<small>Telegram Stars</small></button><button>500 G<small>Telegram Stars</small></button><button>1 000 G<small>Telegram Stars</small></button><button>2 500 G<small>Telegram Stars</small></button></div></section>
+  </main>
+
+  <nav class="bottom-nav">
+    <button class="nav-btn active" data-page="home"><span>⌂</span><small>Главная</small></button>
+    <button class="nav-btn" data-page="tasks"><span>▤</span><small>Задания</small></button>
+    <button class="nav-btn" data-page="shop"><span>▣</span><small>Магазин</small></button>
+    <button class="nav-btn" data-page="friends"><span>♧</span><small>Друзья</small></button>
+    <button class="nav-btn" data-page="profile"><span>♙</span><small>Профиль</small></button>
+  </nav>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>
