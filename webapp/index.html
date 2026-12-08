@@ -2027,9 +2027,9 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
     <div class="race-countdown"><span class="race-live-dot"></span><b id="raceTimerText">Гонка не запущена</b></div>
   </div>
   <div class="race-reward-strip" id="raceRewardStrip">
-    <div class="race-reward-item"><span class="reward-medal gold">1</span><div><small>1 МЕСТО</small><b>Приз назначается</b></div><img src="/static/assets/ui/icon-gift.png" alt=""></div>
-    <div class="race-reward-item"><span class="reward-medal silver">2</span><div><small>2 МЕСТО</small><b>Приз назначается</b></div><img src="/static/assets/ui/icon-gift.png" alt=""></div>
-    <div class="race-reward-item"><span class="reward-medal bronze">3</span><div><small>3 МЕСТО</small><b>Приз назначается</b></div><img src="/static/assets/ui/icon-gift.png" alt=""></div>
+    <div class="race-reward-item"><span class="reward-medal gold">1</span><div><small>1 МЕСТО</small><b>Приз назначается</b></div><img src="/static/assets/ui/icon-gift.png" alt="" loading="lazy" decoding="async"></div>
+    <div class="race-reward-item"><span class="reward-medal silver">2</span><div><small>2 МЕСТО</small><b>Приз назначается</b></div><img src="/static/assets/ui/icon-gift.png" alt="" loading="lazy" decoding="async"></div>
+    <div class="race-reward-item"><span class="reward-medal bronze">3</span><div><small>3 МЕСТО</small><b>Приз назначается</b></div><img src="/static/assets/ui/icon-gift.png" alt="" loading="lazy" decoding="async"></div>
   </div>
   <div class="race-personal-card panel">
     <div><span>ТВОЙ РЕЗУЛЬТАТ</span><b id="raceMyPlace">—</b><small id="raceMyPoints">0 очков · 0 друзей</small></div>
@@ -2358,7 +2358,6 @@ async function api(path, method='GET', body=null) {
 
 
 
-function toggleAvatarMenu(forceClose=false){const menu=document.getElementById('avatarMenu');if(!menu)return;if(forceClose)menu.classList.remove('open');else menu.classList.toggle('open')}
 document.addEventListener('click',e=>{const menu=document.getElementById('avatarMenu'),avatar=document.getElementById('headerAvatar');if(menu&&!menu.contains(e.target)&&e.target!==avatar)menu.classList.remove('open')});
 
 /* =====================================================
@@ -2697,7 +2696,7 @@ function renderBattleRoom(d){
     }));
   }
 }
-async function openBattleRoom(id){const modal=document.getElementById('battleRoomModal');if(!modal)return;modal.style.display='flex';if(battleRoomPoll){clearInterval(battleRoomPoll);battleRoomPoll=null;}const refresh=async()=>{try{const d=await api(`/api/battles/${id}`);renderBattleRoom(d);if(d.status==='finished'&&battleRoomPoll){clearInterval(battleRoomPoll);battleRoomPoll=null;await Promise.all([loadMe(),loadBattles()]);}}catch(e){const box=document.getElementById('battleRoomContent');if(box)box.innerHTML=`<div class="empty">${escapeHtml(e.message||'Не удалось загрузить комнату')}</div>`;}};await refresh();battleRoomPoll=setInterval(refresh,500);}
+async function openBattleRoom(id){const modal=document.getElementById('battleRoomModal');if(!modal)return;modal.style.display='flex';if(battleRoomPoll){clearInterval(battleRoomPoll);battleRoomPoll=null;}const refresh=async()=>{try{const d=await api(`/api/battles/${id}`);renderBattleRoom(d);if(d.status==='finished'&&battleRoomPoll){clearInterval(battleRoomPoll);battleRoomPoll=null;await Promise.all([loadMe(),loadBattles()]);}}catch(e){const box=document.getElementById('battleRoomContent');if(box)box.innerHTML=`<div class="empty">${escapeHtml(e.message||'Не удалось загрузить комнату')}</div>`;}};await refresh();battleRoomPoll=setInterval(refresh,1500);}
 async function createBattleRoom(){try{const r=await api('/api/battles/create','POST',{case_id:document.getElementById('battleCase').value,players:Number(document.getElementById('battlePlayers').value),rounds:Number(document.getElementById('battleRounds').value)});notify(`Комната #${r.battle_id} создана. Кристаллы за вход списаны.`);await Promise.all([loadBattles(),loadMe()]);updateBattleCost();openBattleRoom(r.battle_id);}catch(e){notify(e.message)}}
 async function joinBattleRoom(id){try{await api(`/api/battles/${id}/join`,'POST',{});await Promise.all([loadBattles(),loadMe()]);openBattleRoom(id);}catch(e){notify(e.message)}}
 async function addBattleBot(id){try{await api(`/api/battles/${id}/add-bot`,'POST',{});notify('🤖 Бот добавлен в комнату');await Promise.all([loadBattles(),loadMe()]);openBattleRoom(id);}catch(e){notify(e.message)}}
@@ -2722,7 +2721,7 @@ function renderBattleHistoryCard(x){
   const rounds=Number(x.rounds||1);
   return `<article class="arena-card battle-history-card">
     <div class="battle-history-case">
-      <div class="battle-history-art">${art?`<img src="${escapeHtml(art)}" alt="" onerror="this.style.display='none'">`:`<img src="/static/assets/ui/icon-gift.png" alt="">`}</div>
+      <div class="battle-history-art">${art?`<img src="${escapeHtml(art)}" alt="" loading="lazy" decoding="async" onerror="this.style.display='none'">`:`<img src="/static/assets/ui/icon-gift.png" alt="" loading="lazy" decoding="async">`}</div>
       <div class="battle-history-case-info">
         <b>${name}</b>
         <div class="battle-history-price"><span class="battle-history-amount">${crystalAmount(price)}</span><span class="battle-history-unit">за кейс</span></div>
@@ -2743,7 +2742,7 @@ async function loadBattles(){
   const rooms=document.getElementById('battleRooms'),hist=document.getElementById('battleHistory');if(!rooms)return;
   try{
     const d=await api('/api/battles');
-    rooms.innerHTML=(d.rooms||[]).length?d.rooms.map(x=>{const c=battleCases.find(z=>String(z.id)===String(x.case_id));const art=({'starter':'/static/assets/cases/case-starter.png','bronze':'/static/assets/cases/case-bronze.png','gold':'/static/assets/cases/case-gold.png','platinum':'/static/assets/cases/case-platinum.png','diamond':'/static/assets/cases/case-diamond.png','elite':'/static/assets/cases/case-elite.png','jackpot':'/static/assets/cases/case-jackpot.png','farm':'/static/assets/cases/case-farm.png','promo_free':'/static/assets/cases/case-promo-free.png','daily_free':'/static/assets/cases/case-daily-free.png'})[String(x.case_id)]||x.case_image_url||c?.case_image_url||c?.image_url||'';return `<div class="arena-card"><div class="battle-room-case">${art?`<img src="${escapeHtml(art)}" alt="" onerror="this.style.display='none'">`:`<span>${escapeHtml(x.case_emoji||c?.emoji||'🎁')}</span>`}<div><b>${escapeHtml(x.case_name||c?.name||x.case_id)}</b><small><span class="battle-room-case-price">${crystalAmount(Number(c?.price_cents||x.case_price_cents||0))}<span class="battle-room-case-unit">за кейс</span></span></small></div></div><div class="arena-row"><b>БАТЛ #${x.id}</b><span class="muted">${x.players_count}/${x.max_players} игроков</span></div><div style="margin:8px 0"><div class="arena-muted">${x.rounds} раунд(а) · вход ${crystalAmount(x.case_price_cents*x.rounds)} · общий вход ${crystalAmount(x.pot_cents)}</div></div><div>${(x.players||[]).map(p=>`<span class="arena-player">${escapeHtml(p.name)}</span>`).join('')}</div>${x.joined?'<button class="secondary-btn" disabled style="width:100%;margin-top:9px">ТЫ В КОМНАТЕ</button>':`<button class="primary-btn" style="margin-top:9px" onclick="joinBattleRoom(${x.id})"><img src="/static/assets/ui/icon-join-battle.png" alt=""> ВОЙТИ В БАТЛ <b>›</b></button>`}</div>`}).join(''):'<div class="empty">Открытых батлов нет — создай свой 👆</div>';
+    rooms.innerHTML=(d.rooms||[]).length?d.rooms.map(x=>{const c=battleCases.find(z=>String(z.id)===String(x.case_id));const art=({'starter':'/static/assets/cases/case-starter.png','bronze':'/static/assets/cases/case-bronze.png','gold':'/static/assets/cases/case-gold.png','platinum':'/static/assets/cases/case-platinum.png','diamond':'/static/assets/cases/case-diamond.png','elite':'/static/assets/cases/case-elite.png','jackpot':'/static/assets/cases/case-jackpot.png','farm':'/static/assets/cases/case-farm.png','promo_free':'/static/assets/cases/case-promo-free.png','daily_free':'/static/assets/cases/case-daily-free.png'})[String(x.case_id)]||x.case_image_url||c?.case_image_url||c?.image_url||'';return `<div class="arena-card"><div class="battle-room-case">${art?`<img src="${escapeHtml(art)}" alt="" loading="lazy" decoding="async" onerror="this.style.display='none'">`:`<span>${escapeHtml(x.case_emoji||c?.emoji||'🎁')}</span>`}<div><b>${escapeHtml(x.case_name||c?.name||x.case_id)}</b><small><span class="battle-room-case-price">${crystalAmount(Number(c?.price_cents||x.case_price_cents||0))}<span class="battle-room-case-unit">за кейс</span></span></small></div></div><div class="arena-row"><b>БАТЛ #${x.id}</b><span class="muted">${x.players_count}/${x.max_players} игроков</span></div><div style="margin:8px 0"><div class="arena-muted">${x.rounds} раунд(а) · вход ${crystalAmount(x.case_price_cents*x.rounds)} · общий вход ${crystalAmount(x.pot_cents)}</div></div><div>${(x.players||[]).map(p=>`<span class="arena-player">${escapeHtml(p.name)}</span>`).join('')}</div>${x.joined?'<button class="secondary-btn" disabled style="width:100%;margin-top:9px">ТЫ В КОМНАТЕ</button>':`<button class="primary-btn" style="margin-top:9px" onclick="joinBattleRoom(${x.id})"><img src="/static/assets/ui/icon-join-battle.png" alt=""> ВОЙТИ В БАТЛ <b>›</b></button>`}</div>`}).join(''):'<div class="empty">Открытых батлов нет — создай свой 👆</div>';
     if(hist)hist.innerHTML=(d.history||[]).length?d.history.map(renderBattleHistoryCard).join(''):'<div class="empty">Пока нет завершённых батлов</div>';
   }catch(e){rooms.innerHTML=`<div class="empty">Не удалось загрузить батлы: ${escapeHtml(e.message)}</div>`;if(hist)hist.innerHTML='';}
 }
@@ -3593,7 +3592,7 @@ async function loadTargets() {
         // Подгружаем миниатюры заранее, не блокируя интерфейс.
         if (!window._mysteryThumbPreloadDone) {
             window._mysteryThumbPreloadDone = true;
-            const urls = [...new Set(targets.map(x => x.image_url).filter(Boolean))].slice(0, 64);
+            const urls = [...new Set(targets.map(x => x.image_url).filter(Boolean))].slice(0, 16);
             const warm = () => urls.forEach(url => { const image = new Image(); image.decoding='async'; image.src=url; });
             if ('requestIdleCallback' in window) requestIdleCallback(warm, {timeout:1200});
             else setTimeout(warm, 250);
@@ -4309,7 +4308,7 @@ async function loadBroadcastHistory(){
     catch(e){el.textContent=e.message;}
 }
 
-if (!window._broadcastHistoryTimer) window._broadcastHistoryTimer=setInterval(()=>{if(profile?.is_admin)loadBroadcastHistory();},5000);
+if (!window._broadcastHistoryTimer) window._broadcastHistoryTimer=setInterval(()=>{if(profile?.is_admin)loadBroadcastHistory();},30000);
 
 function toggleTaskChannel() {
     const type = document.getElementById('adminTaskType')?.value;
@@ -5023,9 +5022,9 @@ async function init() {
     await Promise.allSettled(initialJobs);
 
     if (splash) splash.classList.add('hide');
-    setInterval(loadFeed, 10000);
-    setInterval(presence, 30000);
-    setInterval(loadMe, 30000);
+    setInterval(() => { if (document.visibilityState === 'visible') loadFeed(); }, 20000);
+    setInterval(() => { if (document.visibilityState === 'visible') presence(); }, 30000);
+    setInterval(() => { if (document.visibilityState === 'visible') loadMe(); }, 30000);
 }
 
 
@@ -5110,7 +5109,7 @@ document.addEventListener('keydown',function(event){
 </style>
 <style>html,body{background:transparent!important}body{position:relative!important;isolation:isolate!important}body::before{content:""!important;position:fixed!important;inset:-18px!important;z-index:0!important;pointer-events:none!important;background:url("/static/caser-map-bg.jpg") center center/cover no-repeat!important;filter:blur(8px)!important;transform:scale(1.035)!important}body::after{content:""!important;position:fixed!important;inset:0!important;z-index:1!important;pointer-events:none!important;background:rgba(5,6,10,.62)!important}#app{position:relative!important;z-index:2!important;background:transparent!important}#jakoniSplash{background:rgba(5,6,10,.42)!important}#jakoniSplash::before{content:"";position:absolute;inset:-18px;z-index:0;pointer-events:none;background:url("/static/caser-map-bg.jpg") center center/cover no-repeat;filter:blur(8px);transform:scale(1.035)}#jakoniSplash::after{content:"";position:absolute;inset:0;z-index:1;background:rgba(5,6,10,.62);pointer-events:none}#jakoniSplash .splash-content{z-index:2}#jakoniSplash .splash-lines{display:none!important}.splash-mark .jakoni-emblem{width:82%;height:82%;filter:drop-shadow(0 5px 9px rgba(0,0,0,.25))}.header-bot-avatar .jakoni-emblem{width:100%;height:100%;display:block}.header-bot-avatar{overflow:hidden}.online-pill{display:none!important}.admin-online-card{border:1px solid rgba(73,220,150,.25);background:linear-gradient(120deg,rgba(18,55,42,.72),rgba(22,25,31,.88))}
 </style>
-<script>setInterval(()=>{if(document.getElementById('page-admin')?.classList.contains('active'))refreshAdminOnline();},15000);</script>
+<script>setInterval(()=>{if(document.visibilityState==='visible'&&document.getElementById('page-admin')?.classList.contains('active'))refreshAdminOnline();},30000);</script>
 <style id="jakoni-global-map-background-fix">html,body{background:transparent!important}body{background-color:#08090d!important}#app{position:relative!important;isolation:isolate!important;background:transparent!important;min-height:100vh}#app::before{
  content:"";position:fixed;inset:-14px;z-index:-1;pointer-events:none;
  background-image:url("/static/caser-map-bg.jpg?v=4");
@@ -5926,7 +5925,7 @@ function downloadJaTrafficCsv(){
 </style>
 
 
-<style id="jakoni-final-polish">
+<style id="jakoni-final-polish-feed">
 #page-cases .live-feed{position:relative;min-height:44px;padding:8px 9px!important;border:1px solid rgba(148,95,255,.25)!important;border-radius:12px!important;background:linear-gradient(90deg,rgba(16,12,42,.75),rgba(8,10,29,.7))!important;box-shadow:inset 0 0 18px rgba(111,47,255,.08)!important}
 #page-cases .live-feed:before{content:"";position:absolute;left:10px;right:10px;top:0;height:2px;border-radius:3px;background:linear-gradient(90deg,transparent,#9d55ff 18%,#ff3e91 50%,#9d55ff 82%,transparent);box-shadow:0 0 8px #963cff,0 0 15px #923cff;opacity:.95}
 #page-cases .live-feed .empty{color:#8985b7!important;font-size:10px!important}
