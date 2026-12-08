@@ -16,7 +16,7 @@ import aiosqlite
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
-    Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton,
+    Message, CallbackQuery, PreCheckoutQuery, InlineKeyboardMarkup, InlineKeyboardButton,
     ReplyKeyboardMarkup, KeyboardButton, LabeledPrice, WebAppInfo, FSInputFile
 )
 from aiogram.utils.deep_linking import create_start_link
@@ -1932,8 +1932,65 @@ async def main():
         raise RuntimeError("Нужно указать ровно 3 канала и ссылки на них в Railway")
     await init_db()
     import uvicorn
-    from webapp import app as mini_app
+    from webapp import (
+        app as mini_app,
+        process_star_pre_checkout,
+        process_star_successful_payment,
+    )
+
+    # Telegram Stars updates are handled through the same Polling connection.
+    # This avoids a conflict between getUpdates and an already configured webhook.
+    @dp.pre_checkout_query()
+    async def handle_stars_pre_checkout(query: PreCheckoutQuery):
+        await process_star_pre_checkout(query.model_dump(by_alias=True, exclude_none=True))
+
+    @dp.message(F.successful_payment)
+    async def handle_stars_successful_payment(message: Message):
+        await process_star_successful_payment(message.model_dump(by_alias=True, exclude_none=True))
+
+    @dp.message(F.refunded_payment)
+    async def handle_stars_refunded_payment(message: Message):
+        refunded = message.refunded_payment
+        if not refunded or refunded.currency != "XTR":
+            return
+        charge_id = str(refunded.telegram_payment_charge_id or "")
+        refund_stars = int(refunded.total_amount or 0)
+        if not charge_id:
+            return
+        async with db() as con:
+            await con.execute("BEGIN IMMEDIATE")
+            cur = await con.execute(
+                "SELECT user_id,stars,credit_cents,status FROM star_payments WHERE telegram_charge_id=?",
+                (charge_id,)
+            )
+            row = await cur.fetchone()
+            if row and row[3] == "paid" and int(row[1]) == refund_stars:
+                uid, stars, credit, _ = row
+                await con.execute(
+                    "UPDATE users SET balance_cents=balance_cents-? WHERE user_id=?",
+                    (credit, uid)
+                )
+                await con.execute(
+                    "UPDATE star_payments SET status='refunded',refunded_at=? WHERE telegram_charge_id=?",
+                    (time.time(), charge_id)
+                )
+                await con.execute(
+                    "INSERT INTO ledger(user_id,amount_cents,reason) VALUES(?,?,?)",
+                    (uid, -credit, f"ВОЗВРАТ TELEGRAM STARS · {stars} ⭐")
+                )
+                await con.execute(
+                    "INSERT INTO economy_events(user_id,event_type,amount_cents,details_json,created_at) VALUES(?,?,?,?,?)",
+                    (uid, "telegram_stars_refund", -credit,
+                     json.dumps({"stars": stars, "charge_id": charge_id}, ensure_ascii=False), time.time())
+                )
+            await con.commit()
+
     async with Bot(TOKEN) as bot:
+        # Polling and webhook cannot run simultaneously for the same Telegram bot.
+        # Remove the old webhook but preserve pending updates; Stars payments are
+        # now processed by the Polling handlers above.
+        await bot.delete_webhook(drop_pending_updates=False)
+
         server = uvicorn.Server(uvicorn.Config(
             mini_app, host="0.0.0.0", port=int(os.getenv("PORT", "8080")),
             log_level="info"
