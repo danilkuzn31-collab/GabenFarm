@@ -1071,8 +1071,12 @@ async def startup():
             channel_username TEXT NOT NULL,
             image_path TEXT NOT NULL,
             active INTEGER NOT NULL DEFAULT 1,
-            created_at REAL NOT NULL
+            created_at REAL NOT NULL,
+            sponsor_url TEXT NOT NULL DEFAULT ''
         )""")
+        sub_case_cols = {r[1] for r in await (await con.execute('PRAGMA table_info(subscription_cases)')).fetchall()}
+        if 'sponsor_url' not in sub_case_cols:
+            await con.execute("ALTER TABLE subscription_cases ADD COLUMN sponsor_url TEXT NOT NULL DEFAULT ''")
         # Claim history is intentionally permanent: subscription cases are only
         # soft-disabled, never hard-deleted, so toggling a campaign cannot reset claims.
         await con.execute("""CREATE TABLE IF NOT EXISTS subscription_case_claims (
@@ -4777,7 +4781,7 @@ async def _subscription_case_catalog_items():
 async def get_subscription_cases(user=Depends(authorized_user)):
     uid = int(user['id'])
     async with aiosqlite.connect(DB_PATH) as con:
-        cur = await con.execute("SELECT id,title,channel_username,image_path,active FROM subscription_cases WHERE active=1 ORDER BY id DESC")
+        cur = await con.execute("SELECT id,title,channel_username,image_path,active,sponsor_url FROM subscription_cases WHERE active=1 ORDER BY id DESC")
         rows = await cur.fetchall()
         cur = await con.execute("SELECT case_id FROM subscription_case_claims WHERE user_id=?", (uid,))
         claimed = {int(r[0]) for r in await cur.fetchall()}
@@ -4786,7 +4790,7 @@ async def get_subscription_cases(user=Depends(authorized_user)):
     reward_min = min(reward_values) if reward_values else 0
     reward_max = max(reward_values) if reward_values else 0
     return {'cases': [
-        {'id': int(r[0]), 'title': r[1], 'channel_username': r[2],
+        {'id': int(r[0]), 'title': r[1], 'channel_username': r[2], 'sponsor_url': str(r[5] or '') or ('https://t.me/'+str(r[2]).lstrip('@') if not str(r[2]).lstrip('@').startswith('-100') else ''),
          'image_url': str(r[3] or '') if r[3] else '',
          'claimed': int(r[0]) in claimed,
          'reward_min_cents': reward_min, 'reward_max_cents': reward_max}
@@ -4944,9 +4948,16 @@ async def admin_create_subscription_case(payload:dict,user=Depends(authorized_us
     require_admin(user)
     import uuid
     title=str(payload.get('title','')).strip()[:100]
-    channel=str(payload.get('channel_username','')).strip().lstrip('@')[:100]
+    channel=str(payload.get('channel_username','')).strip()[:100]
+    if channel.startswith('@'): channel=channel[1:]
+    if channel.startswith('https://t.me/'): channel=channel.rsplit('/',1)[-1].split('?',1)[0]
+    sponsor_url=str(payload.get('sponsor_url') or '').strip()[:500]
+    if not title or not channel: raise HTTPException(400,'Укажи название кейса и ID/username канала для проверки')
+    if not (re.fullmatch(r'[A-Za-z0-9_]{5,32}',channel) or re.fullmatch(r'-100\d{5,20}',channel)):
+        raise HTTPException(400,'Для проверки укажи @username или числовой ID канала')
     image_data=str(payload.get('image_base64',''))
-    if not title or not channel: raise HTTPException(400,'Укажи название кейса и username канала')
+    if sponsor_url and not re.fullmatch(r'https://t\.me/(?:\+[A-Za-z0-9_-]+|[A-Za-z0-9_]{5,32}(?:\?[^\s]*)?)',sponsor_url):
+        raise HTTPException(400,'Ссылка спонсора должна быть вида https://t.me/...')
     try:
         header, encoded = image_data.split(',', 1)
         raw = base64.b64decode(encoded, validate=True)
@@ -4964,7 +4975,7 @@ async def admin_create_subscription_case(payload:dict,user=Depends(authorized_us
     filename=f'subscription_{uuid.uuid4().hex[:12]}.{ext}'
     (folder/filename).write_bytes(raw)
     async with aiosqlite.connect(DB_PATH) as con:
-        cur=await con.execute("INSERT INTO subscription_cases(title,channel_username,image_path,active,created_at) VALUES(?,?,?,1,?)",(title,channel,'/static/cases/'+filename,time.time()))
+        cur=await con.execute("INSERT INTO subscription_cases(title,channel_username,image_path,active,created_at,sponsor_url) VALUES(?,?,?,1,?,?)",(title,channel,'/static/cases/'+filename,time.time(),sponsor_url or ('https://t.me/'+channel if not channel.startswith('-100') else '')))
         await con.commit()
     return {'ok':True,'id':cur.lastrowid,'image_url':'/static/cases/'+filename}
 
@@ -5765,6 +5776,8 @@ async def admin_create_task(payload:dict,user=Depends(authorized_user)):
     task_type=str(payload.get('task_type','manual'))
     channel=str(payload.get('channel_username','')).strip().lstrip('@')
     task_link=str(payload.get('task_link','')).strip()[:500]
+    if task_type == 'telegram_subscription' and task_link and not re.fullmatch(r'https://t\.me/(?:\+[A-Za-z0-9_-]+|[A-Za-z0-9_]{5,32}(?:\?[^\s]*)?)', task_link):
+        raise HTTPException(400,'Ссылка спонсора должна быть вида https://t.me/...')
     if task_type not in ('manual','telegram_subscription','telegram_vote','telegram_boost','giveaway'):
         raise HTTPException(400,'Неизвестный тип задания')
     if task_type in ('telegram_subscription','telegram_vote','telegram_boost') and not channel:
@@ -6364,7 +6377,10 @@ async def admin_create_giveaway(payload:dict,user=Depends(authorized_user)):
         if not (re.fullmatch(r'[A-Za-z0-9_]{5,32}',channel) or re.fullmatch(r'-100\d{5,20}',channel)):
             raise HTTPException(400,'Укажи корректный @username канала или числовой ID канала')
     min_deposit=max(0,min(100000000,int(raw_conditions.get('min_lifetime_deposit_cents') or 0)))
-    conditions={'telegram_channel':channel,'min_lifetime_deposit_cents':min_deposit}
+    sponsor_url=str(raw_conditions.get('telegram_join_url') or '').strip()[:500]
+    if sponsor_url and not re.fullmatch(r'https://t\.me/(?:\+[A-Za-z0-9_-]+|[A-Za-z0-9_]{5,32}(?:\?[^\s]*)?)',sponsor_url):
+        raise HTTPException(400,'Ссылка спонсора должна быть вида https://t.me/...')
+    conditions={'telegram_channel':channel,'telegram_join_url':sponsor_url,'min_lifetime_deposit_cents':min_deposit}
     if entry=='free': max_tickets=1
     if not title or ends<=time.time():raise HTTPException(400,'Укажи название и будущую дату завершения')
     if entry not in ('free','paid') or (entry=='paid' and ticket_price<1):raise HTTPException(400,'Укажи корректный тип входа и цену билета')
