@@ -2445,7 +2445,7 @@ async function loadAdminGiveawayCatalog(){const q=document.getElementById('admin
 function selectAdminGiveawayPrize(i){const x=(window._adminGiveawayCatalogItems||[])[i];if(!x)return;adminGiveawaySelectedPrize=x;const el=document.getElementById('adminGiveawaySelectedPrize');if(el)el.innerHTML=`<b>✓ ${escapeHtml(x.display_name||x.name)}</b><br>${money(Number(x.price_cents||0))} 🌑`;}
 async function adminCreateGiveaway(){const title=document.getElementById('adminGiveawayTitle')?.value.trim(),desc=document.getElementById('adminGiveawayDescription')?.value.trim()||'',entry=document.getElementById('adminGiveawayEntryType')?.value||'free',endText=document.getElementById('adminGiveawayEndsAt')?.value,winners=Number(document.getElementById('adminGiveawayWinners')?.value||1);if(!title||!endText){notify('Укажи название и дату завершения');return;}let prize={};if(adminGiveawayPrizeType==='catalog'){if(!adminGiveawaySelectedPrize){notify('Выбери скин из каталога');return;}prize={prize_type:'catalog',prize_catalog_name:adminGiveawaySelectedPrize.name};}else{const name=document.getElementById('adminGiveawayManualName')?.value.trim();if(!name){notify('Укажи название приза');return;}prize={prize_type:'manual',prize_name:name,prize_value_cents:Math.round(Number(document.getElementById('adminGiveawayManualValue')?.value||0)*100)};const f=document.getElementById('adminGiveawayManualImage')?.files?.[0];if(f){if(f.size>3*1024*1024){notify('Изображение должно быть до 3 МБ');return;}prize.prize_image_base64=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(f);});}}
 const endAt=Math.floor(new Date(endText).getTime()/1000);if(!Number.isFinite(endAt)||endAt<=Date.now()/1000){notify('Дата завершения должна быть в будущем');return;}const channel=(document.getElementById('adminGiveawayTelegramChannel')?.value||'').trim();const depositValue=Number(document.getElementById('adminGiveawayMinDeposit')?.value||0);if(!Number.isFinite(depositValue)||depositValue<0||depositValue>1000000){notify('Проверь сумму минимального депозита');return;}const conditions={telegram_channel:channel,telegram_join_url:(document.getElementById('adminGiveawaySponsorUrl')?.value||'').trim(),min_lifetime_deposit_cents:Math.round(depositValue*100)};const body={title,description:desc,...prize,entry_type:entry,ticket_price_cents:entry==='paid'?Math.round(Number(document.getElementById('adminGiveawayTicketPrice')?.value||0)*100):0,ends_at:endAt,winner_count:Math.max(1,Math.min(20,winners)),max_tickets_per_user:entry==='free'?1:Math.max(0,Number(document.getElementById('adminGiveawayMaxTickets')?.value||0)),max_participants:Math.max(0,Number(document.getElementById('adminGiveawayMaxParticipants')?.value||0)),conditions};if(entry==='paid'&&body.ticket_price_cents<1){notify('Укажи цену билета');return;}try{await api('/api/admin/giveaways','POST',body);notify('Розыгрыш создан');['adminGiveawayTitle','adminGiveawayDescription','adminGiveawayManualName','adminGiveawayManualValue','adminGiveawayTelegramChannel','adminGiveawaySponsorUrl','adminGiveawayMinDeposit'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});await loadAdminGiveaways();}catch(e){notify(e.message||'Ошибка создания');}}
-async function loadAdminGiveaways(){const el=document.getElementById('adminGiveawayList'),panel=document.getElementById('adminGiveawaysPanel');if(!el||!profile?.is_admin)return;if(panel)panel.style.display='block';try{const d=await api('/api/admin/giveaways');el.innerHTML=(d.giveaways||[]).map(g=>`<div class="giveaway-admin-row"><div><b>${escapeHtml(g.title)}</b><small>${escapeHtml(g.prize_name)} · ${g.status==='active'?'Активен':g.status==='completed'?'Завершён':'Остановлен'}<br>${g.participants} участников · ${g.total_tickets} билетов${g.winners?.length?'<br>Победители: '+g.winners.map(w=>escapeHtml(w.display_name)+' (ID '+w.user_id+')').join(', '):''}</small></div><div class="giveaway-admin-actions">${g.status==='active'?`<button onclick="adminFinishGiveaway(${g.id})">ЗАВЕРШИТЬ</button>`:''}<button onclick="adminToggleGiveaway(${g.id},'${g.status==='active'?'cancelled':'active'}')">${g.status==='active'?'СТОП':'ВКЛ'}</button></div></div>`).join('')||'Розыгрышей пока нет';}catch(e){el.textContent=e.message;}}
+async function loadAdminGiveaways(){const el=document.getElementById('adminGiveawayList'),panel=document.getElementById('adminGiveawaysPanel');if(!el||!profile?.is_admin)return;if(panel)panel.classList.remove('ja-admin-tab-hidden');try{const d=await api('/api/admin/giveaways');el.innerHTML=(d.giveaways||[]).map(g=>`<div class="giveaway-admin-row"><div><b>${escapeHtml(g.title)}</b><small>${escapeHtml(g.prize_name)} · ${g.status==='active'?'Активен':g.status==='completed'?'Завершён':'Остановлен'}<br>${g.participants} участников · ${g.total_tickets} билетов${g.winners?.length?'<br>Победители: '+g.winners.map(w=>escapeHtml(w.display_name)+' (ID '+w.user_id+')').join(', '):''}</small></div><div class="giveaway-admin-actions">${g.status==='active'?`<button onclick="adminFinishGiveaway(${g.id})">ЗАВЕРШИТЬ</button>`:''}<button onclick="adminToggleGiveaway(${g.id},'${g.status==='active'?'cancelled':'active'}')">${g.status==='active'?'СТОП':'ВКЛ'}</button></div></div>`).join('')||'Розыгрышей пока нет';}catch(e){el.textContent=e.message;}}
 async function adminFinishGiveaway(id){if(!confirm('Завершить розыгрыш и случайно выбрать победителя(ей)?'))return;try{await api(`/api/admin/giveaways/${id}/finish`,'POST',{});notify('Розыгрыш завершён');await loadAdminGiveaways();}catch(e){notify(e.message);}}
 async function adminToggleGiveaway(id,status){try{await api(`/api/admin/giveaways/${id}/status`,'PATCH',{status});await loadAdminGiveaways();}catch(e){notify(e.message);}}
 
@@ -2957,17 +2957,7 @@ async function loadMe() {
         const adminRace=document.getElementById('adminRacePanel');
         if(adminTasks) adminTasks.style.display=profile.is_admin?'block':'none';
         if(adminRace) adminRace.style.display=profile.is_admin?'block':'none';
-        if(profile.is_admin) { loadBroadcastHistory(); loadAdminTopupPromos(); loadSecurityReviews(); loadAdminAnalytics(); searchAdminUsers(); setupAdminAccordions(); } let initialAdminTab='stats'; try{const saved=localStorage.getItem('ja_admin_last_tab');if(saved&&JA_ADMIN_GROUPS[saved])initialAdminTab=saved;}catch(e){} switchAdminTab(initialAdminTab);
-        const adminSecurity=document.getElementById('adminSecurityPanel');
-        if(adminSecurity) adminSecurity.style.display=profile.is_admin?'block':'none';
-        const adminAnalytics=document.getElementById('adminAnalyticsPanel');
-        if(adminAnalytics) adminAnalytics.style.display=profile.is_admin?'block':'none';
-        const adminUsers=document.getElementById('adminUsersPanel');
-        if(adminUsers) adminUsers.style.display=profile.is_admin?'block':'none';
-        const adminFinance=document.getElementById('adminFinancePanel');
-        if(adminFinance) adminFinance.style.display=profile.is_admin?'block':'none';
-        const adminAudit=document.getElementById('adminAuditPanel');
-        if(adminAudit) adminAudit.style.display=profile.is_admin?'block':'none';
+        if(profile.is_admin) { loadBroadcastHistory(); loadAdminTopupPromos(); loadSecurityReviews(); loadAdminAnalytics(); searchAdminUsers(); /* top-level tabs own visibility; do not build a second accordion navigation */ } let initialAdminTab='stats'; try{const saved=localStorage.getItem('ja_admin_last_tab');if(saved&&JA_ADMIN_GROUPS[saved])initialAdminTab=saved;}catch(e){} switchAdminTab(initialAdminTab);
         if(profile.is_admin){loadAdminFinance();loadAdminAudit();}
 
         const headerBalance=document.getElementById('headerBalance');
@@ -4369,12 +4359,12 @@ function renderJakoniTasks(){
         const verified=['telegram_subscription','telegram_boost'].includes(t.task_type);
         const isGiveaway=t.task_type==='giveaway';
         const channel=String(t.channel_username||'').replace(/^@/,'');
-        const link=t.click_url||t.task_link||(channel?`https://t.me/${encodeURIComponent(channel)}`:'');
+        const link=t.task_link||(channel?`https://t.me/${encodeURIComponent(channel)}`:'');
         const status=t.completed?'ГОТОВО':(t.pending?'НА ПРОВЕРКЕ':'');
         const action=t.completed?'<span class="task-complete-badge">✓ ГОТОВО</span>':(t.pending?'<span class="task-pending-badge">НА ПРОВЕРКЕ</span>':`<button class="task-action-btn" onclick="claimTask(${Number(t.id)},this)">${isGiveaway?'УЧАСТВОВАТЬ':(t.task_type==='telegram_vote'?'ОТПРАВИТЬ':(verified?'ПРОВЕРИТЬ':'ЗАБРАТЬ'))} <span>›</span></button>`);
         const avatar=`<div class="task-avatar-wrap">${taskFallbackIcon(t)}${t.channel_photo_url?`<img src="${escapeHtml(t.channel_photo_url)}" class="task-channel-avatar task-channel-photo" alt="" loading="lazy" decoding="async" onerror="this.remove()">`:''}</div>`;
         return `<article class="task-card task-card-premium ${t.completed?'is-completed':''} ${t.pending?'is-pending':''}">
-          <div class="task-card-main">${avatar}<div class="task-card-copy"><span class="task-type-chip">${taskTypeLabel(t)}</span><b>${escapeHtml(t.title)}</b><p>${escapeHtml(t.description||'Выполни условие и получи награду.')}</p>${link?`<button type="button" class="task-open-link" data-task-url="${escapeHtml(link)}" onclick="openTaskTelegramLink(event,this)">ОТКРЫТЬ ССЫЛКУ <span>↗</span></button>`:''}</div>
+          <div class="task-card-main">${avatar}<div class="task-card-copy"><span class="task-type-chip">${taskTypeLabel(t)}</span><b>${escapeHtml(t.title)}</b><p>${escapeHtml(t.description||'Выполни условие и получи награду.')}</p>${link?`<button type="button" class="task-open-link" data-task-url="${escapeHtml(link)}" data-task-id="${Number(t.id)}" onclick="openTaskTelegramLink(event,this)">${t.task_type==='telegram_subscription'?'ПОДПИСАТЬСЯ НА КАНАЛ':'ОТКРЫТЬ ССЫЛКУ'} <span>↗</span></button>`:''}</div>
           <div class="task-reward-box"><strong>${isGiveaway?'УЧАСТИЕ':'+'+money(t.reward_cents)}</strong><span>${isGiveaway?'В РОЗЫГРЫШЕ':'КРИСТАЛЛОВ'}</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 7 7-7 13L5 9z"/><path d="m5 9 7 2 7-2M12 2v9"/></svg></div></div>
           <div class="task-card-footer"><span class="task-card-kind">${status|| (isGiveaway?'РЕГИСТРАЦИЯ В РОЗЫГРЫШЕ':t.task_type==='telegram_vote'?'РУЧНАЯ ПРОВЕРКА':verified?'АВТОПРОВЕРКА TELEGRAM':'НАГРАДА ЗА ВЫПОЛНЕНИЕ')}</span>${action}</div>
         </article>`;
@@ -4412,7 +4402,7 @@ async function loadSubscriptionCases(){
    <div class="subscription-case-art">${c.image_url?`<img class="subscription-case-uploaded-image" src="${escapeHtml(c.image_url)}?v=${Date.now()}" alt="${escapeHtml(c.title)}" loading="eager" decoding="async" onerror="this.remove();this.parentElement.classList.add('image-missing');this.parentElement.textContent='🎁'">`:'🎁'}</div>
    <div class="subscription-case-info"><b>${escapeHtml(c.title)}</b><small>Подписка на @${escapeHtml(c.channel_username)} · награда ${c.reward_min_cents!=null?money(c.reward_min_cents)+'–'+money(c.reward_max_cents):'по каталогу'} 🌑</small>
     <div class="subscription-case-skins-empty">Содержимое кейса откроется после проверки подписки.</div>
-    <div class="subscription-case-actions"><a class="secondary-btn" href="${escapeHtml(c.sponsor_url||((String(c.channel_username).startsWith('-100'))?'#':'https://t.me/'+String(c.channel_username).replace(/^@/,'')))}" target="_blank" rel="noopener">ПОДПИСАТЬСЯ НА КАНАЛ</a><button class="primary-btn" ${c.claimed?'disabled':''} onclick="claimSubscriptionCase(${c.id},this)">${c.claimed?'УЖЕ ПОЛУЧЕНО':'ПРОВЕРИТЬ И ОТКРЫТЬ'}</button></div>
+    <div class="subscription-case-actions"><button type="button" class="secondary-btn" data-task-url="${escapeHtml(c.sponsor_url||((String(c.channel_username).startsWith('-100'))?'':'https://t.me/'+String(c.channel_username).replace(/^@/,'')))}" onclick="openTaskTelegramLink(event,this)">ПОДПИСАТЬСЯ НА КАНАЛ</button><button class="primary-btn" ${c.claimed?'disabled':''} onclick="claimSubscriptionCase(${c.id},this)">${c.claimed?'УЖЕ ПОЛУЧЕНО':'ПРОВЕРИТЬ И ОТКРЫТЬ'}</button></div>
    </div></article>`).join('')||'<div class="empty">Пока нет активных кейсов за подписку.</div>';
   targets.forEach(el=>{el.innerHTML=markup;});
  }catch(e){targets.forEach(el=>{el.innerHTML=`<div class="empty">${escapeHtml(e.message)}</div>`;});}
@@ -4668,40 +4658,30 @@ async function checkDailyUsernameTask(){
 }
 async function claimDailyUsernameTask(){try{const d=await api('/api/tasks/daily-username/claim','POST',{});notify('Начислено +'+money(d.reward_cents)+' 🌑');await loadMe();await loadDailyUsernameTask();}catch(e){notify(e.message);}}
 
-function openTaskTelegramLink(event, button) {
+async function openTaskTelegramLink(event, button) {
     if (event) event.preventDefault();
     const raw = String(button?.dataset?.taskUrl || '').trim();
     if (!raw) return;
-    let url;
+    let target;
     try {
-        const normalized = raw.startsWith('@')
-            ? 'https://t.me/' + raw.slice(1)
-            : raw.startsWith('t.me/')
-                ? 'https://' + raw
-                : raw;
-        url = new URL(normalized, window.location.origin);
-    } catch (_) {
-        notify('Ссылка задания указана некорректно');
+        const normalized = raw.startsWith('@') ? 'https://t.me/' + raw.slice(1) : raw.startsWith('t.me/') ? 'https://' + raw : raw;
+        target = new URL(normalized, window.location.origin);
+    } catch (_) { notify('Ссылка задания указана некорректно'); return; }
+    if (!['http:', 'https:'].includes(target.protocol)) { notify('Недопустимая ссылка задания'); return; }
+    if (button?.dataset?.taskId) {
+        try {
+            const tracked = await api('/api/tasks/' + Number(button.dataset.taskId) + '/click');
+            if (tracked?.url) target = new URL(tracked.url);
+        } catch (e) { notify(e.message || 'Не удалось открыть ссылку задания'); return; }
+    }
+    const host = target.hostname.toLowerCase();
+    if (['t.me','www.t.me','telegram.me','www.telegram.me'].includes(host)) {
+        target.protocol = 'https:'; target.hostname = 't.me';
+        if (tg?.openTelegramLink) tg.openTelegramLink(target.href);
+        else window.location.href = target.href;
         return;
     }
-    if (!['http:', 'https:', 'tg:'].includes(url.protocol)) {
-        notify('Недопустимая ссылка задания');
-        return;
-    }
-    const host = url.hostname.toLowerCase();
-    const isTelegramLink = ['t.me', 'www.t.me', 'telegram.me', 'www.telegram.me'].includes(host);
-    if (isTelegramLink) {
-        url.protocol = 'https:';
-        url.hostname = 't.me';
-        if (tg?.openTelegramLink) {
-            tg.openTelegramLink(url.href);
-        } else {
-            window.location.href = url.href;
-        }
-        return;
-    }
-    if (tg?.openLink) tg.openLink(url.href);
-    else window.open(url.href, '_blank', 'noopener');
+    if (tg?.openLink) tg.openLink(target.href); else window.open(target.href, '_blank', 'noopener');
 }
 
 async function claimTask(id, button=null) {
@@ -5019,7 +4999,6 @@ async function decideSecurity(userId,decision){
 
 async function init() {
     initJAKONIReferenceLayout();
-    setupAdminAccordions();
     registerDeviceSignal();
 
     // Сразу показываем главную, не ждём ответа всех API.
@@ -5815,26 +5794,26 @@ const JA_ADMIN_GROUPS={
  traffic:['jaAdminTrafficPanel'],
  users:['adminUsersPanel'],
  security:['adminSecurityPanel'],
- manage:['adminMarketPanel','adminTasksPanel'],
+ manage:['adminTasksPanel'],
  rewards:['adminGiveawaysPanel','adminRacePanel'],
- history:['adminAuditPanel']
+ history:['adminAuditPanel','adminMarketPanel']
 };
-const JA_ADMIN_HINTS={stats:'Основные показатели проекта',finance:'Пополнения, расходы и заявки на вывод',traffic:'Регистрации и приглашённые пользователи',users:'Поиск и управление аккаунтами',security:'Проверка подозрительной активности',manage:'Все существующие инструменты и настройки проекта',rewards:'Розыгрыши, реферальная гонка и призы',history:'Журнал действий администраторов'};
+const JA_ADMIN_HINTS={stats:'Основные показатели проекта',finance:'Пополнения, расходы и заявки на вывод',traffic:'Переходы, выполнения заданий и конверсия',users:'Поиск и управление аккаунтами',security:'Проверка подозрительной активности',manage:'Задания, кейсы за подписку, промокоды, выводы и рассылки',rewards:'Розыгрыши, реферальная гонка и призы',history:'Журнал действий и интеграции'};
 function switchAdminTab(tab){
  const root=document.getElementById('page-admin');if(!root||!profile?.is_admin)return;
  const allIds=[...new Set(Object.values(JA_ADMIN_GROUPS).flat())];
- allIds.forEach(id=>{const el=root.querySelector('#'+CSS.escape(id));if(!el)return;el.style.display=(JA_ADMIN_GROUPS[tab]||[]).includes(id)?'':'none';});
+ allIds.forEach(id=>{const el=root.querySelector('#'+CSS.escape(id));if(!el)return;const visible=(JA_ADMIN_GROUPS[tab]||[]).includes(id);el.classList.toggle('ja-admin-tab-hidden',!visible);el.classList.toggle('ja-admin-tab-active',visible);});
  root.querySelectorAll('[data-admin-tab]').forEach(b=>{const on=b.dataset.adminTab===tab;b.classList.toggle('active',on);b.setAttribute('aria-selected',on?'true':'false');});
  try{localStorage.setItem('ja_admin_last_tab',tab);}catch(e){}
  const hint=document.getElementById('jaAdminTabHint');if(hint)hint.textContent=JA_ADMIN_HINTS[tab]||'';
- if(tab==='stats'){if(typeof loadAdminAnalytics==='function')loadAdminAnalytics();}
+ if(tab==='stats'&&typeof loadAdminAnalytics==='function')loadAdminAnalytics();
  if(tab==='finance'&&typeof loadAdminFinance==='function')loadAdminFinance();
  if(tab==='traffic')loadJaAdminTraffic();
  if(tab==='users'&&typeof searchAdminUsers==='function')searchAdminUsers();
  if(tab==='security'&&typeof loadSecurityReviews==='function')loadSecurityReviews();
  if(tab==='rewards'){if(typeof loadAdminGiveaways==='function')loadAdminGiveaways();if(typeof loadRace==='function')loadRace();}
- if(tab==='history'&&typeof loadAdminAudit==='function')loadAdminAudit();
- if(tab==='manage'){if(typeof checkMarketCsgoApi==='function')checkMarketCsgoApi();if(typeof loadTasks==='function')loadTasks();}
+ if(tab==='history'){if(typeof loadAdminAudit==='function')loadAdminAudit();if(typeof checkMarketCsgoApi==='function')checkMarketCsgoApi();}
+ if(tab==='manage'&&typeof loadTasks==='function')loadTasks();
  const active=root.querySelector('[data-admin-tab="'+tab+'"]');if(active&&active.scrollIntoView)active.scrollIntoView({block:'nearest',inline:'center',behavior:'smooth'});
 }
 
@@ -7811,4 +7790,8 @@ button.battle-room-close {
 .ja-traffic-table-head button{border:0;border-radius:11px;padding:9px 11px;background:linear-gradient(110deg,#ed3295,#9844e9);color:#fff;font-size:11px;font-weight:800}
 .ja-traffic-participants{display:grid;gap:7px}.ja-traffic-person{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px;border:1px solid rgba(190,130,210,.13);border-radius:12px;background:rgba(31,24,39,.7);min-width:0}.ja-traffic-person>div{min-width:0}.ja-traffic-person b,.ja-traffic-person small{display:block;overflow-wrap:anywhere}.ja-traffic-person b{font-size:11px;color:#f5eafa}.ja-traffic-person small{font-size:9px;color:#aa9ab2;margin-top:3px}.ja-traffic-tag{flex:0 0 auto;padding:5px 7px;border-radius:8px;font-size:9px;font-weight:800;background:rgba(230,150,90,.12);color:#ffc18c}.ja-traffic-tag.clean{background:rgba(65,190,130,.12);color:#83e0b0}.ja-traffic-tag.blocked{background:rgba(235,80,100,.13);color:#ff9aa8}
 @media(max-width:360px){.ja-traffic-filters{grid-template-columns:1fr}.ja-traffic-filters button{min-height:64px}}
+
+#page-admin .ja-admin-tab-hidden{display:none!important}
+#page-admin .ja-admin-tab-active{display:block!important}
+#page-admin #admin-online-card.ja-admin-tab-active{display:flex!important}
 </style>
