@@ -1726,8 +1726,37 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
 
 <!-- TASKS -->
 <section class="page" id="page-admin">
-  <div class="upgrade-banner"><h2>🛠 АДМИН-ПАНЕЛЬ</h2><p>Управление заданиями, гонкой и всеми инструментами проекта.</p></div>
-  <div class="panel admin-online-card" style="padding:12px 14px;margin-top:12px;display:flex;align-items:center;justify-content:space-between"><span>🟢 Сейчас в приложении</span><b><span id="adminOnlineCount">—</span> пользователей</b></div>
+  <div class="upgrade-banner"><h2>🛠 АДМИН-ПАНЕЛЬ</h2><p>Единый центр управления JAKONI UP.</p></div>
+  <nav class="ja-admin-nav" id="jaAdminNav" aria-label="Разделы админ-панели">
+    <button type="button" class="active" data-admin-tab="stats" onclick="switchAdminTab('stats')">📊 Стата</button>
+    <button type="button" data-admin-tab="finance" onclick="switchAdminTab('finance')">💰 Финансы</button>
+    <button type="button" data-admin-tab="traffic" onclick="switchAdminTab('traffic')">🚀 Трафик</button>
+    <button type="button" data-admin-tab="users" onclick="switchAdminTab('users')">👥 Пользователи</button>
+    <button type="button" data-admin-tab="security" onclick="switchAdminTab('security')">🛡 Антифрод</button>
+    <button type="button" data-admin-tab="manage" onclick="switchAdminTab('manage')">⚙️ Управление</button>
+    <button type="button" data-admin-tab="rewards" onclick="switchAdminTab('rewards')">🎁 Награды</button>
+    <button type="button" data-admin-tab="history" onclick="switchAdminTab('history')">📜 История</button>
+  </nav>
+  <div class="ja-admin-tab-hint" id="jaAdminTabHint">Основные показатели проекта</div>
+  <div class="panel ja-traffic-panel" id="jaAdminTrafficPanel" style="display:none;padding:14px;margin-top:12px">
+    <div class="ja-admin-panel-head"><div><h3>🚀 ТРАФИК И ВЫПОЛНЕНИЕ ЗАДАНИЙ</h3><p>Переходы по ссылкам, выполнения и проверка качества участников.</p></div><button type="button" onclick="loadJaAdminTraffic()" aria-label="Обновить">⟳</button></div>
+    <label class="ja-traffic-label" for="jaTrafficTaskSelect">ЗАДАНИЕ ДЛЯ АНАЛИЗА</label>
+    <select id="jaTrafficTaskSelect" class="trade-input" onchange="loadJaAdminTraffic()"><option value="0">Все задания</option></select>
+    <div class="ja-traffic-grid" id="jaAdminTrafficGrid"><div class="muted">Загрузка статистики...</div></div>
+    <div class="ja-traffic-conversion" id="jaTrafficConversion">Конверсия будет рассчитана по фактически записанным переходам.</div>
+    <div class="ja-traffic-label">КАКОЙ ТРАФИК ПОКАЗАТЬ</div>
+    <div class="ja-traffic-filters" id="jaTrafficFilters">
+      <button type="button" class="active" data-traffic-category="all" onclick="setJaTrafficCategory('all')"><b>Все</b><span>Все участники</span></button>
+      <button type="button" data-traffic-category="suspicious" onclick="setJaTrafficCategory('suspicious')"><b>Подозрительные</b><span>Есть активные флаги проверки</span></button>
+      <button type="button" data-traffic-category="multi" onclick="setJaTrafficCategory('multi')"><b>Совпадения устройств</b><span>Обнаружены общие device-токены</span></button>
+      <button type="button" data-traffic-category="blocked" onclick="setJaTrafficCategory('blocked')"><b>Заблокированные</b><span>Неактивные аккаунты</span></button>
+      <button type="button" data-traffic-category="clean" onclick="setJaTrafficCategory('clean')"><b>Чистые</b><span>Без текущих флагов</span></button>
+    </div>
+    <div class="ja-traffic-table-head"><b>УЧАСТНИКИ</b><button type="button" onclick="downloadJaTrafficCsv()">📥 Скачать CSV</button></div>
+    <div id="jaTrafficParticipants" class="ja-traffic-participants"><div class="muted">Выбери задание или загрузи статистику.</div></div>
+    <div class="ja-traffic-note">Переходы начинают учитываться после установки этой версии. Для заданий типа Contest Telegram Telegram не предоставляет проверку подписки. Статус подписки и отписки не показывается, если его нельзя достоверно получить. Совпадение устройства — сигнал для ручной проверки, а не доказательство нарушения.</div>
+  </div>
+  <div id="admin-online-card" class="panel admin-online-card" style="padding:12px 14px;margin-top:12px;display:flex;align-items:center;justify-content:space-between"><span>🟢 Сейчас в приложении</span><b><span id="adminOnlineCount">—</span> пользователей</b></div>
   <div class="panel" style="padding:14px;margin-top:14px" id="adminMarketPanel">
     <h3 style="margin:0 0 8px">🔗 MARKET.CSGO API</h3>
     <p class="muted" style="font-size:11px;margin:0 0 10px">Проверка защищённого соединения с торговым аккаунтом. API-ключ хранится только на сервере Railway.</p>
@@ -2923,7 +2952,7 @@ async function loadMe() {
         const adminRace=document.getElementById('adminRacePanel');
         if(adminTasks) adminTasks.style.display=profile.is_admin?'block':'none';
         if(adminRace) adminRace.style.display=profile.is_admin?'block':'none';
-        if(profile.is_admin) { loadBroadcastHistory(); loadAdminTopupPromos(); loadSecurityReviews(); loadAdminAnalytics(); searchAdminUsers(); setupAdminAccordions(); }
+        if(profile.is_admin) { loadBroadcastHistory(); loadAdminTopupPromos(); loadSecurityReviews(); loadAdminAnalytics(); searchAdminUsers(); setupAdminAccordions(); } switchAdminTab('stats');
         const adminSecurity=document.getElementById('adminSecurityPanel');
         if(adminSecurity) adminSecurity.style.display=profile.is_admin?'block':'none';
         const adminAnalytics=document.getElementById('adminAnalyticsPanel');
@@ -4334,7 +4363,7 @@ function renderJakoniTasks(){
         const verified=['telegram_subscription','telegram_boost'].includes(t.task_type);
         const isGiveaway=t.task_type==='giveaway';
         const channel=String(t.channel_username||'').replace(/^@/,'');
-        const link=t.task_link||(channel?`https://t.me/${encodeURIComponent(channel)}`:'');
+        const link=t.click_url||t.task_link||(channel?`https://t.me/${encodeURIComponent(channel)}`:'');
         const status=t.completed?'ГОТОВО':(t.pending?'НА ПРОВЕРКЕ':'');
         const action=t.completed?'<span class="task-complete-badge">✓ ГОТОВО</span>':(t.pending?'<span class="task-pending-badge">НА ПРОВЕРКЕ</span>':`<button class="task-action-btn" onclick="claimTask(${Number(t.id)},this)">${isGiveaway?'УЧАСТВОВАТЬ':(t.task_type==='telegram_vote'?'ОТПРАВИТЬ':(verified?'ПРОВЕРИТЬ':'ЗАБРАТЬ'))} <span>›</span></button>`);
         const avatar=`<div class="task-avatar-wrap">${taskFallbackIcon(t)}${t.channel_photo_url?`<img src="${escapeHtml(t.channel_photo_url)}" class="task-channel-avatar task-channel-photo" alt="" loading="lazy" decoding="async" onerror="this.remove()">`:''}</div>`;
@@ -5770,6 +5799,71 @@ body::before{background:radial-gradient(ellipse at 75% 18%,rgba(87,35,190,.22),t
   function start(){normalize(document);const observer=new MutationObserver(records=>records.forEach(r=>r.addedNodes.forEach(n=>{if(n.nodeType===1)normalize(n);})));observer.observe(document.body,{subtree:true,childList:true});}
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
 })();
+
+/* Unified admin sections: existing management panels are preserved and grouped, not recreated. */
+const JA_ADMIN_GROUPS={
+ stats:['admin-online-card','adminAnalyticsPanel'],
+ finance:['adminFinancePanel'],
+ users:['adminUsersPanel'],
+ security:['adminSecurityPanel'],
+ manage:['adminMarketPanel','adminTasksPanel'],
+ rewards:['adminGiveawaysPanel','adminRacePanel'],
+ history:['adminAuditPanel'],
+ traffic:['jaAdminTrafficPanel']
+};
+const JA_ADMIN_HINTS={stats:'Основные показатели проекта',finance:'Пополнения, расходы и заявки на вывод',traffic:'Регистрации и приглашённые пользователи',users:'Поиск и управление аккаунтами',security:'Проверка подозрительной активности',manage:'Все существующие инструменты и настройки проекта',rewards:'Розыгрыши, реферальная гонка и призы',history:'Журнал действий администраторов'};
+function switchAdminTab(tab){
+ const root=document.getElementById('page-admin');if(!root||!profile?.is_admin)return;
+ const allIds=[...new Set(Object.values(JA_ADMIN_GROUPS).flat())];
+ allIds.forEach(id=>{const el=root.querySelector('#'+CSS.escape(id));if(!el)return;el.style.display=(JA_ADMIN_GROUPS[tab]||[]).includes(id)?'':'none';});
+ root.querySelectorAll('[data-admin-tab]').forEach(b=>{const on=b.dataset.adminTab===tab;b.classList.toggle('active',on);b.setAttribute('aria-selected',on?'true':'false');});
+ const hint=document.getElementById('jaAdminTabHint');if(hint)hint.textContent=JA_ADMIN_HINTS[tab]||'';
+ if(tab==='stats'){if(typeof loadAdminAnalytics==='function')loadAdminAnalytics();}
+ if(tab==='finance'&&typeof loadAdminFinance==='function')loadAdminFinance();
+ if(tab==='traffic')loadJaAdminTraffic();
+ if(tab==='users'&&typeof searchAdminUsers==='function')searchAdminUsers();
+ if(tab==='security'&&typeof loadSecurityReviews==='function')loadSecurityReviews();
+ if(tab==='rewards'){if(typeof loadAdminGiveaways==='function')loadAdminGiveaways();if(typeof loadRace==='function')loadRace();}
+ if(tab==='history'&&typeof loadAdminAudit==='function')loadAdminAudit();
+ if(tab==='manage'){if(typeof checkMarketCsgoApi==='function')checkMarketCsgoApi();if(typeof loadTasks==='function')loadTasks();}
+ const active=root.querySelector('[data-admin-tab="'+tab+'"]');if(active&&active.scrollIntoView)active.scrollIntoView({block:'nearest',inline:'center',behavior:'smooth'});
+}
+let jaTrafficCategory='all';
+let jaTrafficLastData=null;
+function setJaTrafficCategory(category){
+ jaTrafficCategory=category;
+ document.querySelectorAll('#jaTrafficFilters [data-traffic-category]').forEach(b=>b.classList.toggle('active',b.dataset.trafficCategory===category));
+ loadJaAdminTraffic();
+}
+async function loadJaAdminTraffic(){
+ const box=document.getElementById('jaAdminTrafficGrid');if(!box||!profile?.is_admin)return;
+ box.innerHTML='<div class="muted">Обновляем показатели...</div>';
+ const select=document.getElementById('jaTrafficTaskSelect');
+ const taskId=Number(select?.value||0);
+ try{
+  const d=await api('/api/admin/traffic?task_id='+encodeURIComponent(taskId)+'&category='+encodeURIComponent(jaTrafficCategory)+'&limit=500');
+  jaTrafficLastData=d;
+  if(select){const current=String(d.selected_task_id||0);const opts=['<option value="0">Все задания</option>',...(d.tasks||[]).map(t=>`<option value="${Number(t.id)}">${escapeHtml(t.title||('Задание #'+t.id))}${t.active?'':' · выключено'}</option>`)];select.innerHTML=opts.join('');select.value=current;}
+  document.querySelectorAll('#jaTrafficFilters [data-traffic-category]').forEach(b=>{const k=b.dataset.trafficCategory;const count=Number(d.counts?.[k]||0);const label=b.querySelector('b');if(label){const names={all:'Все',suspicious:'Подозрительные',multi:'Совпадения устройств',blocked:'Заблокированные',clean:'Чистые'};label.textContent=(names[k]||k)+' · '+count;}});
+  const n=Number(d.clicks)||0,c=Number(d.completed)||0,p=Number(d.pending)||0;
+  const conv=n>0?Math.min(100,c/n*100).toFixed(1)+'%':'—';
+  const rows=[[n,'Перешли по ссылке'],[c,'Выполнили задание'],[p,'Ожидают проверки'],[conv,'Конверсия переход → выполнение']];
+  box.innerHTML=rows.map(([v,label])=>`<div class="ja-traffic-card"><b>${escapeHtml(v)}</b><span>${escapeHtml(label)}</span></div>`).join('');
+  const cv=document.getElementById('jaTrafficConversion');if(cv)cv.textContent=n>0?`Из ${n} зафиксированных переходов выполнили задание ${c} (${conv}).`:'Переходы будут учитываться после установки этой версии. Старые переходы задним числом восстановить нельзя.';
+  const list=document.getElementById('jaTrafficParticipants');
+  const people=Array.isArray(d.participants)?d.participants:[];
+  if(list)list.innerHTML=people.length?people.map(u=>`<div class="ja-traffic-person"><div><b>${escapeHtml((u.first_name||'')+(u.username?' @'+u.username:'' )||('ID '+u.user_id))}</b><small>ID ${Number(u.user_id)} · ${escapeHtml(u.completed_at||'')}</small></div><span class="ja-traffic-tag ${u.category==='clean'?'clean':u.category==='blocked'?'blocked':'warn'}">${({clean:'Чистый',blocked:'Заблокирован',multi:'Совпадение устройства',suspicious:'На проверке'})[u.category]||'Участник'}</span></div>`).join(''):'<div class="muted">Участников по выбранному фильтру пока нет.</div>';
+ }catch(e){box.innerHTML='<div class="muted">Не удалось загрузить трафик: '+escapeHtml(e.message||'ошибка запроса')+'</div>';const list=document.getElementById('jaTrafficParticipants');if(list)list.innerHTML='';}
+}
+function downloadJaTrafficCsv(){
+ const rows=jaTrafficLastData?.participants||[];
+ if(!rows.length){showToast?.('Нет данных для выгрузки');return;}
+ const quote=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
+ const lines=[['Telegram ID','Имя','Username','Статус','Флаги','Совпадения устройств','Дата выполнения'],...rows.map(r=>[r.user_id,r.first_name,r.username,r.category,r.flag_count,r.twin_count,r.completed_at])];
+ const csv='\ufeff'+lines.map(row=>row.map(quote).join(';')).join('\r\n');
+ const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='jakoni-traffic.csv';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+
 </script>
 
 
@@ -7675,4 +7769,36 @@ button.battle-room-close {
 <style>
 .admin-metrics-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.admin-metric{min-width:0;padding:12px;border:1px solid rgba(164,91,255,.32);border-radius:13px;background:linear-gradient(145deg,#21163a,#111126)}.admin-metric small{display:block;color:#b9a7ce;font-size:10px;line-height:1.3}.admin-metric b{display:block;margin-top:6px;color:#f2dfff;font-size:17px;overflow-wrap:anywhere}.admin-user-search{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}.admin-user-search .trade-input{min-width:0}.admin-user-row{width:100%;display:flex;align-items:center;gap:8px;text-align:left;padding:10px;margin:6px 0;border:1px solid #55377d;border-radius:12px;background:linear-gradient(120deg,#21183a,#111326);color:#fff}.admin-user-row>span:first-child{flex:1;min-width:0}.admin-user-row b,.admin-user-row small{display:block;overflow-wrap:anywhere}.admin-user-row small{font-size:9px;color:#b8a8ca;margin-top:3px}.admin-user-balance{font-size:10px;color:#e3c4ff;white-space:nowrap}.admin-user-status{font-size:8px;color:#d4a9ff;white-space:nowrap}.admin-user-detail{margin-top:12px;padding:12px;border:1px solid #8a4cba;border-radius:15px;background:linear-gradient(145deg,#211438,#101124)}.admin-user-detail-head{display:flex;justify-content:space-between;align-items:center;gap:8px}.admin-user-detail-head b,.admin-user-detail-head small{display:block;overflow-wrap:anywhere}.admin-user-detail-head small{font-size:9px;color:#b9a8cb;margin-top:4px}.admin-user-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:12px 0}.admin-user-stats>div{padding:9px 5px;text-align:center;border-radius:10px;background:#ffffff0b}.admin-user-stats small{display:block;color:#bca9ce;font-size:9px}.admin-user-stats b{display:block;font-size:12px;margin-top:4px;overflow-wrap:anywhere}.admin-user-actions{display:flex;gap:7px;flex-wrap:wrap;margin:10px 0}.admin-user-actions button{flex:1;min-width:100px;font-size:9px!important}.admin-user-actions .danger{border-color:#a94365!important;color:#ffb1c6!important}.admin-ledger-row{display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px solid #ffffff12;font-size:10px}.admin-ledger-row small{display:block;color:#9e91b0;font-size:8px;margin-top:3px}.admin-ledger-row b{white-space:nowrap;color:#e9d3ff}
 @media(max-width:380px){.admin-metric b{font-size:14px}.admin-user-row{gap:5px;padding:8px}.admin-user-balance{font-size:9px}.admin-user-status{font-size:7px}}
+
+/* JAKONI unified admin navigation */
+.ja-admin-nav{display:flex;gap:8px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;padding:10px 2px 8px;margin:8px 0 4px;position:sticky;top:0;z-index:20;background:linear-gradient(180deg,rgba(13,10,20,.98),rgba(13,10,20,.88));-webkit-overflow-scrolling:touch}
+.ja-admin-nav::-webkit-scrollbar{display:none}
+.ja-admin-nav button{flex:0 0 auto;min-height:42px;padding:0 15px;border:1px solid rgba(202,145,220,.18);border-radius:14px;background:rgba(38,29,47,.88);color:#c9bacf;font:700 12px inherit;white-space:nowrap;transition:background .18s,border-color .18s,transform .18s}
+.ja-admin-nav button.active{color:#fff;border-color:#e63caa;background:linear-gradient(110deg,#ed3295,#9844e9);box-shadow:0 5px 20px rgba(211,48,169,.22)}
+.ja-admin-nav button:active{transform:scale(.97)}
+.ja-admin-tab-hint{font-size:11px;color:var(--muted,#a99ab0);padding:2px 3px 8px}
+.ja-admin-panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+.ja-admin-panel-head h3{margin:0 0 5px;font-size:14px}
+.ja-admin-panel-head p{margin:0;color:var(--muted,#a99ab0);font-size:11px;line-height:1.4}
+.ja-admin-panel-head button{border:1px solid rgba(220,120,205,.25);border-radius:10px;padding:8px 12px;background:#302238;color:#fff}
+.ja-traffic-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.ja-traffic-card{padding:13px;border:1px solid rgba(190,130,210,.16);border-radius:15px;background:linear-gradient(145deg,rgba(57,39,65,.78),rgba(29,23,37,.9));min-width:0}
+.ja-traffic-card b{display:block;color:#ffd36b;font-size:23px;line-height:1.2;margin-bottom:5px;overflow-wrap:anywhere}
+.ja-traffic-card span{display:block;color:#d7c9dc;font-size:11px;line-height:1.35}
+.ja-traffic-note{margin-top:12px;padding:10px 11px;border-radius:12px;background:rgba(150,105,180,.09);color:#b9aabe;font-size:10px;line-height:1.5}
+@media(min-width:700px){.ja-traffic-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+</style>
+
+<style id="jakoni-traffic-analytics-v2">
+.ja-traffic-label{display:block;margin:15px 0 8px;color:#cbb6d2;font-size:10px;font-weight:900;letter-spacing:1px}
+#jaTrafficTaskSelect{width:100%;min-height:44px;margin-bottom:12px;background:#17111f;color:#f5eafa;border:1px solid rgba(211,132,224,.24);border-radius:13px;padding:0 12px}
+.ja-traffic-conversion{margin:10px 0 15px;padding:11px 12px;border-radius:12px;background:rgba(207,55,164,.09);color:#e2cce8;font-size:11px;line-height:1.5}
+.ja-traffic-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.ja-traffic-filters button{min-width:0;min-height:82px;text-align:left;padding:11px;border:1px solid rgba(190,130,210,.16);border-radius:15px;background:linear-gradient(145deg,rgba(57,39,65,.65),rgba(29,23,37,.9));color:#d9c9df}
+.ja-traffic-filters button.active{border-color:#e83eaa;background:linear-gradient(145deg,rgba(112,38,86,.65),rgba(50,27,62,.95));box-shadow:0 0 0 1px rgba(232,62,170,.15)}
+.ja-traffic-filters b,.ja-traffic-filters span{display:block}.ja-traffic-filters b{font-size:13px;color:#fff;margin-bottom:5px}.ja-traffic-filters span{font-size:10px;line-height:1.35;color:#bdaec4}
+.ja-traffic-table-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:17px 0 9px;color:#cbb6d2;font-size:10px;letter-spacing:1px;font-weight:900}
+.ja-traffic-table-head button{border:0;border-radius:11px;padding:9px 11px;background:linear-gradient(110deg,#ed3295,#9844e9);color:#fff;font-size:11px;font-weight:800}
+.ja-traffic-participants{display:grid;gap:7px}.ja-traffic-person{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px;border:1px solid rgba(190,130,210,.13);border-radius:12px;background:rgba(31,24,39,.7);min-width:0}.ja-traffic-person>div{min-width:0}.ja-traffic-person b,.ja-traffic-person small{display:block;overflow-wrap:anywhere}.ja-traffic-person b{font-size:11px;color:#f5eafa}.ja-traffic-person small{font-size:9px;color:#aa9ab2;margin-top:3px}.ja-traffic-tag{flex:0 0 auto;padding:5px 7px;border-radius:8px;font-size:9px;font-weight:800;background:rgba(230,150,90,.12);color:#ffc18c}.ja-traffic-tag.clean{background:rgba(65,190,130,.12);color:#83e0b0}.ja-traffic-tag.blocked{background:rgba(235,80,100,.13);color:#ff9aa8}
+@media(max-width:360px){.ja-traffic-filters{grid-template-columns:1fr}.ja-traffic-filters button{min-height:64px}}
 </style>
