@@ -1807,7 +1807,8 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
       <option value="telegram_boost">Буст канала (автопроверка)</option>
       <option value="giveaway">Принять участие в розыгрыше (регистрация в JAKONI)</option>
     </select>
-    <input class="trade-input" id="adminTaskChannel" placeholder="Username канала, например @jakoni_news" style="display:none">
+    <input class="trade-input" id="adminTaskChannel" placeholder="ID для проверки: @username или -100..." style="display:none">
+    <input class="trade-input" id="adminTaskSponsorUrl" placeholder="Ссылка спонсора для кнопки «Подписаться»: https://t.me/..." style="display:none">
     <input class="trade-input" id="adminTaskLink" placeholder="Ссылка для перехода / голосования (https://...)" style="display:block">
     <div id="adminTaskAvatarBox" style="display:block;margin:8px 0">
       <label class="small-label" for="adminTaskAvatar">АВАТАРКА КАНАЛА / ЗАДАНИЯ · PNG/JPG ДО 3 МБ</label>
@@ -1823,7 +1824,8 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
     <h3 style="margin:0 0 10px">🎁 КЕЙС ЗА ПОДПИСКУ</h3>
     <p class="muted" style="font-size:10px;margin:0 0 8px">Награда рассчитывается по доступным реальным предметам каталога. Пользователь может получить её один раз за всё время существования этого кейса. Выключение кейса не стирает историю получений.</p>
     <input class="trade-input" id="adminSubCaseTitle" maxlength="100" placeholder="Название кейса">
-    <input class="trade-input" id="adminSubCaseChannel" placeholder="Канал Telegram, например @jakoni_news">
+    <input class="trade-input" id="adminSubCaseChannel" placeholder="ID канала для проверки: @username или -100...">
+    <input class="trade-input" id="adminSubCaseSponsorUrl" placeholder="Ссылка спонсора: https://t.me/+... или https://t.me/channel">
     <label class="small-label" for="adminSubCaseImage">КАРТИНКА КЕЙСА · PNG / JPG / WEBP (изображение будет подготовлено автоматически)</label>
     <input class="trade-input" id="adminSubCaseImage" type="file" accept="image/*">
     <div id="adminSubCasePreview" class="muted" style="font-size:10px;margin:5px 0 8px">Файл не выбран</div>
@@ -1905,6 +1907,9 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
     <div class="small-label" style="margin:12px 0 6px">ДОПОЛНИТЕЛЬНЫЕ УСЛОВИЯ УЧАСТИЯ · НЕОБЯЗАТЕЛЬНО</div>
     <label class="giveaway-admin-field">ПОДПИСКА НА TELEGRAM-КАНАЛ
       <input class="trade-input" id="adminGiveawayTelegramChannel" type="text" maxlength="120" placeholder="@username или -1001234567890" autocomplete="off">
+    </label>
+    <label class="giveaway-admin-field" style="margin-top:8px">ССЫЛКА СПОНСОРА ДЛЯ КНОПКИ «ПОДПИСАТЬСЯ»
+      <input class="trade-input" id="adminGiveawaySponsorUrl" type="url" maxlength="500" placeholder="https://t.me/+... или https://t.me/channel">
     </label>
     <label class="giveaway-admin-field" style="margin-top:8px">МИНИМАЛЬНЫЙ ДЕПОЗИТ ЗА ВСЁ ВРЕМЯ, 🌑
       <input class="trade-input" id="adminGiveawayMinDeposit" type="number" min="0" max="1000000" step="0.01" placeholder="Например, 500">
@@ -2412,9 +2417,9 @@ function openGiveawayTelegramChannel(raw){
 }
 function renderGiveawayCard(g,ended=false){
   const price=Number(g.ticket_price_cents||0),qty=Number(g.my_tickets||0),img=g.prize_image_url||'',conditions=g.conditions||{};
-  const channel=String(conditions.telegram_channel||'').trim();
+  const channel=String(conditions.telegram_channel||'').trim();const joinUrl=String(conditions.telegram_join_url||'').trim()||(/^(-100)/.test(channel)?'':'https://t.me/'+channel.replace(/^@/,''));
   const conditionTags=[
-    channel?`<button type="button" class="giveaway-channel-link" data-channel="${escapeHtml(channel)}" onclick="openGiveawayTelegramChannel(this.getAttribute('data-channel'))"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.7 4.3 18.5 20c-.2 1.1-.9 1.4-1.8.9l-5-3.7-2.4 2.3c-.3.3-.6.6-1.2.6l.4-5.1 9.3-8.4c.4-.4-.1-.6-.6-.2L6.1 13.6l-4.9-1.5c-1.1-.3-1.1-1.1.2-1.6L20.5 3c.9-.3 1.6.2 1.2 1.3Z"/></svg>Подписка на Telegram-канал</button>`:'',
+    channel?`<button type="button" class="giveaway-channel-link" data-channel="${escapeHtml(joinUrl)}" onclick="openGiveawayTelegramChannel(this.getAttribute('data-channel'))"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.7 4.3 18.5 20c-.2 1.1-.9 1.4-1.8.9l-5-3.7-2.4 2.3c-.3.3-.6.6-1.2.6l.4-5.1 9.3-8.4c.4-.4-.1-.6-.6-.2L6.1 13.6l-4.9-1.5c-1.1-.3-1.1-1.1.2-1.6L20.5 3c.9-.3 1.6.2 1.2 1.3Z"/></svg>Подписка на Telegram-канал</button>`:'',
     Number(conditions.min_lifetime_deposit_cents||0)>0?`<span class="giveaway-condition">Депозит за всё время от ${money(Number(conditions.min_lifetime_deposit_cents))} ${giveawayCrystal()}</span>`:''
   ].filter(Boolean).join('');
   const art=img?`<img src="${escapeHtml(img)}" alt="${escapeHtml(g.prize_name||g.title)}" loading="lazy" onerror="this.style.display='none'">`:`<span class="fallback">✦</span>`;
@@ -2439,7 +2444,7 @@ function toggleAdminGiveawayEntry(){const paid=document.getElementById('adminGiv
 async function loadAdminGiveawayCatalog(){const q=document.getElementById('adminGiveawayCatalogSearch')?.value||'',el=document.getElementById('adminGiveawayCatalogResults');if(!el)return;el.innerHTML='<div class="muted" style="padding:9px">Ищем в каталоге...</div>';try{const d=await api('/api/admin/giveaways/catalog?q='+encodeURIComponent(q));el.innerHTML=(d.items||[]).slice(0,25).map((x,i)=>`<button type="button" class="giveaway-catalog-option" onclick="selectAdminGiveawayPrize(${i})"><img src="${escapeHtml(x.image||'')}" onerror="this.style.opacity='.15'"><span><b>${escapeHtml(x.display_name||x.name)}</b><br><small>${money(Number(x.price_cents||0))} 🌑</small></span></button>`).join('')||'<div class="muted" style="padding:9px">Ничего не найдено</div>';window._adminGiveawayCatalogItems=(d.items||[]).slice(0,25);}catch(e){el.textContent=e.message;}}
 function selectAdminGiveawayPrize(i){const x=(window._adminGiveawayCatalogItems||[])[i];if(!x)return;adminGiveawaySelectedPrize=x;const el=document.getElementById('adminGiveawaySelectedPrize');if(el)el.innerHTML=`<b>✓ ${escapeHtml(x.display_name||x.name)}</b><br>${money(Number(x.price_cents||0))} 🌑`;}
 async function adminCreateGiveaway(){const title=document.getElementById('adminGiveawayTitle')?.value.trim(),desc=document.getElementById('adminGiveawayDescription')?.value.trim()||'',entry=document.getElementById('adminGiveawayEntryType')?.value||'free',endText=document.getElementById('adminGiveawayEndsAt')?.value,winners=Number(document.getElementById('adminGiveawayWinners')?.value||1);if(!title||!endText){notify('Укажи название и дату завершения');return;}let prize={};if(adminGiveawayPrizeType==='catalog'){if(!adminGiveawaySelectedPrize){notify('Выбери скин из каталога');return;}prize={prize_type:'catalog',prize_catalog_name:adminGiveawaySelectedPrize.name};}else{const name=document.getElementById('adminGiveawayManualName')?.value.trim();if(!name){notify('Укажи название приза');return;}prize={prize_type:'manual',prize_name:name,prize_value_cents:Math.round(Number(document.getElementById('adminGiveawayManualValue')?.value||0)*100)};const f=document.getElementById('adminGiveawayManualImage')?.files?.[0];if(f){if(f.size>3*1024*1024){notify('Изображение должно быть до 3 МБ');return;}prize.prize_image_base64=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(f);});}}
-const endAt=Math.floor(new Date(endText).getTime()/1000);if(!Number.isFinite(endAt)||endAt<=Date.now()/1000){notify('Дата завершения должна быть в будущем');return;}const channel=(document.getElementById('adminGiveawayTelegramChannel')?.value||'').trim();const depositValue=Number(document.getElementById('adminGiveawayMinDeposit')?.value||0);if(!Number.isFinite(depositValue)||depositValue<0||depositValue>1000000){notify('Проверь сумму минимального депозита');return;}const conditions={telegram_channel:channel,min_lifetime_deposit_cents:Math.round(depositValue*100)};const body={title,description:desc,...prize,entry_type:entry,ticket_price_cents:entry==='paid'?Math.round(Number(document.getElementById('adminGiveawayTicketPrice')?.value||0)*100):0,ends_at:endAt,winner_count:Math.max(1,Math.min(20,winners)),max_tickets_per_user:entry==='free'?1:Math.max(0,Number(document.getElementById('adminGiveawayMaxTickets')?.value||0)),max_participants:Math.max(0,Number(document.getElementById('adminGiveawayMaxParticipants')?.value||0)),conditions};if(entry==='paid'&&body.ticket_price_cents<1){notify('Укажи цену билета');return;}try{await api('/api/admin/giveaways','POST',body);notify('Розыгрыш создан');['adminGiveawayTitle','adminGiveawayDescription','adminGiveawayManualName','adminGiveawayManualValue','adminGiveawayTelegramChannel','adminGiveawayMinDeposit'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});await loadAdminGiveaways();}catch(e){notify(e.message||'Ошибка создания');}}
+const endAt=Math.floor(new Date(endText).getTime()/1000);if(!Number.isFinite(endAt)||endAt<=Date.now()/1000){notify('Дата завершения должна быть в будущем');return;}const channel=(document.getElementById('adminGiveawayTelegramChannel')?.value||'').trim();const depositValue=Number(document.getElementById('adminGiveawayMinDeposit')?.value||0);if(!Number.isFinite(depositValue)||depositValue<0||depositValue>1000000){notify('Проверь сумму минимального депозита');return;}const conditions={telegram_channel:channel,telegram_join_url:(document.getElementById('adminGiveawaySponsorUrl')?.value||'').trim(),min_lifetime_deposit_cents:Math.round(depositValue*100)};const body={title,description:desc,...prize,entry_type:entry,ticket_price_cents:entry==='paid'?Math.round(Number(document.getElementById('adminGiveawayTicketPrice')?.value||0)*100):0,ends_at:endAt,winner_count:Math.max(1,Math.min(20,winners)),max_tickets_per_user:entry==='free'?1:Math.max(0,Number(document.getElementById('adminGiveawayMaxTickets')?.value||0)),max_participants:Math.max(0,Number(document.getElementById('adminGiveawayMaxParticipants')?.value||0)),conditions};if(entry==='paid'&&body.ticket_price_cents<1){notify('Укажи цену билета');return;}try{await api('/api/admin/giveaways','POST',body);notify('Розыгрыш создан');['adminGiveawayTitle','adminGiveawayDescription','adminGiveawayManualName','adminGiveawayManualValue','adminGiveawayTelegramChannel','adminGiveawaySponsorUrl','adminGiveawayMinDeposit'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});await loadAdminGiveaways();}catch(e){notify(e.message||'Ошибка создания');}}
 async function loadAdminGiveaways(){const el=document.getElementById('adminGiveawayList'),panel=document.getElementById('adminGiveawaysPanel');if(!el||!profile?.is_admin)return;if(panel)panel.style.display='block';try{const d=await api('/api/admin/giveaways');el.innerHTML=(d.giveaways||[]).map(g=>`<div class="giveaway-admin-row"><div><b>${escapeHtml(g.title)}</b><small>${escapeHtml(g.prize_name)} · ${g.status==='active'?'Активен':g.status==='completed'?'Завершён':'Остановлен'}<br>${g.participants} участников · ${g.total_tickets} билетов${g.winners?.length?'<br>Победители: '+g.winners.map(w=>escapeHtml(w.display_name)+' (ID '+w.user_id+')').join(', '):''}</small></div><div class="giveaway-admin-actions">${g.status==='active'?`<button onclick="adminFinishGiveaway(${g.id})">ЗАВЕРШИТЬ</button>`:''}<button onclick="adminToggleGiveaway(${g.id},'${g.status==='active'?'cancelled':'active'}')">${g.status==='active'?'СТОП':'ВКЛ'}</button></div></div>`).join('')||'Розыгрышей пока нет';}catch(e){el.textContent=e.message;}}
 async function adminFinishGiveaway(id){if(!confirm('Завершить розыгрыш и случайно выбрать победителя(ей)?'))return;try{await api(`/api/admin/giveaways/${id}/finish`,'POST',{});notify('Розыгрыш завершён');await loadAdminGiveaways();}catch(e){notify(e.message);}}
 async function adminToggleGiveaway(id,status){try{await api(`/api/admin/giveaways/${id}/status`,'PATCH',{status});await loadAdminGiveaways();}catch(e){notify(e.message);}}
@@ -2952,7 +2957,7 @@ async function loadMe() {
         const adminRace=document.getElementById('adminRacePanel');
         if(adminTasks) adminTasks.style.display=profile.is_admin?'block':'none';
         if(adminRace) adminRace.style.display=profile.is_admin?'block':'none';
-        if(profile.is_admin) { loadBroadcastHistory(); loadAdminTopupPromos(); loadSecurityReviews(); loadAdminAnalytics(); searchAdminUsers(); setupAdminAccordions(); } switchAdminTab('stats');
+        if(profile.is_admin) { loadBroadcastHistory(); loadAdminTopupPromos(); loadSecurityReviews(); loadAdminAnalytics(); searchAdminUsers(); setupAdminAccordions(); } let initialAdminTab='stats'; try{const saved=localStorage.getItem('ja_admin_last_tab');if(saved&&JA_ADMIN_GROUPS[saved])initialAdminTab=saved;}catch(e){} switchAdminTab(initialAdminTab);
         const adminSecurity=document.getElementById('adminSecurityPanel');
         if(adminSecurity) adminSecurity.style.display=profile.is_admin?'block':'none';
         const adminAnalytics=document.getElementById('adminAnalyticsPanel');
@@ -4321,7 +4326,8 @@ function toggleTaskChannel() {
     const field = document.getElementById('adminTaskChannel');
     if (field) field.style.display = ['telegram_subscription','telegram_vote','telegram_boost'].includes(type) ? 'block' : 'none';
     const reward=document.getElementById('adminTaskReward'); if(reward){reward.disabled=type==='giveaway'; reward.placeholder=type==='giveaway'?'Для розыгрыша награда не начисляется':'Награда, 🌑'; if(type==='giveaway')reward.value='0'; else if(reward.value==='0')reward.value='';}
-    const link=document.getElementById('adminTaskLink'); if(link) link.style.display='block';
+    const link=document.getElementById('adminTaskLink'); if(link) link.style.display=type==='telegram_subscription'?'none':'block';
+    const sponsor=document.getElementById('adminTaskSponsorUrl'); if(sponsor) sponsor.style.display=type==='telegram_subscription'?'block':'none';
     const avatarBox=document.getElementById('adminTaskAvatarBox'); if(avatarBox) avatarBox.style.display='block';
 }
 const taskAvatarInput=document.getElementById('adminTaskAvatar');
@@ -4406,7 +4412,7 @@ async function loadSubscriptionCases(){
    <div class="subscription-case-art">${c.image_url?`<img class="subscription-case-uploaded-image" src="${escapeHtml(c.image_url)}?v=${Date.now()}" alt="${escapeHtml(c.title)}" loading="eager" decoding="async" onerror="this.remove();this.parentElement.classList.add('image-missing');this.parentElement.textContent='🎁'">`:'🎁'}</div>
    <div class="subscription-case-info"><b>${escapeHtml(c.title)}</b><small>Подписка на @${escapeHtml(c.channel_username)} · награда ${c.reward_min_cents!=null?money(c.reward_min_cents)+'–'+money(c.reward_max_cents):'по каталогу'} 🌑</small>
     <div class="subscription-case-skins-empty">Содержимое кейса откроется после проверки подписки.</div>
-    <div class="subscription-case-actions"><a class="secondary-btn" href="https://t.me/${encodeURIComponent(c.channel_username)}" target="_blank" rel="noopener">ОТКРЫТЬ КАНАЛ</a><button class="primary-btn" ${c.claimed?'disabled':''} onclick="claimSubscriptionCase(${c.id},this)">${c.claimed?'УЖЕ ПОЛУЧЕНО':'ПРОВЕРИТЬ И ОТКРЫТЬ'}</button></div>
+    <div class="subscription-case-actions"><a class="secondary-btn" href="${escapeHtml(c.sponsor_url||((String(c.channel_username).startsWith('-100'))?'#':'https://t.me/'+String(c.channel_username).replace(/^@/,'')))}" target="_blank" rel="noopener">ПОДПИСАТЬСЯ НА КАНАЛ</a><button class="primary-btn" ${c.claimed?'disabled':''} onclick="claimSubscriptionCase(${c.id},this)">${c.claimed?'УЖЕ ПОЛУЧЕНО':'ПРОВЕРИТЬ И ОТКРЫТЬ'}</button></div>
    </div></article>`).join('')||'<div class="empty">Пока нет активных кейсов за подписку.</div>';
   targets.forEach(el=>{el.innerHTML=markup;});
  }catch(e){targets.forEach(el=>{el.innerHTML=`<div class="empty">${escapeHtml(e.message)}</div>`;});}
@@ -4479,9 +4485,10 @@ async function adminCreateSubscriptionCase(){
  try{
   notify('Подготавливаем изображение...');
   const data=await subscriptionImageToPng(file);
-  await api('/api/admin/subscription-cases','POST',{title,channel_username:channel,image_base64:data});
+  await api('/api/admin/subscription-cases','POST',{title,channel_username:channel,sponsor_url:(document.getElementById('adminSubCaseSponsorUrl')?.value||'').trim(),image_base64:data});
   document.getElementById('adminSubCaseTitle').value='';
   document.getElementById('adminSubCaseChannel').value='';
+  const sponsorField=document.getElementById('adminSubCaseSponsorUrl');if(sponsorField)sponsorField.value='';
   document.getElementById('adminSubCaseImage').value='';
   const preview=document.getElementById('adminSubCasePreview');
   if(preview) preview.textContent='Файл не выбран';
@@ -4731,7 +4738,7 @@ async function adminCreateTask() {
             description: document.getElementById('adminTaskDescription').value,
             task_type: type,
             channel_username: document.getElementById('adminTaskChannel').value,
-            task_link: document.getElementById('adminTaskLink').value,
+            task_link: type === 'telegram_subscription' ? (document.getElementById('adminTaskSponsorUrl')?.value||'').trim() : document.getElementById('adminTaskLink').value,
             channel_photo_base64: avatarData,
             reward_cents: type === 'giveaway' ? 0 : Math.round(Number(document.getElementById('adminTaskReward').value) * 100)
         });
@@ -4740,6 +4747,7 @@ async function adminCreateTask() {
         document.getElementById('adminTaskDescription').value = '';
         document.getElementById('adminTaskChannel').value = '';
         document.getElementById('adminTaskLink').value = '';
+        const sponsorTask=document.getElementById('adminTaskSponsorUrl');if(sponsorTask)sponsorTask.value='';
         document.getElementById('adminTaskReward').value = '';
         const avatarInput=document.getElementById('adminTaskAvatar'); if(avatarInput) avatarInput.value='';
         const avatarPreview=document.getElementById('adminTaskAvatarPreview'); if(avatarPreview) avatarPreview.textContent='Можно загрузить собственную картинку канала';
@@ -5804,12 +5812,12 @@ body::before{background:radial-gradient(ellipse at 75% 18%,rgba(87,35,190,.22),t
 const JA_ADMIN_GROUPS={
  stats:['admin-online-card','adminAnalyticsPanel'],
  finance:['adminFinancePanel'],
+ traffic:['jaAdminTrafficPanel'],
  users:['adminUsersPanel'],
  security:['adminSecurityPanel'],
  manage:['adminMarketPanel','adminTasksPanel'],
  rewards:['adminGiveawaysPanel','adminRacePanel'],
- history:['adminAuditPanel'],
- traffic:['jaAdminTrafficPanel']
+ history:['adminAuditPanel']
 };
 const JA_ADMIN_HINTS={stats:'Основные показатели проекта',finance:'Пополнения, расходы и заявки на вывод',traffic:'Регистрации и приглашённые пользователи',users:'Поиск и управление аккаунтами',security:'Проверка подозрительной активности',manage:'Все существующие инструменты и настройки проекта',rewards:'Розыгрыши, реферальная гонка и призы',history:'Журнал действий администраторов'};
 function switchAdminTab(tab){
@@ -5817,6 +5825,7 @@ function switchAdminTab(tab){
  const allIds=[...new Set(Object.values(JA_ADMIN_GROUPS).flat())];
  allIds.forEach(id=>{const el=root.querySelector('#'+CSS.escape(id));if(!el)return;el.style.display=(JA_ADMIN_GROUPS[tab]||[]).includes(id)?'':'none';});
  root.querySelectorAll('[data-admin-tab]').forEach(b=>{const on=b.dataset.adminTab===tab;b.classList.toggle('active',on);b.setAttribute('aria-selected',on?'true':'false');});
+ try{localStorage.setItem('ja_admin_last_tab',tab);}catch(e){}
  const hint=document.getElementById('jaAdminTabHint');if(hint)hint.textContent=JA_ADMIN_HINTS[tab]||'';
  if(tab==='stats'){if(typeof loadAdminAnalytics==='function')loadAdminAnalytics();}
  if(tab==='finance'&&typeof loadAdminFinance==='function')loadAdminFinance();
@@ -5828,6 +5837,7 @@ function switchAdminTab(tab){
  if(tab==='manage'){if(typeof checkMarketCsgoApi==='function')checkMarketCsgoApi();if(typeof loadTasks==='function')loadTasks();}
  const active=root.querySelector('[data-admin-tab="'+tab+'"]');if(active&&active.scrollIntoView)active.scrollIntoView({block:'nearest',inline:'center',behavior:'smooth'});
 }
+
 let jaTrafficCategory='all';
 let jaTrafficLastData=null;
 function setJaTrafficCategory(category){
