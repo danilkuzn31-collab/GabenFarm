@@ -4410,6 +4410,53 @@ async def admin_analytics(user=Depends(authorized_user)):
             'security_review':suspicious}
 
 
+@app.get('/api/admin/traffic')
+async def admin_traffic(task_id: int = 0, category: str = 'all', limit: int = 100, user=Depends(authorized_user)):
+    """Traffic report based only on recorded task clicks, claims and security flags."""
+    require_admin(user)
+    limit = max(1, min(int(limit or 100), 500))
+    category = str(category or 'all').lower()
+    async with aiosqlite.connect(DB_PATH) as con:
+        con.row_factory = aiosqlite.Row
+        await ensure_task_schema(con)
+        await con.execute("CREATE TABLE IF NOT EXISTS task_link_clicks (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, user_id INTEGER NOT NULL, clicked_at REAL NOT NULL)")
+        tasks_cur = await con.execute("SELECT id,title,active,COALESCE(task_type,'manual') AS task_type FROM app_tasks ORDER BY id DESC")
+        tasks = [dict(r) for r in await tasks_cur.fetchall()]
+        if task_id and not any(int(t['id']) == int(task_id) for t in tasks):
+            raise HTTPException(404, 'Задание не найдено')
+        where = 'WHERE c.task_id=?' if task_id else ''
+        args = (int(task_id),) if task_id else ()
+        clicks_cur = await con.execute(f"SELECT COUNT(*) FROM task_link_clicks {'WHERE task_id=?' if task_id else ''}", args)
+        clicks = int((await clicks_cur.fetchone())[0] or 0)
+        claims_cur = await con.execute(f"SELECT COUNT(*) FROM task_claims c {where}", args)
+        completed = int((await claims_cur.fetchone())[0] or 0)
+        pending_cur = await con.execute(f"SELECT COUNT(*) FROM task_submissions s {'WHERE s.task_id=? AND s.status=\'pending\'' if task_id else "WHERE s.status='pending'"}", args)
+        pending = int((await pending_cur.fetchone())[0] or 0)
+        # Task-specific participants; without task selection show users who completed any task.
+        join = 'JOIN task_claims c ON c.user_id=u.user_id AND c.task_id=?' if task_id else 'JOIN task_claims c ON c.user_id=u.user_id'
+        qargs = (int(task_id),) if task_id else ()
+        cur = await con.execute(f"""SELECT u.user_id, COALESCE(u.username,'') username, COALESCE(u.first_name,'') first_name,
+                    COALESCE(u.is_active,1) is_active, COALESCE(u.created_at,'') created_at,
+                    COUNT(DISTINCT f.id) flag_count,
+                    COALESCE((SELECT COUNT(DISTINCT s2.user_id) FROM app_device_sessions s1 JOIN app_device_sessions s2 ON s1.device_hash=s2.device_hash WHERE s1.user_id=u.user_id AND s2.user_id<>u.user_id),0) twin_count,
+                    MIN(c.claimed_at) completed_at
+                FROM users u {join}
+                LEFT JOIN app_security_flags f ON f.user_id=u.user_id AND f.status='review'
+                GROUP BY u.user_id ORDER BY completed_at DESC LIMIT ?""", (*qargs, limit))
+        rows = [dict(r) for r in await cur.fetchall()]
+        # Derive broad, explainable buckets; no nationality/ethnicity inference.
+        for r in rows:
+            r['category'] = ('blocked' if not int(r['is_active'] or 0) else 'suspicious' if int(r['flag_count'] or 0) else 'multi' if int(r['twin_count'] or 0) else 'clean')
+        counts = {'all': len(rows), 'suspicious': sum(r['category']=='suspicious' for r in rows), 'multi': sum(r['category']=='multi' for r in rows), 'blocked': sum(r['category']=='blocked' for r in rows), 'clean': sum(r['category']=='clean' for r in rows)}
+        if category != 'all':
+            rows = [r for r in rows if r['category'] == category]
+        # Click-through is measurable only from the moment tracking was deployed.
+        return {'tasks': tasks, 'selected_task_id': int(task_id or 0), 'clicks': clicks, 'completed': completed,
+                'pending': pending, 'counts': counts, 'participants': rows,
+                'click_tracking_since': 'после установки этой версии',
+                'subscription_status_available': False}
+
+
 @app.get('/api/admin/users')
 async def admin_search_users(q: str = '', limit: int = 10, offset: int = 0, user=Depends(authorized_user)):
     require_admin(user)
@@ -4964,6 +5011,30 @@ async def admin_toggle_subscription_case(case_id:int,payload:dict,user=Depends(a
     if cur.rowcount<1: raise HTTPException(404,'Кейс не найден')
     return {'ok':True}
 
+@app.get('/api/tasks/{task_id:int}/click')
+async def track_task_click(task_id: int, user=Depends(authorized_user)):
+    """Record an authenticated task-link click and redirect to its configured destination."""
+    uid = int(user['id'])
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_task_schema(con)
+        cur = await con.execute("SELECT COALESCE(task_link,''), COALESCE(channel_username,'') FROM app_tasks WHERE id=? AND active=1", (task_id,))
+        row = await cur.fetchone()
+        if not row:
+            raise HTTPException(404, 'Задание не найдено')
+        target = str(row[0] or '').strip()
+        channel = str(row[1] or '').strip().lstrip('@')
+        if not target and channel:
+            target = 'https://t.me/' + quote(channel, safe='_')
+        if not target:
+            raise HTTPException(404, 'У задания нет ссылки')
+        if not (target.startswith('https://t.me/') or target.startswith('https://telegram.me/') or target.startswith('https://')):
+            raise HTTPException(400, 'Недопустимая ссылка задания')
+        await con.execute("CREATE TABLE IF NOT EXISTS task_link_clicks (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, user_id INTEGER NOT NULL, clicked_at REAL NOT NULL)")
+        await con.execute("INSERT INTO task_link_clicks(task_id,user_id,clicked_at) VALUES(?,?,?)", (task_id, uid, time.time()))
+        await con.commit()
+    return RedirectResponse(target, status_code=302)
+
+
 @app.get('/api/tasks')
 async def get_tasks(user=Depends(authorized_user)):
     uid = int(user['id'])
@@ -4983,7 +5054,7 @@ async def get_tasks(user=Depends(authorized_user)):
         return {'tasks': [{
             'id': int(r[0]), 'title': r[1], 'description': r[2],
             'reward_cents': int(r[3] or 0), 'task_type': r[4],
-            'channel_username': r[5], 'task_link': r[6], 'channel_photo_url': (f'/api/tasks/{int(r[0])}/channel-photo' if r[7] else ''), 'completed': int(r[0]) in claimed, 'pending': int(r[0]) in pending
+            'channel_username': r[5], 'task_link': r[6], 'click_url': (f'/api/tasks/{int(r[0])}/click' if (r[6] or r[5]) else ''), 'channel_photo_url': (f'/api/tasks/{int(r[0])}/channel-photo' if r[7] else ''), 'completed': int(r[0]) in claimed, 'pending': int(r[0]) in pending
         } for r in rows]}
     except Exception as exc:
         print(f'[JAKONI] GET /api/tasks failed: {type(exc).__name__}: {exc}')
