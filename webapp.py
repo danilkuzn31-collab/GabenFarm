@@ -5043,7 +5043,10 @@ async def track_task_click(task_id: int, user=Depends(authorized_user)):
         await con.execute("CREATE TABLE IF NOT EXISTS task_link_clicks (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, user_id INTEGER NOT NULL, clicked_at REAL NOT NULL)")
         await con.execute("INSERT INTO task_link_clicks(task_id,user_id,clicked_at) VALUES(?,?,?)", (task_id, uid, time.time()))
         await con.commit()
-    return RedirectResponse(target, status_code=302)
+    # Return the destination as JSON. Telegram WebView should open t.me via
+    # WebApp.openTelegramLink; opening this API endpoint as a browser URL can
+    # leave users on the Railway JSON response instead of Telegram.
+    return {'ok': True, 'url': target}
 
 
 @app.get('/api/tasks')
