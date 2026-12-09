@@ -990,6 +990,9 @@ async def startup():
             await con.execute('ALTER TABLE user_settings ADD COLUMN snow_enabled INTEGER NOT NULL DEFAULT 1')
         if 'telegram_notifications' not in settings_columns:
             await con.execute('ALTER TABLE user_settings ADD COLUMN telegram_notifications INTEGER NOT NULL DEFAULT 0')
+        for col, definition in (('reminders_enabled','INTEGER NOT NULL DEFAULT 1'),('light_mode','INTEGER NOT NULL DEFAULT 0'),('sound_enabled','INTEGER NOT NULL DEFAULT 1'),('language','TEXT NOT NULL DEFAULT "ru"')):
+            if col not in settings_columns:
+                await con.execute(f'ALTER TABLE user_settings ADD COLUMN {col} {definition}')
 
         await con.execute('CREATE TABLE IF NOT EXISTS withdraw_limits (user_id INTEGER PRIMARY KEY, last_requested_at REAL NOT NULL)')
         await con.execute("CREATE TABLE IF NOT EXISTS market_withdrawals (id INTEGER PRIMARY KEY AUTOINCREMENT, custom_id TEXT NOT NULL UNIQUE, item_id INTEGER NOT NULL, user_id INTEGER NOT NULL, hash_name TEXT NOT NULL, market_item_id TEXT NOT NULL DEFAULT '', price INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'processing', market_response TEXT NOT NULL DEFAULT '{}', created_at REAL NOT NULL, updated_at REAL NOT NULL)")
@@ -1269,6 +1272,10 @@ async def ensure_profile_progress_schema(con):
     await con.execute("""CREATE TABLE IF NOT EXISTS app_profile_daily_visits (
         user_id INTEGER NOT NULL, visit_date TEXT NOT NULL,
         PRIMARY KEY(user_id, visit_date))""")
+    await con.execute('''CREATE TABLE IF NOT EXISTS app_profile_medal_rewards (
+        user_id INTEGER NOT NULL, group_key TEXT NOT NULL, threshold INTEGER NOT NULL,
+        reward_cents INTEGER NOT NULL, granted_at REAL NOT NULL,
+        PRIMARY KEY(user_id,group_key,threshold))''')
     await con.execute("""CREATE TABLE IF NOT EXISTS app_topup_promos (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         code TEXT NOT NULL UNIQUE,
@@ -1325,6 +1332,9 @@ async def get_profile_medals(con, uid):
         ('Задания', '☑️', tasks, [(1,'Отличник'),(25,'Успешный старт'),(100,'Мастер заданий')]),
         ('Друзья', '👥', referrals, [(1,'Первый друг'),(5,'Своя команда'),(20,'Круг друзей')]),
     ]
+    # One-time automatic rewards for each earned medal. Amounts are deliberately
+    # not returned to the client or displayed inside the medal/rank cards.
+    medal_rewards={1:500,25:1000,100:2000}
     result=[]
     unlocked=0
     for title, icon, value, levels in groups:
@@ -1332,6 +1342,14 @@ async def get_profile_medals(con, uid):
         for threshold,label in levels:
             done=value>=threshold
             unlocked += int(done)
+            if done:
+                cur=await con.execute('INSERT OR IGNORE INTO app_profile_medal_rewards(user_id,group_key,threshold,reward_cents,granted_at) VALUES(?,?,?,?,?)',
+                    (uid,title,threshold,medal_rewards.get(threshold,500),time.time()))
+                if cur.rowcount:
+                    reward=medal_rewards.get(threshold,500)
+                    await con.execute('UPDATE users SET balance_cents=balance_cents+?,total_earned_cents=total_earned_cents+? WHERE user_id=?',(reward,reward,uid))
+                    await con.execute('INSERT INTO ledger(user_id,amount_cents,reason) VALUES(?,?,?)',(uid,reward,f'Награда за достижение: {label}'))
+                    await con.execute('INSERT INTO economy_events(user_id,event_type,amount_cents,details_json,created_at) VALUES(?,?,?,?,?)',(uid,'profile_medal_reward',reward,json.dumps({'group':title,'medal':label,'threshold':threshold},ensure_ascii=False),time.time()))
             items.append({'title':label,'threshold':threshold,'unlocked':done})
         result.append({'title':title,'icon':icon,'count':value,'items':items})
     rank = ('Новичок' if unlocked < 3 else 'Боец' if unlocked < 7 else 'Ветеран' if unlocked < 12 else 'Элита' if unlocked < 16 else 'Легенда')
@@ -2218,8 +2236,13 @@ async def create_market_listing(payload:dict,user=Depends(authorized_user)):
     if price<100 or price>100000000: raise HTTPException(400,'Цена должна быть от 1 до 1 000 000 🌑')
     async with aiosqlite.connect(DB_PATH) as con:
         await con.execute('BEGIN IMMEDIATE')
-        cur=await con.execute("SELECT item_name FROM user_inventory WHERE id=? AND user_id=? AND status='available'",(item_id,uid)); item=await cur.fetchone()
+        cur=await con.execute("SELECT item_name,value_cents FROM user_inventory WHERE id=? AND user_id=? AND status='available'",(item_id,uid)); item=await cur.fetchone()
         if not item: await con.rollback(); raise HTTPException(404,'Предмет недоступен для продажи')
+        base_value=max(0,int(item[1] or 0))
+        max_allowed=int(base_value*1.5)
+        if base_value<=0 or price>max_allowed:
+            await con.rollback()
+            raise HTTPException(400, f'Максимальная цена — {max_allowed/100:.2f} 🌑 (150% стоимости предмета)')
         try: await con.execute("INSERT INTO skin_market_listings(item_id,seller_id,price_cents,status,created_at) VALUES(?,?,?,'active',?)",(item_id,uid,price,time.time()))
         except Exception: await con.rollback(); raise HTTPException(409,'Этот предмет уже выставлен на маркет')
         await con.execute("UPDATE user_inventory SET status='market_listed' WHERE id=? AND user_id=?",(item_id,uid))
@@ -3684,6 +3707,31 @@ async def save_snow_setting(payload: dict, user=Depends(authorized_user)):
         await con.execute('INSERT INTO user_settings(user_id,steam_trade_url,snow_enabled) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET snow_enabled=excluded.snow_enabled', (int(user['id']), '', enabled))
         await con.commit()
     return {'ok': True, 'snow_enabled': bool(enabled)}
+
+
+@app.get('/api/settings/preferences')
+async def get_user_preferences(user=Depends(authorized_user)):
+    uid=int(user['id'])
+    async with aiosqlite.connect(DB_PATH) as con:
+        cur=await con.execute('SELECT reminders_enabled,light_mode,sound_enabled,language FROM user_settings WHERE user_id=?',(uid,))
+        row=await cur.fetchone()
+    return {'reminders_enabled':bool(row[0]) if row else True,'light_mode':bool(row[1]) if row else False,
+            'sound_enabled':bool(row[2]) if row else True,'language':str(row[3] or 'ru') if row else 'ru'}
+
+@app.put('/api/settings/preferences')
+async def update_user_preferences(payload:dict,user=Depends(authorized_user)):
+    uid=int(user['id']); language=str(payload.get('language','ru')).lower()
+    if language not in ('ru','en'): raise HTTPException(400,'Unsupported language')
+    reminders=1 if bool(payload.get('reminders_enabled',True)) else 0
+    light=1 if bool(payload.get('light_mode',False)) else 0
+    sound=1 if bool(payload.get('sound_enabled',True)) else 0
+    async with aiosqlite.connect(DB_PATH) as con:
+        await con.execute('''INSERT INTO user_settings(user_id,steam_trade_url,reminders_enabled,light_mode,sound_enabled,language)
+            VALUES(?, '', ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET reminders_enabled=excluded.reminders_enabled,
+            light_mode=excluded.light_mode,sound_enabled=excluded.sound_enabled,language=excluded.language''',
+            (uid,reminders,light,sound,language))
+        await con.commit()
+    return {'ok':True,'reminders_enabled':bool(reminders),'light_mode':bool(light),'sound_enabled':bool(sound),'language':language}
 
 
 @app.post('/api/trade-url')
@@ -6741,8 +6789,10 @@ async def _market_preview_and_notify(con):
         return []
     cur = await con.execute("""SELECT s.user_id FROM app_subscriptions s
         LEFT JOIN app_market_hunters h ON h.user_id=s.user_id
-        WHERE (s.tier='premium_plus' AND s.expires_at>?) OR h.expires_at>?
-        UNION SELECT user_id FROM app_market_hunters WHERE expires_at>?""", (now, now, now))
+        WHERE ((s.tier='premium_plus' AND s.expires_at>?) OR h.expires_at>?)
+          AND COALESCE((SELECT reminders_enabled FROM user_settings us WHERE us.user_id=s.user_id),1)=1
+        UNION SELECT h.user_id FROM app_market_hunters h
+          WHERE h.expires_at>? AND COALESCE((SELECT reminders_enabled FROM user_settings us WHERE us.user_id=h.user_id),1)=1""", (now, now, now))
     users = [int(r[0]) for r in await cur.fetchall()]
     await con.execute('UPDATE app_bot_market_state SET preview_sent_cycle_id=? WHERE id=1', (next_cycle,))
     teaser = [x for x in preview if x.get('category') in ('mid','expensive')][:3]
