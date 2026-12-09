@@ -6648,12 +6648,9 @@ def _build_market_lot_rows(rows, settings, cycle_id, now):
         expensive = sorted(rows, key=lambda r: int(r[3]), reverse=True)
     chosen = []
     used = set()
-    # Premium+ gets a useful but not top-priced exclusive slot: choose only
-    # from cheap/mid inventory, never from the expensive tier.
-    premium_pool = cheap + mid
-    if not premium_pool:
-        premium_pool = sorted(rows, key=lambda r: int(r[3]))[:max(1, min(20, len(rows)))]
-    first = secrets.choice(premium_pool)
+    # Exclusive first slot: the highest-priced available lot, reserved for Premium+.
+    # This guarantees the Premium+ slot is the premium/high-value offer, not a cheap skin.
+    first = max(rows, key=lambda r: int(r[3]))
     chosen.append((first, True, 'mid'))
     used.add(first[0])
     slots = max(4, min(16, int(settings.get('market_slots', 8))))
@@ -6825,8 +6822,10 @@ async def feature_status(user=Depends(authorized_user)):
         safe = await cur.fetchone()
         cur = await con.execute('SELECT case_id,opens FROM app_paid_case_pity WHERE user_id=?', (uid,))
         pity = {str(r[0]): int(r[1]) for r in await cur.fetchall()}
-        cur = await con.execute('SELECT claim_type FROM app_feature_daily_claims WHERE user_id=? AND claim_date=?', (uid, time.strftime('%Y-%m-%d', time.gmtime(now))))
-        claims = [str(r[0]) for r in await cur.fetchall()]
+        cur = await con.execute('SELECT claim_type,MAX(claimed_at) FROM app_feature_daily_claims WHERE user_id=? GROUP BY claim_type', (uid,))
+        claim_rows = await cur.fetchall()
+        claims = [str(r[0]) for r in claim_rows if float(r[1] or 0)>now-86400]
+        daily_case_remaining = {str(r[0]): max(0,int(86400-(now-float(r[1] or 0)))) for r in claim_rows}
         cur = await con.execute('SELECT claimed_at FROM app_free_case_claims WHERE user_id=?', (uid,))
         free_claim = await cur.fetchone()
         cur = await con.execute('SELECT claimed_at FROM daily_case_claims WHERE user_id=?', (uid,))
@@ -6835,7 +6834,8 @@ async def feature_status(user=Depends(authorized_user)):
     return {'subscription': {'tier': tier, 'expires_at': float(sub[1]) if sub else 0},
         'market_hunter_expires_at': float(hunter[0]) if hunter else 0,
         'safe_balance_cents': int(safe[0]) if safe else 0, 'paid_case_pity': pity,
-        'daily_claims': claims, 'free_case_remaining_seconds': max(0, int(86400-(now-float(free_claim[0])))) if free_claim else 0,
+        'daily_claims': claims, 'subscription_case_remaining_seconds': daily_case_remaining,
+        'free_case_remaining_seconds': max(0, int(86400-(now-float(free_claim[0])))) if free_claim else 0,
         'daily_case_remaining_seconds': max(0, int(86400-(now-float(daily_claim[0])))) if daily_claim else 0,
         'settings_public': {'premium_stars': settings['premium_stars'], 'premium_plus_stars': settings['premium_plus_stars'],
             'market_hunter_stars': settings['market_hunter_stars'], 'free_reset_stars': settings['free_reset_stars'],
@@ -6857,25 +6857,11 @@ async def get_bot_market(user=Depends(authorized_user)):
         cur = await con.execute('''SELECT id,slot,market_hash_name,display_name,image_url,base_value_cents,price_cents,stock,initial_stock,category,premium_only
             FROM app_bot_market_lots WHERE cycle_id=? ORDER BY slot''', (cycle_id,))
         rows = await cur.fetchall()
-        await con.commit()  # release the SQLite write lock before CDN image downloads
-        # Warm the local image cache for the small current selection. Steam CDN
-        # hotlinks often fail inside Telegram WebView; local /static/skins URLs do not.
-        async def _cached_market_image(row):
-            raw = str(row[4] or '').strip()
-            if not raw:
-                return ''
-            try:
-                return await asyncio.wait_for(cache_skin_image(raw, str(row[3] or row[2])), timeout=7)
-            except Exception:
-                return raw if raw.startswith(('https://', 'http://', '/static/')) else ''
-        image_urls = await asyncio.gather(*[_cached_market_image(r) for r in rows])
-        await con.executemany('UPDATE app_bot_market_lots SET image_url=? WHERE id=?',
-                              [(image_urls[i], int(r[0])) for i, r in enumerate(rows) if image_urls[i] != str(r[4] or '')])
         await con.commit()
-        rows = [tuple(list(r[:4]) + [image_urls[i]] + list(r[5:])) for i, r in enumerate(rows)]
     return {'cycle_id': cycle_id, 'next_reset_at': ends, 'remaining_seconds': max(0, int(ends-now)),
         'premium_plus': premium_plus, 'lots': [{'id':r[0],'slot':r[1],'market_hash_name':r[2],'name':r[3],
-            'image_url':r[4] or '', 'base_value_cents':r[5], 'price_cents':r[6], 'stock':r[7],
+            'image_url':('/api/skin-image?name=' + quote(str(r[2] or ''))) if r[2] else (r[4] or ''),
+            'base_value_cents':r[5], 'price_cents':r[6], 'stock':r[7],
             'initial_stock':r[8], 'category':r[9], 'premium_only':bool(r[10]),
             'locked':bool(r[10]) and not premium_plus, 'sold_out':int(r[7])<=0} for r in rows]}
 
@@ -7151,22 +7137,29 @@ async def process_star_pre_checkout(query):
 async def claim_premium_daily_case(payload: dict = None, user=Depends(authorized_user)):
     uid=int(user['id']); kind=str((payload or {}).get('kind','premium'))
     if kind not in ('premium','premium_plus'): raise HTTPException(400,'Неизвестный ежедневный кейс')
-    now=time.time(); day=time.strftime('%Y-%m-%d',time.gmtime(now))
+    now=time.time()
+    # Rolling 24-hour cooldown starts at the exact moment the previous reward was claimed.
+    claim_key=str(int(now))
     async with aiosqlite.connect(DB_PATH) as con:
         await ensure_feature_schema(con); await con.commit(); await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute('SELECT tier,expires_at FROM app_subscriptions WHERE user_id=?',(uid,)); sub=await cur.fetchone()
         if not sub or float(sub[1])<=now or (kind=='premium_plus' and sub[0]!='premium_plus'):
             await con.rollback(); raise HTTPException(403,'Для этого кейса нужна активная подписка')
-        cur=await con.execute('SELECT 1 FROM app_feature_daily_claims WHERE user_id=? AND claim_type=? AND claim_date=?',(uid,kind,day))
-        if await cur.fetchone(): await con.rollback(); raise HTTPException(409,'Сегодняшний кейс уже получен')
-        lo,hi=(1000,1400) if kind=='premium' else (400,600)
+        cur=await con.execute('SELECT claimed_at FROM app_feature_daily_claims WHERE user_id=? AND claim_type=? ORDER BY claimed_at DESC LIMIT 1',(uid,kind))
+        previous=await cur.fetchone()
+        if previous and now-float(previous[0])<86400:
+            remaining=max(1,int(86400-(now-float(previous[0]))))
+            await con.rollback()
+            raise HTTPException(409, 'Следующий кейс будет доступен через '+str(remaining)+' секунд')
+        # Premium: 10–14 internal units. Premium+: 15–25 internal units.
+        lo,hi=(1000,1400) if kind=='premium' else (1500,2500)
         cur=await con.execute('SELECT market_hash_name,display_name,image_url,price_cents FROM upgrade_catalog WHERE price_cents BETWEEN ? AND ? ORDER BY RANDOM() LIMIT 1',(lo,hi)); item=await cur.fetchone()
         if not item: await con.rollback(); raise HTTPException(503,'Каталог наград временно недоступен')
-        cur=await con.execute('INSERT INTO user_inventory(user_id,item_name,item_image,value_cents,status,source) VALUES(?,?,?,?,?,?)',(uid,str(item[0]),str(item[2] or ''),int(item[3]),'available','daily_'+kind+'_subscription'))
+        cur=await con.execute('INSERT INTO user_inventory(user_id,item_name,item_image,value_cents,status,source) VALUES(?,?,?,?,?,?)',(uid,str(item[0]),str(item[2] or ('/api/skin-image?name='+quote(str(item[0])))),int(item[3]),'available','daily_'+kind+'_subscription'))
         item_id=cur.lastrowid
-        await con.execute('INSERT INTO app_feature_daily_claims(user_id,claim_type,claim_date,claimed_at,item_id) VALUES(?,?,?,?,?)',(uid,kind,day,now,item_id))
+        await con.execute('INSERT INTO app_feature_daily_claims(user_id,claim_type,claim_date,claimed_at,item_id) VALUES(?,?,?,?,?)',(uid,kind,claim_key,now,item_id))
         await con.commit()
-    return {'ok':True,'item':{'id':item_id,'name':str(item[1] or item[0]),'image_url':str(item[2] or ''),'value_cents':int(item[3])}}
+    return {'ok':True,'kind':kind,'remaining_seconds':86400,'item':{'id':item_id,'name':str(item[1] or item[0]),'image_url':str(item[2] or ('/api/skin-image?name='+quote(str(item[0])))),'value_cents':int(item[3])}}
 
 
 @app.post('/api/features/free-case/claim')
@@ -7192,8 +7185,11 @@ async def get_feature_paid_cases(user=Depends(authorized_user)):
     async with aiosqlite.connect(DB_PATH) as con:
         await ensure_feature_schema(con); settings=await feature_settings(con)
         cur=await con.execute('SELECT case_id,opens FROM app_paid_case_pity WHERE user_id=?',(uid,)); pity={str(r[0]):int(r[1]) for r in await cur.fetchall()}
-    labels={'bronze':('БРОНЗОВЫЙ ЗВЁЗДНЫЙ КЕЙС','🟣'),'silver':('СЕРЕБРЯНЫЙ ЗВЁЗДНЫЙ КЕЙС','💠'),'gold':('ЗОЛОТОЙ ЗВЁЗДНЫЙ КЕЙС','👑')}
-    return {'cases':[{'id':k,'name':labels[k][0],'emoji':labels[k][1],'stars':int(v),'pity':pity.get(k,0),'guarantee':10} for k,v in settings['paid_case_prices'].items() if k in labels]}
+    labels={'bronze':('БРОНЗОВЫЙ ЗВЁЗДНЫЙ КЕЙС','🟣','/static/assets/cases/bronze_case.png'),
+            'silver':('СЕРЕБРЯНЫЙ ЗВЁЗДНЫЙ КЕЙС','💠','/static/assets/cases/silver_case.png'),
+            'gold':('ЗОЛОТОЙ ЗВЁЗДНЫЙ КЕЙС','👑','/static/assets/cases/gold_case.png')}
+    return {'cases':[{'id':k,'name':labels[k][0],'emoji':labels[k][1],'image_url':labels[k][2],
+        'stars':int(v),'pity':pity.get(k,0),'guarantee':10} for k,v in settings['paid_case_prices'].items() if k in labels]}
 
 
 @app.get('/api/features/safe')
@@ -7285,3 +7281,28 @@ async def admin_restart_bot_market(user=Depends(authorized_user)):
         await con.commit()
     return {'ok':True,'cycle_id':cycle,'next_reset_at':ends}
 
+
+@app.post('/api/admin/subscriptions/grant')
+async def admin_grant_subscription(payload: dict, user=Depends(authorized_user)):
+    require_admin(user)
+    try:
+        target_id = int(payload.get('user_id') or 0)
+        tier = str(payload.get('tier') or '').strip()
+        days = max(1, min(3650, int(payload.get('days') or 30)))
+    except Exception:
+        raise HTTPException(400, 'Проверь Telegram ID, тип подписки и срок')
+    if target_id <= 0 or tier not in ('premium', 'premium_plus', 'none'):
+        raise HTTPException(400, 'Некорректные параметры выдачи подписки')
+    now = time.time()
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_feature_schema(con)
+        if tier == 'none':
+            await con.execute('DELETE FROM app_subscriptions WHERE user_id=?', (target_id,))
+            await con.commit()
+            return {'ok': True, 'user_id': target_id, 'tier': '', 'expires_at': 0}
+        cur = await con.execute('SELECT expires_at FROM app_subscriptions WHERE user_id=?', (target_id,))
+        old = await cur.fetchone()
+        expires = max(now, float(old[0]) if old else 0) + days * 86400
+        await con.execute("INSERT INTO app_subscriptions(user_id,tier,expires_at,updated_at) VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET tier=excluded.tier,expires_at=excluded.expires_at,updated_at=excluded.updated_at", (target_id, tier, expires, now))
+        await con.commit()
+    return {'ok': True, 'user_id': target_id, 'tier': tier, 'expires_at': expires}
