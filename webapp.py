@@ -4,6 +4,8 @@ import json
 import os
 import re
 import time
+import datetime as dt
+from zoneinfo import ZoneInfo
 import secrets
 import random
 import base64
@@ -1354,6 +1356,209 @@ async def get_profile_medals(con, uid):
         result.append({'title':title,'icon':icon,'count':value,'items':items})
     rank = ('Новичок' if unlocked < 3 else 'Боец' if unlocked < 7 else 'Ветеран' if unlocked < 12 else 'Элита' if unlocked < 16 else 'Легенда')
     return {'groups':result,'unlocked':unlocked,'total':18,'rank':rank}
+
+
+# =========================================================
+# WEEKLY CASHBACK — settled in Moscow time, idempotent per user/week
+# =========================================================
+CASHBACK_TZ = ZoneInfo('Europe/Moscow')
+CASHBACK_MIN_CENTS = 5000  # 50 crystals
+
+async def ensure_cashback_schema(con):
+    await con.execute("""CREATE TABLE IF NOT EXISTS app_cashback_weeks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        week_start REAL NOT NULL,
+        week_end REAL NOT NULL,
+        net_cents INTEGER NOT NULL DEFAULT 0,
+        rate_percent INTEGER NOT NULL DEFAULT 0,
+        cashback_cents INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'none',
+        expires_at REAL NOT NULL,
+        created_at REAL NOT NULL,
+        claimed_at REAL,
+        UNIQUE(user_id, week_start)
+    )""")
+    await con.execute('CREATE INDEX IF NOT EXISTS idx_app_cashback_user_status ON app_cashback_weeks(user_id,status,expires_at)')
+
+
+def _cashback_week_start(value):
+    local = value.astimezone(CASHBACK_TZ)
+    # Python Monday=0; Sunday is 6.
+    days_since_sunday = (local.weekday() + 1) % 7
+    return (local.replace(hour=0, minute=0, second=0, microsecond=0) - dt.timedelta(days=days_since_sunday))
+
+
+def _cashback_epoch(value):
+    return value.astimezone(CASHBACK_TZ).timestamp()
+
+async def _cashback_lifetime_deposits(con, uid):
+    # Confirmed Stars deposits and their refunds only; promo/referral bonuses do not raise the tier.
+    cur = await con.execute("SELECT COALESCE(SUM(amount_cents),0) FROM ledger WHERE user_id=? AND UPPER(reason) LIKE '%TELEGRAM STARS%'", (uid,))
+    return max(0, int((await cur.fetchone())[0] or 0))
+
+async def _cashback_tier(con, uid):
+    deposits = await _cashback_lifetime_deposits(con, uid)
+    if deposits >= 3_000_000:
+        return 10, deposits, '10%'
+    if deposits >= 1_000_000:
+        return 7, deposits, '7%'
+    return 5, deposits, '5%'
+
+async def _settle_cashback_weeks(con, uid, now_epoch=None):
+    await ensure_cashback_schema(con)
+    now = dt.datetime.fromtimestamp(now_epoch or time.time(), CASHBACK_TZ)
+    current_week = _cashback_week_start(now)
+    if current_week.timestamp() <= 0:
+        return
+    # Find the first week with financial activity, then settle every completed week once.
+    cur = await con.execute('SELECT MIN(created_at) FROM ledger WHERE user_id=?', (uid,))
+    first = (await cur.fetchone())[0]
+    if not first:
+        return
+    try:
+        first_dt = dt.datetime.fromisoformat(str(first).replace('Z','+00:00'))
+        if first_dt.tzinfo is None:
+            first_dt = first_dt.replace(tzinfo=dt.timezone.utc)
+        week = _cashback_week_start(first_dt.astimezone(CASHBACK_TZ))
+    except Exception:
+        week = current_week - dt.timedelta(days=7)
+    # Keep a rolling 12-week history; older claim windows have already expired.
+    cutoff_week = current_week - dt.timedelta(days=84)
+    if week < cutoff_week:
+        week = cutoff_week
+    if week >= current_week:
+        week = current_week - dt.timedelta(days=7)
+    while week < current_week:
+        week_end = week + dt.timedelta(days=7)
+        start_utc = week.astimezone(dt.timezone.utc).replace(tzinfo=None).strftime('%Y-%m-%d %H:%M:%S')
+        end_utc = week_end.astimezone(dt.timezone.utc).replace(tzinfo=None).strftime('%Y-%m-%d %H:%M:%S')
+        start_epoch = week.timestamp()
+        end_epoch = week_end.timestamp()
+        expires = (week_end + dt.timedelta(days=2)).timestamp()  # Tuesday 00:00 Moscow
+        cur = await con.execute('SELECT 1 FROM app_cashback_weeks WHERE user_id=? AND week_start=?', (uid, start_epoch))
+        exists = await cur.fetchone()
+        if not exists:
+            # Do not let a previously claimed cashback become a new cashback-eligible bonus.
+            cur = await con.execute("SELECT COALESCE(SUM(amount_cents),0) FROM ledger WHERE user_id=? AND datetime(created_at)>=datetime(?) AND datetime(created_at)<datetime(?) AND reason<>'Еженедельный кешбэк'", (uid, start_utc, end_utc))
+            net = int((await cur.fetchone())[0] or 0)
+            # Consuming an inventory item in an upgrade is a game expense. A drop is NOT
+            # a return until the item is sold and its crystals are actually credited.
+            cur = await con.execute("SELECT COALESCE(SUM(amount_cents),0) FROM economy_events WHERE user_id=? AND event_type IN ('upgrade_attempt','mystery_upgrade') AND created_at>=? AND created_at<?", (uid, start_epoch, end_epoch))
+            upgrade_stakes = int((await cur.fetchone())[0] or 0)
+            net -= upgrade_stakes
+            # Some game modes do not write to the wallet ledger. Include their actual
+            # wallet-equivalent result exactly once; case/sell actions are already in ledger.
+            cur = await con.execute("""SELECT COALESCE(SUM(amount),0) FROM game_actions
+                WHERE user_id=? AND game IN ('battle_entry','battle_refund','safe','contract','market_buy','market_sale')
+                AND datetime(created_at)>=datetime(?) AND datetime(created_at)<datetime(?)""", (uid,start_utc,end_utc))
+            net += int((await cur.fetchone())[0] or 0)
+            # Paid Stars cases are real game expenses too. Convert at the same internal
+            # rate used by the bot (1 Star = 1.2 Moon); subscriptions are not gameplay spend.
+            try:
+                cur = await con.execute("SELECT COALESCE(SUM(stars),0) FROM app_feature_payments WHERE user_id=? AND product_type='paid_case' AND status='paid' AND paid_at>=? AND paid_at<?", (uid,start_epoch,end_epoch))
+                net -= int((await cur.fetchone())[0] or 0) * 120
+            except Exception:
+                pass
+            # A successfully accepted Steam withdrawal is a value leaving the user's account.
+            try:
+                cur = await con.execute("""SELECT COALESCE(SUM(i.value_cents),0)
+                    FROM market_withdrawals w JOIN user_inventory i ON i.id=w.item_id
+                    WHERE w.user_id=? AND w.status='accepted' AND w.updated_at>=? AND w.updated_at<?""", (uid, start_epoch, end_epoch))
+                net -= int((await cur.fetchone())[0] or 0)
+            except Exception:
+                # Older databases may not yet have the optional withdrawal metadata.
+                pass
+            # Tier is determined by confirmed deposits accumulated by the end of THIS week.
+            cur = await con.execute("SELECT COALESCE(SUM(amount_cents),0) FROM ledger WHERE user_id=? AND UPPER(reason) LIKE '%TELEGRAM STARS%' AND datetime(created_at)<datetime(?)", (uid, end_utc))
+            deposits_asof = max(0, int((await cur.fetchone())[0] or 0))
+            rate = 10 if deposits_asof >= 3_000_000 else 7 if deposits_asof >= 1_000_000 else 5
+            cashback = (abs(net) * rate) // 100 if net < 0 else 0
+            status = 'available' if cashback >= CASHBACK_MIN_CENTS else ('below_min' if cashback > 0 else 'none')
+            await con.execute("""INSERT OR IGNORE INTO app_cashback_weeks
+                (user_id,week_start,week_end,net_cents,rate_percent,cashback_cents,status,expires_at,created_at)
+                VALUES(?,?,?,?,?,?,?,?,?)""",
+                (uid,start_epoch,end_epoch,net,rate,cashback,status,expires,time.time()))
+        week = week_end
+    # Expiration is strict: Tuesday 00:00 Moscow and later is too late to claim.
+    await con.execute("UPDATE app_cashback_weeks SET status='expired' WHERE user_id=? AND status='available' AND expires_at<=?", (uid, now.timestamp()))
+
+@app.get('/api/cashback')
+async def get_weekly_cashback(user=Depends(authorized_user)):
+    uid=int(user['id']); now=time.time()
+    async with aiosqlite.connect(DB_PATH) as con:
+        await con.execute('BEGIN IMMEDIATE')
+        await _settle_cashback_weeks(con,uid,now)
+        rate,deposits,label=await _cashback_tier(con,uid)
+        cur=await con.execute("SELECT COALESCE(SUM(cashback_cents),0),MIN(expires_at) FROM app_cashback_weeks WHERE user_id=? AND status='available'",(uid,))
+        available,expires=await cur.fetchone()
+        cur=await con.execute("""SELECT week_start,week_end,net_cents,rate_percent,cashback_cents,status,expires_at,claimed_at
+            FROM app_cashback_weeks WHERE user_id=? ORDER BY week_start DESC LIMIT 12""",(uid,))
+        rows=await cur.fetchall()
+        await con.commit()
+    history=[]
+    for a,b,net,r,c,status,exp,claimed in rows:
+        history.append({'week_start':a,'week_end':b,'net_cents':int(net or 0),'rate_percent':int(r or 0),'cashback_cents':int(c or 0),'status':status,'expires_at':exp,'claimed_at':claimed})
+    return {'ok':True,'rate_percent':rate,'tier_label':label,'lifetime_deposits_cents':deposits,
+            'available_cents':int(available or 0),'expires_at':expires,'minimum_cents':CASHBACK_MIN_CENTS,
+            'history':history,'timezone':'Europe/Moscow'}
+
+@app.post('/api/cashback/claim')
+async def claim_weekly_cashback(user=Depends(authorized_user)):
+    uid=int(user['id']); now=time.time()
+    async with aiosqlite.connect(DB_PATH) as con:
+        await con.execute('BEGIN IMMEDIATE')
+        await _settle_cashback_weeks(con,uid,now)
+        cur=await con.execute("SELECT COALESCE(SUM(cashback_cents),0) FROM app_cashback_weeks WHERE user_id=? AND status='available' AND expires_at>?",(uid,now))
+        amount=int((await cur.fetchone())[0] or 0)
+        if amount < CASHBACK_MIN_CENTS:
+            await con.rollback()
+            raise HTTPException(400,'Сейчас нет доступного кешбэка для получения')
+        cur=await con.execute("UPDATE app_cashback_weeks SET status='claimed',claimed_at=? WHERE user_id=? AND status='available' AND expires_at>?",(now,uid,now))
+        if cur.rowcount<=0:
+            await con.rollback()
+            raise HTTPException(409,'Кешбэк уже получен или срок его действия истёк')
+        await con.execute('UPDATE users SET balance_cents=balance_cents+?,total_earned_cents=total_earned_cents+? WHERE user_id=?',(amount,amount,uid))
+        await con.execute('INSERT INTO ledger(user_id,amount_cents,reason) VALUES(?,?,?)',(uid,amount,'Еженедельный кешбэк'))
+        await con.execute("INSERT INTO economy_events(user_id,event_type,amount_cents,details_json,created_at) VALUES(?,?,?,?,?)",(uid,'weekly_cashback_claim',amount,json.dumps({'weeks_claimed':cur.rowcount},ensure_ascii=False),now))
+        await con.commit()
+    return {'ok':True,'claimed_cents':amount,'message':f'Начислено {amount/100:.2f} 🌑'}
+
+
+async def cashback_settlement_worker():
+    first_run = True
+    while True:
+        try:
+            local_now = dt.datetime.now(CASHBACK_TZ)
+            # Catch up on startup/restarts, then run the global settlement at Sunday 00:00
+            # and expiry sweep at Tuesday 00:00 (Moscow time).
+            due = first_run or (local_now.weekday() == 6 and local_now.hour == 0 and local_now.minute < 2) or (local_now.weekday() == 1 and local_now.hour == 0 and local_now.minute < 2)
+            if due:
+                async with aiosqlite.connect(DB_PATH) as con:
+                    await ensure_cashback_schema(con)
+                    cutoff_utc = (local_now - dt.timedelta(days=84)).astimezone(dt.timezone.utc).replace(tzinfo=None).strftime('%Y-%m-%d %H:%M:%S')
+                    cur = await con.execute('SELECT DISTINCT user_id FROM ledger WHERE datetime(created_at)>=datetime(?)', (cutoff_utc,))
+                    user_ids = [int(r[0]) for r in await cur.fetchall()]
+                    now_epoch = time.time()
+                    for target_uid in user_ids:
+                        await _settle_cashback_weeks(con, target_uid, now_epoch)
+                    await con.execute("UPDATE app_cashback_weeks SET status='expired' WHERE status='available' AND expires_at<=?", (now_epoch,))
+                    await con.commit()
+            first_run = False
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print('[JAKONI cashback] settlement worker:', type(exc).__name__, str(exc)[:240])
+        await asyncio.sleep(60)
+
+
+_cashback_settlement_task = None
+
+@app.on_event('startup')
+async def start_cashback_settlement_worker():
+    global _cashback_settlement_task
+    if _cashback_settlement_task is None or _cashback_settlement_task.done():
+        _cashback_settlement_task = asyncio.create_task(cashback_settlement_worker())
 
 
 @app.get('/api/me')
