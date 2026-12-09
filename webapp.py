@@ -1453,13 +1453,6 @@ async def _settle_cashback_weeks(con, uid, now_epoch=None):
                 WHERE user_id=? AND game IN ('battle_entry','battle_refund','safe','contract','market_buy','market_sale')
                 AND datetime(created_at)>=datetime(?) AND datetime(created_at)<datetime(?)""", (uid,start_utc,end_utc))
             net += int((await cur.fetchone())[0] or 0)
-            # Paid Stars cases are real game expenses too. Convert at the same internal
-            # rate used by the bot (1 Star = 1.2 Moon); subscriptions are not gameplay spend.
-            try:
-                cur = await con.execute("SELECT COALESCE(SUM(stars),0) FROM app_feature_payments WHERE user_id=? AND product_type='paid_case' AND status='paid' AND paid_at>=? AND paid_at<?", (uid,start_epoch,end_epoch))
-                net -= int((await cur.fetchone())[0] or 0) * 120
-            except Exception:
-                pass
             # A successfully accepted Steam withdrawal is a value leaving the user's account.
             try:
                 cur = await con.execute("""SELECT COALESCE(SUM(i.value_cents),0)
@@ -6513,6 +6506,9 @@ async def ensure_crash_schema(con):
         'inventory_item_id': 'INTEGER NOT NULL DEFAULT 0',
         'item_name': "TEXT NOT NULL DEFAULT ''",
         'item_image': "TEXT NOT NULL DEFAULT ''",
+        'payout_item_name': "TEXT NOT NULL DEFAULT ''",
+        'payout_item_image': "TEXT NOT NULL DEFAULT ''",
+        'payout_item_value_cents': 'INTEGER NOT NULL DEFAULT 0',
     }
     for name, declaration in migrations.items():
         if name not in cols:
@@ -6525,6 +6521,29 @@ def _crash_point_from_seed(seed):
     value = int.from_bytes(digest[:8], 'big') / float(2**64)
     return max(1.00, min(100.00, round(0.99 / max(0.0001, 1.0-value), 2)))
 
+
+
+async def _crash_settle_payout(con, uid, payout_cents, bet_kind, round_id, multiplier, now):
+    payout_cents=max(0,int(payout_cents or 0))
+    if payout_cents<=0:
+        return {'balance_cents':0,'item_name':'','item_image':'','item_value_cents':0}
+    if bet_kind!='item':
+        await con.execute('UPDATE users SET balance_cents=balance_cents+?,total_earned_cents=total_earned_cents+? WHERE user_id=?',(payout_cents,payout_cents,uid))
+        return {'balance_cents':payout_cents,'item_name':'','item_image':'','item_value_cents':0}
+    # Prefer the most valuable available CS2 item not exceeding the payout; allow 5-20% below.
+    cur=await con.execute('''SELECT market_hash_name,display_name,image_url,price_cents FROM upgrade_catalog
+        WHERE price_cents BETWEEN ? AND ? ORDER BY price_cents DESC LIMIT 1''',(max(1,int(payout_cents*.80)),payout_cents))
+    item=await cur.fetchone()
+    if not item:
+        await con.execute('UPDATE users SET balance_cents=balance_cents+?,total_earned_cents=total_earned_cents+? WHERE user_id=?',(payout_cents,payout_cents,uid))
+        return {'balance_cents':payout_cents,'item_name':'','item_image':'','item_value_cents':0}
+    value=int(item[3] or 0); name=str(item[1] or item[0]); image=str(item[2] or ('/api/skin-image?name='+quote(str(item[0]))))
+    await con.execute("INSERT INTO user_inventory(user_id,item_name,item_image,value_cents,status,source) VALUES(?,?,?,?,?,?)",(uid,str(item[0]),image,value,'available',f'crash_win:{round_id}'))
+    remainder=max(0,payout_cents-value)
+    if remainder:
+        await con.execute('UPDATE users SET balance_cents=balance_cents+?,total_earned_cents=total_earned_cents+? WHERE user_id=?',(remainder,remainder,uid))
+    await con.execute('UPDATE crash_bets SET payout_item_name=?,payout_item_image=?,payout_item_value_cents=? WHERE round_id=? AND user_id=?',(name,image,value,round_id,uid))
+    return {'balance_cents':remainder,'item_name':name,'item_image':image,'item_value_cents':value}
 
 async def _crash_advance(con, now):
     await ensure_crash_schema(con)
@@ -6541,14 +6560,14 @@ async def _crash_advance(con, now):
         status='running'; started_at=float(betting_until)
     if status == 'running':
         # Execute server-side auto cashouts at the exact configured multiplier.
-        cur = await con.execute("SELECT user_id,remaining_stake_cents,auto_cashout_multiplier FROM crash_bets WHERE round_id=? AND status='active' AND auto_cashout_multiplier>1", (rid,))
+        cur = await con.execute("SELECT user_id,remaining_stake_cents,auto_cashout_multiplier,bet_kind FROM crash_bets WHERE round_id=? AND status='active' AND auto_cashout_multiplier>1", (rid,))
         for au in await cur.fetchall():
             target = float(au[2] or 0)
             if target < float(crash_at) and now >= float(started_at) + __import__('math').log(target)/0.12:
                 rem = int(au[1] or 0)
                 payout = int(rem * target)
                 await con.execute("UPDATE crash_bets SET status='cashed',cashout_multiplier=?,payout_cents=payout_cents+?,partial_payout_cents=partial_payout_cents+?,remaining_stake_cents=0,cashed_at=? WHERE round_id=? AND user_id=? AND status='active'", (target,payout,payout,now,rid,int(au[0])))
-                await con.execute('UPDATE users SET balance_cents=balance_cents+?,total_earned_cents=total_earned_cents+? WHERE user_id=?',(payout,payout,int(au[0])))
+                await _crash_settle_payout(con,int(au[0]),payout,str(au[3] or 'balance'),rid,target,now)
                 await con.execute("INSERT INTO economy_events(user_id,event_type,amount_cents,details_json,created_at) VALUES(?,?,?,?,?)",(int(au[0]),'crash_auto_cashout',payout,json.dumps({'round_id':rid,'multiplier':target},ensure_ascii=False),now))
     if status == 'running' and now >= float(started_at)+float(duration):
         await con.execute("UPDATE crash_rounds SET status='crashed',crashed_at=? WHERE id=? AND status='running'", (now,rid))
@@ -6575,10 +6594,10 @@ async def crash_state(user=Depends(authorized_user)):
         multiplier=round(min(round_data['crash_at'],__import__('math').exp(0.12*elapsed)),2) if round_data['status'] in ('running','crashed') else 1.0
         cur=await con.execute('SELECT stake_cents,status,cashout_multiplier,payout_cents,remaining_stake_cents,partial_payout_cents,bet_kind,item_name FROM crash_bets WHERE round_id=? AND user_id=?',(round_data['id'],uid)); mine=await cur.fetchone()
         cur=await con.execute('SELECT COUNT(*),COALESCE(SUM(stake_cents),0) FROM crash_bets WHERE round_id=?',(round_data['id'],)); stats=await cur.fetchone()
-        cur=await con.execute('''SELECT b.user_id,b.stake_cents,b.status,b.cashout_multiplier,b.bet_kind,b.item_name,b.item_image,b.payout_cents,p.display_name,p.username,p.photo_url
+        cur=await con.execute('''SELECT b.user_id,b.stake_cents,b.status,b.cashout_multiplier,b.bet_kind,b.item_name,b.item_image,b.payout_cents,b.payout_item_name,b.payout_item_image,b.payout_item_value_cents,p.display_name,p.username,p.photo_url
             FROM crash_bets b LEFT JOIN app_user_profiles p ON p.user_id=b.user_id
             WHERE b.round_id=? ORDER BY b.stake_cents DESC,b.created_at ASC''',(round_data['id'],))
-        players=[{'user_id':int(x[0]),'stake_cents':int(x[1]),'status':x[2],'cashout_multiplier':float(x[3] or 0),'bet_kind':x[4], 'item_name':x[5], 'item_image':x[6] or '', 'payout_cents':int(x[7] or 0), 'name':(x[8] or x[9] or ('Игрок '+str(x[0]))), 'photo_url':x[10] or ''} for x in await cur.fetchall()]
+        players=[{'user_id':int(x[0]),'stake_cents':int(x[1]),'status':x[2],'cashout_multiplier':float(x[3] or 0),'bet_kind':x[4], 'item_name':x[5], 'item_image':x[6] or '', 'payout_cents':int(x[7] or 0), 'payout_item_name':x[8] or '', 'payout_item_image':x[9] or '', 'payout_item_value_cents':int(x[10] or 0), 'name':(x[11] or x[12] or ('Игрок '+str(x[0]))), 'photo_url':x[13] or ''} for x in await cur.fetchall()]
         cur=await con.execute("SELECT id,crash_at,crashed_at,server_seed,seed_hash FROM crash_rounds WHERE status='crashed' ORDER BY id DESC LIMIT 10")
         history=[{'id':int(r[0]),'multiplier':float(r[1]),'crashed_at':float(r[2]),'server_seed':r[3],'seed_hash':r[4]} for r in await cur.fetchall()]
     return {'round':{'id':round_data['id'],'status':round_data['status'],'multiplier':multiplier,
@@ -6658,7 +6677,7 @@ async def crash_cashout(payload:dict,user=Depends(authorized_user)):
     async with aiosqlite.connect(DB_PATH) as con:
         await ensure_crash_schema(con); await con.commit(); await con.execute('BEGIN IMMEDIATE')
         rd=await _crash_advance(con,now)
-        cur=await con.execute('SELECT stake_cents,status,remaining_stake_cents,partial_payout_cents FROM crash_bets WHERE round_id=? AND user_id=?',(rd['id'],uid)); bet=await cur.fetchone()
+        cur=await con.execute('SELECT stake_cents,status,remaining_stake_cents,partial_payout_cents,bet_kind FROM crash_bets WHERE round_id=? AND user_id=?',(rd['id'],uid)); bet=await cur.fetchone()
         if not bet or bet[1]!='active' or rd['status']!='running':
             await con.rollback(); raise HTTPException(409,'Вывод уже недоступен или ставка не найдена')
         elapsed=max(0,now-rd['started_at']); multiplier=round(min(rd['crash_at'],__import__('math').exp(0.12*elapsed)),2)
@@ -6672,10 +6691,10 @@ async def crash_cashout(payload:dict,user=Depends(authorized_user)):
         new_status='active' if half and new_remaining>0 else 'cashed'
         cur=await con.execute("UPDATE crash_bets SET status=?,cashout_multiplier=?,payout_cents=payout_cents+?,partial_payout_cents=partial_payout_cents+?,remaining_stake_cents=?,cashed_at=? WHERE round_id=? AND user_id=? AND status='active'",(new_status,multiplier,payout,payout,new_remaining,now,rd['id'],uid))
         if cur.rowcount!=1: await con.rollback(); raise HTTPException(409,'Ставка уже рассчитана')
-        await con.execute('UPDATE users SET balance_cents=balance_cents+?,total_earned_cents=total_earned_cents+? WHERE user_id=?',(payout,payout,uid))
-        await con.execute("INSERT INTO economy_events(user_id,event_type,amount_cents,details_json,created_at) VALUES(?,?,?,?,?)",(uid,'crash_half_cashout' if half else 'crash_cashout',payout,json.dumps({'round_id':rd['id'],'multiplier':multiplier,'stake_cents':int(bet[0]),'remaining_stake_cents':new_remaining},ensure_ascii=False),now))
+        reward=await _crash_settle_payout(con,uid,payout,str(bet[4] or 'balance'),rd['id'],multiplier,now)
+        await con.execute("INSERT INTO economy_events(user_id,event_type,amount_cents,details_json,created_at) VALUES(?,?,?,?,?)",(uid,'crash_half_cashout' if half else 'crash_cashout',payout,json.dumps({'round_id':rd['id'],'multiplier':multiplier,'stake_cents':int(bet[0]),'remaining_stake_cents':new_remaining,'reward':reward},ensure_ascii=False),now))
         await con.commit()
-    return {'ok':True,'multiplier':multiplier,'payout_cents':payout,'remaining_stake_cents':new_remaining,'half':half}
+    return {'ok':True,'multiplier':multiplier,'payout_cents':payout,'remaining_stake_cents':new_remaining,'half':half,'reward':reward}
 
 
 # =========================================================
@@ -7056,13 +7075,6 @@ FEATURE_DEFAULTS = {
     'safe_cashback_mode': 'loss',
     'safe_min_open_cents': 3000,
     'safe_price_factor': 0.55,
-    'paid_case_prices': {'bronze': 50, 'silver': 100, 'gold': 250},
-    'paid_case_big_drop_multiplier': 1.5,
-    'paid_case_guarantee_min_return': 0.5,
-    'paid_case_pool_min_cents': 400,
-    'paid_case_pool_max_cents': 1000000,
-    'paid_case_drop_weights': {'low': 60, 'mid': 30, 'high': 10},
-    'paid_case_item_names': [],
 }
 
 
@@ -7110,9 +7122,6 @@ async def ensure_feature_schema(con):
         initial_stock INTEGER NOT NULL, category TEXT NOT NULL DEFAULT 'mid', premium_only INTEGER NOT NULL DEFAULT 0,
         created_at REAL NOT NULL, UNIQUE(cycle_id,slot))''')
     await con.execute('CREATE INDEX IF NOT EXISTS idx_bot_market_cycle ON app_bot_market_lots(cycle_id,slot)')
-    await con.execute('''CREATE TABLE IF NOT EXISTS app_paid_case_pity (
-        user_id INTEGER NOT NULL, case_id TEXT NOT NULL, opens INTEGER NOT NULL DEFAULT 0,
-        updated_at REAL NOT NULL DEFAULT 0, PRIMARY KEY(user_id,case_id))''')
     await con.execute('''CREATE TABLE IF NOT EXISTS app_feature_payments (
         id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL UNIQUE, user_id INTEGER NOT NULL,
         product_type TEXT NOT NULL, stars INTEGER NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}',
@@ -7350,8 +7359,6 @@ async def feature_status(user=Depends(authorized_user)):
         hunter = await cur.fetchone()
         cur = await con.execute('SELECT balance_cents FROM app_safe_balances WHERE user_id=?', (uid,))
         safe = await cur.fetchone()
-        cur = await con.execute('SELECT case_id,opens FROM app_paid_case_pity WHERE user_id=?', (uid,))
-        pity = {str(r[0]): int(r[1]) for r in await cur.fetchall()}
         cur = await con.execute('SELECT claim_type,MAX(claimed_at) FROM app_feature_daily_claims WHERE user_id=? GROUP BY claim_type', (uid,))
         claim_rows = await cur.fetchall()
         claims = [str(r[0]) for r in claim_rows if float(r[1] or 0)>now-86400]
@@ -7363,13 +7370,13 @@ async def feature_status(user=Depends(authorized_user)):
     tier = str(sub[0]) if sub and float(sub[1]) > now else ''
     return {'subscription': {'tier': tier, 'expires_at': float(sub[1]) if sub else 0},
         'market_hunter_expires_at': float(hunter[0]) if hunter else 0,
-        'safe_balance_cents': int(safe[0]) if safe else 0, 'paid_case_pity': pity,
+        'safe_balance_cents': int(safe[0]) if safe else 0,
         'daily_claims': claims, 'subscription_case_remaining_seconds': daily_case_remaining,
         'free_case_remaining_seconds': max(0, int(86400-(now-float(free_claim[0])))) if free_claim else 0,
         'daily_case_remaining_seconds': max(0, int(86400-(now-float(daily_claim[0])))) if daily_claim else 0,
         'settings_public': {'premium_stars': settings['premium_stars'], 'premium_plus_stars': settings['premium_plus_stars'],
             'market_hunter_stars': settings['market_hunter_stars'], 'free_reset_stars': settings['free_reset_stars'],
-            'daily_reset_stars': settings['daily_reset_stars'], 'paid_case_prices': settings['paid_case_prices'],
+            'daily_reset_stars': settings['daily_reset_stars'],
             'safe_min_open_cents': settings['safe_min_open_cents']}}
 
 
@@ -7464,9 +7471,8 @@ async def create_feature_invoice(uid, product_type, stars, metadata=None):
             (payload, uid, product_type, stars, _feature_json(metadata or {}), now))
         await con.commit()
     title_map = {'premium':'Премиум · 30 дней','premium_plus':'Премиум+ · 30 дней','market_hunter':'Охотник за маркетом · 7 дней',
-        'paid_case':'Платный кейс JAKONI UP','free_reset':'Сброс бесплатного кейса','daily_reset':'Сброс ежедневного дропа','safe_open':'Открытие накопительного сейфа'}
+    'free_reset':'Сброс бесплатного кейса','daily_reset':'Сброс ежедневного дропа','safe_open':'Открытие накопительного сейфа'}
     description = title_map.get(product_type, 'Покупка JAKONI UP')
-    if product_type == 'paid_case': description += ' · гарант каждые 10 открытий'
     try:
         link = await telegram_bot_api('createInvoiceLink', {'title':title_map.get(product_type,'JAKONI UP')[:32],
             'description':description[:255], 'payload':payload, 'provider_token':'', 'currency':'XTR',
@@ -7501,80 +7507,11 @@ async def feature_invoice(payload: dict, user=Depends(authorized_user)):
             cur=await con.execute("SELECT 1 FROM app_feature_payments WHERE user_id=? AND product_type=? AND status='pending'",(uid,product))
             if await cur.fetchone(): raise HTTPException(409,'У тебя уже есть неоплаченный счёт на сброс таймера')
             await con.commit()
-    elif product == 'paid_case':
-        case_id = str(payload.get('case_id','bronze'))
-        prices = settings.get('paid_case_prices', {})
-        if case_id not in prices: raise HTTPException(404, 'Платный кейс не найден')
-        stars = int(prices[case_id]); metadata = {'case_id':case_id}
     elif product == 'safe_open':
         stars = 1
     else:
         raise HTTPException(400, 'Неизвестный тип покупки')
     return await create_feature_invoice(uid, product, stars, metadata)
-
-
-async def _grant_paid_case_drop(con, uid, case_id, stars, now):
-    settings = await feature_settings(con)
-    pity_cur = await con.execute('SELECT opens FROM app_paid_case_pity WHERE user_id=? AND case_id=?', (uid, case_id))
-    pity_row = await pity_cur.fetchone(); opens = int(pity_row[0]) if pity_row else 0
-    cost_cents = stars * 120
-    next_open = opens + 1
-    guaranteed = next_open >= 10
-    low = int(settings['paid_case_pool_min_cents']); high = int(settings['paid_case_pool_max_cents'])
-    if guaranteed:
-        floor = int(cost_cents * float(settings['paid_case_guarantee_min_return']))
-        cur = await con.execute('''SELECT market_hash_name,display_name,image_url,price_cents FROM upgrade_catalog
-            WHERE price_cents BETWEEN ? AND ? ORDER BY RANDOM() LIMIT 80''', (max(low, floor), high))
-    else:
-        weights = settings.get('paid_case_drop_weights') or {'low':60,'mid':30,'high':10}
-        total = sum(max(0,int(weights.get(k,0))) for k in ('low','mid','high')) or 100
-        roll = secrets.randbelow(total)
-        low_weight = max(0,int(weights.get('low',60))); mid_weight = max(0,int(weights.get('mid',30)))
-        if roll < low_weight:
-            lo_band, hi_band = low, min(high, max(low, int(cost_cents * 0.8)))
-        elif roll < low_weight + mid_weight:
-            lo_band, hi_band = max(low, int(cost_cents * 0.8)), min(high, int(cost_cents * 1.2))
-        else:
-            lo_band, hi_band = min(high, int(cost_cents * 1.2)), high
-        cur = await con.execute('''SELECT market_hash_name,display_name,image_url,price_cents FROM upgrade_catalog
-            WHERE price_cents BETWEEN ? AND ? ORDER BY RANDOM() LIMIT 80''', (lo_band, max(lo_band,hi_band)))
-    pool = await cur.fetchall()
-    allow_names = settings.get('paid_case_item_names') or []
-    if allow_names:
-        allow_set = {str(x).strip().casefold() for x in allow_names if str(x).strip()}
-        min_allowed = int(cost_cents * float(settings['paid_case_guarantee_min_return'])) if guaranteed else low
-        cur = await con.execute('SELECT market_hash_name,display_name,image_url,price_cents FROM upgrade_catalog WHERE price_cents BETWEEN ? AND ? ORDER BY price_cents', (max(low,min_allowed), high))
-        all_candidates = await cur.fetchall()
-        filtered = [r for r in all_candidates if str(r[0]).casefold() in allow_set or str(r[1]).casefold() in allow_set]
-        if filtered:
-            pool = filtered
-    if not pool:
-        cur = await con.execute('SELECT market_hash_name,display_name,image_url,price_cents FROM upgrade_catalog WHERE price_cents BETWEEN ? AND ? ORDER BY RANDOM() LIMIT 80', (low, high))
-        pool = await cur.fetchall()
-    if not pool:
-        raise RuntimeError('Каталог платных кейсов пуст: нет предметов для выдачи')
-    drop = secrets.choice(pool)
-    value = int(drop[3]); item_name = str(drop[1] or drop[0]); image = str(drop[2] or '')
-    cur = await con.execute('INSERT INTO user_inventory(user_id,item_name,item_image,value_cents,status,source) VALUES(?,?,?,?,?,?)',
-        (uid, str(drop[0]), image, value, 'available', f'paid_stars_case:{case_id}'))
-    item_id = cur.lastrowid
-    big_threshold = int(cost_cents * float(settings['paid_case_big_drop_multiplier']))
-    reset = guaranteed or value >= big_threshold
-    new_opens = 0 if reset else next_open
-    await con.execute('''INSERT INTO app_paid_case_pity(user_id,case_id,opens,updated_at) VALUES(?,?,?,?)
-        ON CONFLICT(user_id,case_id) DO UPDATE SET opens=excluded.opens,updated_at=excluded.updated_at''', (uid,case_id,new_opens,now))
-    safe_add = 0
-    if value < cost_cents:
-        if settings.get('safe_cashback_mode') == 'opening':
-            base = cost_cents
-        else:
-            base = cost_cents - value
-        safe_add = int(base * int(settings['safe_cashback_percent']) / 100)
-        if safe_add > 0:
-            await con.execute('INSERT INTO app_safe_balances(user_id,balance_cents,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET balance_cents=balance_cents+excluded.balance_cents,updated_at=excluded.updated_at', (uid,safe_add,now))
-    await con.execute('INSERT INTO drop_feed(user_id,display_name,item_name,item_value,item_image) VALUES(?,?,?,?,?)', (uid,'Игрок',item_name,value,image))
-    return {'item_id':item_id,'name':item_name,'image_url':image,'value_cents':value,'case_id':case_id,
-        'pity_before':opens,'pity_after':new_opens,'guaranteed':guaranteed,'safe_added_cents':safe_add}
 
 
 async def process_feature_star_payment(message):
@@ -7613,9 +7550,6 @@ async def process_feature_star_payment(message):
             expiry=max(now,float(old[0]) if old else 0)+7*86400
             await con.execute('INSERT INTO app_market_hunters(user_id,expires_at,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET expires_at=excluded.expires_at,updated_at=excluded.updated_at',(uid,expiry,now))
             result={'expires_at':expiry}; notify_text='Бустер «Охотник за маркетом» активирован на 7 дней.'
-        elif product=='paid_case':
-            result=await _grant_paid_case_drop(con,uid,str(metadata.get('case_id','bronze')),stars,now)
-            notify_text=f"Платный кейс открыт! Выпало: {result['name']} · {result['value_cents']/100:.2f} монет. Гарант: {result['pity_after']}/10."
         elif product=='daily_reset':
             await con.execute('DELETE FROM daily_case_claims WHERE user_id=?',(uid,)); result={'reset':'daily_case'}; notify_text='Таймер ежедневного дропа сброшен. Забирай награду!'
         elif product=='free_reset':
@@ -7725,60 +7659,6 @@ async def claim_extra_free_case(user=Depends(authorized_user)):
     return {'ok':True,'item':{'id':item_id,'name':str(item[1] or item[0]),'image_url':str(item[2] or ''),'value_cents':int(item[3])}}
 
 
-@app.get('/api/features/paid-cases/{case_id}/catalog')
-async def get_feature_paid_case_catalog(case_id: str, user=Depends(authorized_user)):
-    """Return the exact public drop pool used by the paid-case UI; prize selection stays server-side."""
-    await ensure_paid_case_catalog()
-    case = next((c for c in CASES if str(c.get('id')) == str(case_id)), None)
-    if not case or case_id not in ('bronze', 'silver', 'gold'):
-        raise HTTPException(404, 'Платный кейс не найден')
-    async with aiosqlite.connect(DB_PATH) as con:
-        await ensure_feature_schema(con)
-        settings = await feature_settings(con)
-        cur = await con.execute('SELECT opens FROM app_paid_case_pity WHERE user_id=? AND case_id=?', (int(user['id']), case_id))
-        pity_row = await cur.fetchone()
-        rows = []
-        for item in (case.get('items') or []):
-            name = str(item[0])
-            value = int(item[2] if len(item) > 2 else 0)
-            cur = await con.execute('SELECT market_hash_name,display_name,image_url,price_cents FROM upgrade_catalog WHERE display_name=? OR market_hash_name=? LIMIT 1', (name, name))
-            row = await cur.fetchone()
-            market_name = str(row[0]) if row else name
-            display_name = str(row[1] or name) if row else name
-            image = str(row[2] or '') if row else ''
-            if not image:
-                try:
-                    image = await get_catalog_image(market_name)
-                except Exception as image_error:
-                    print(f'[JAKONI] Paid case image resolve failed for {market_name}: {image_error}')
-            if not image:
-                image = '/api/skin-image?name=' + quote(market_name)
-            rows.append({'name': display_name, 'market_hash_name': market_name, 'image_url': image,
-                         'value_cents': int(row[3]) if row else value})
-    if not rows:
-        raise HTTPException(503, 'Каталог кейса пока не сформирован. Попробуй немного позже.')
-    labels = {'bronze':'БРОНЗОВЫЙ ЗВЁЗДНЫЙ КЕЙС','silver':'СЕРЕБРЯНЫЙ ЗВЁЗДНЫЙ КЕЙС','gold':'ЗОЛОТОЙ ЗВЁЗДНЫЙ КЕЙС'}
-    # Reuse the same source artwork as ordinary cases; old /static/cases/*.png
-    # paths do not exist in current installations and produced blank/black art.
-    art = {'bronze':'/static/assets/cases/case-bronze.png','silver':'/static/assets/cases/case-silver.png','gold':'/static/assets/cases/case-gold.png'}.get(case_id, str(case.get('case_image_url') or '/static/assets/cases/case-bronze.png'))
-    return {'id':case_id, 'name':labels[case_id], 'image_url':art,
-            'stars':int(settings['paid_case_prices'].get(case_id, 0)),
-            'pity':int(pity_row[0]) if pity_row else 0, 'items':rows}
-
-
-@app.get('/api/features/paid-cases')
-async def get_feature_paid_cases(user=Depends(authorized_user)):
-    uid=int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
-        await ensure_feature_schema(con); settings=await feature_settings(con)
-        cur=await con.execute('SELECT case_id,opens FROM app_paid_case_pity WHERE user_id=?',(uid,)); pity={str(r[0]):int(r[1]) for r in await cur.fetchall()}
-    labels={'bronze':('БРОНЗОВЫЙ ЗВЁЗДНЫЙ КЕЙС','🟣','/static/assets/cases/case-bronze.png'),
-            'silver':('СЕРЕБРЯНЫЙ ЗВЁЗДНЫЙ КЕЙС','💠','/static/assets/cases/case-silver.png'),
-            'gold':('ЗОЛОТОЙ ЗВЁЗДНЫЙ КЕЙС','👑','/static/assets/cases/case-gold.png')}
-    return {'cases':[{'id':k,'name':labels[k][0],'emoji':labels[k][1],'image_url':labels[k][2],
-        'stars':int(v),'pity':pity.get(k,0),'guarantee':10} for k,v in settings['paid_case_prices'].items() if k in labels]}
-
-
 @app.get('/api/features/safe')
 async def feature_safe(user=Depends(authorized_user)):
     uid=int(user['id'])
@@ -7805,22 +7685,15 @@ async def update_admin_feature_settings(payload: dict, user=Depends(authorized_u
     clean={}
     for key,value in incoming.items():
         if key not in allowed: continue
-        if key in ('paid_case_prices','paid_case_drop_weights'):
-            if not isinstance(value,dict): raise HTTPException(400,'paid_case_prices должен быть объектом')
-            allowed_keys = ('bronze','silver','gold') if key=='paid_case_prices' else ('low','mid','high')
-            clean[key]={str(k):max(0,min(10000,int(v))) for k,v in value.items() if str(k) in allowed_keys}
-            if key=='paid_case_prices' and any(v<1 for v in clean[key].values()): raise HTTPException(400,'Цена кейса должна быть минимум 1 Star')
-            if key=='paid_case_drop_weights' and sum(clean[key].values())<=0: raise HTTPException(400,'Сумма весов дропа должна быть больше нуля')
-        elif key in ('market_item_names','paid_case_item_names'):
+        elif key == 'market_item_names':
             if not isinstance(value,list): raise HTTPException(400,f'{key} должен быть списком')
             clean[key]=[str(x).strip()[:160] for x in value if str(x).strip()][:1000]
         elif key=='safe_cashback_mode':
             if value not in ('loss','opening'): raise HTTPException(400,'Недопустимый режим сейфа')
             clean[key]=value
-        elif key in ('safe_price_factor','paid_case_big_drop_multiplier','paid_case_guarantee_min_return'):
+        elif key in ('safe_price_factor',):
             clean[key]=float(value)
             if key=='safe_price_factor': clean[key]=max(0.1,min(0.9,clean[key]))
-            elif key=='paid_case_big_drop_multiplier': clean[key]=max(1.0,min(10.0,clean[key]))
             else: clean[key]=max(0.1,min(1.0,clean[key]))
         else:
             clean[key]=int(value)
@@ -7842,15 +7715,8 @@ async def update_admin_feature_settings(payload: dict, user=Depends(authorized_u
         current=await feature_settings()
         if sum(int(clean.get(k,current[k])) for k in ('market_cheap_weight','market_mid_weight','market_expensive_weight'))<=0:
             raise HTTPException(400,'Сумма весов категорий маркета должна быть больше нуля')
-    for key in ('paid_case_pool_min_cents','paid_case_pool_max_cents','premium_bonus_cents','premium_plus_bonus_cents'):
+    for key in ('premium_bonus_cents','premium_plus_bonus_cents'):
         if key in clean and not 0<=clean[key]<=100000000: raise HTTPException(400,f'Некорректное значение {key}')
-    if 'paid_case_pool_min_cents' in clean or 'paid_case_pool_max_cents' in clean:
-        current=await feature_settings()
-        if int(clean.get('paid_case_pool_min_cents',current['paid_case_pool_min_cents']))>int(clean.get('paid_case_pool_max_cents',current['paid_case_pool_max_cents'])): raise HTTPException(400,'Минимальная стоимость пула выше максимальной')
-    if 'market_markup_min_pct' in clean or 'market_markup_max_pct' in clean:
-        current=await feature_settings()
-        if int(clean.get('market_markup_min_pct',current['market_markup_min_pct']))>int(clean.get('market_markup_max_pct',current['market_markup_max_pct'])):
-            raise HTTPException(400,'Минимальная наценка не может быть выше максимальной')
     async with aiosqlite.connect(DB_PATH) as con:
         await ensure_feature_schema(con)
         for key,value in clean.items():
