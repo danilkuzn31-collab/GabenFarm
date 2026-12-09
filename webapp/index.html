@@ -4485,18 +4485,31 @@ function renderJakoniTasks(){
 }
 async function loadTasks() {
     const el=document.getElementById('homeTasksList');
+    if(el&&!jakoniTaskItems.length)el.innerHTML='<div class="tasks-loading-state">Загружаем задания…</div>';
+    const withTimeout=(promise,label,ms=12000)=>Promise.race([promise,new Promise((_,reject)=>setTimeout(()=>reject(new Error(label+': превышено время ожидания')),ms))]);
     try{
-        const data=await api('/api/tasks');
+        const data=await withTimeout(api('/api/tasks'),'Загрузка списка заданий');
         jakoniTaskItems=Array.isArray(data.tasks)?data.tasks:[];
         renderJakoniTasks();
-        await loadAdminTasks();
-        await loadAdminSubscriptionCases();
-        await loadAdminTaskSubmissions();
-        await loadAdminPromos();
-        await loadDailyUsernameTask();
-        await loadReferralMilestone();
-        await loadReferral50Milestone();
-    }catch(e){if(el)el.innerHTML=`<div class="tasks-empty-state"><span>!</span><b>Не удалось загрузить задания</b><small>${escapeHtml(e.message)}</small><button class="task-action-btn" onclick="loadTasks()">ПОВТОРИТЬ</button></div>`;}
+    }catch(e){
+        if(el)el.innerHTML=`<div class="tasks-empty-state"><span>!</span><b>Не удалось загрузить задания</b><small>${escapeHtml(e.message||'Ошибка соединения')}</small><button class="task-action-btn" onclick="loadTasks()">ПОВТОРИТЬ</button></div>`;
+    }
+    // Load each reward panel independently: a slow endpoint must not leave the
+    // other cards stuck in their initial "checking" state.
+    const panels=[
+      ['dailyUsernameTask',loadDailyUsernameTask,'Не удалось проверить ежедневное задание'],
+      ['referrals10Task',loadReferralMilestone,'Не удалось проверить награду за 10 друзей'],
+      ['referrals50Task',loadReferral50Milestone,'Не удалось проверить награду за 50 друзей']
+    ];
+    await Promise.allSettled(panels.map(async([id,fn,label])=>{
+      const node=document.getElementById(id);if(!node)return;
+      try{await withTimeout(fn(),label);}
+      catch(e){node.innerHTML=`<div class="muted">${escapeHtml(e.message||label)} <button type="button" class="task-action-btn" onclick="${fn.name}()">ПОВТОРИТЬ</button></div>`;}
+    }));
+    // Admin-only panels are isolated from the public task list.
+    for(const fn of [loadAdminTasks,loadAdminSubscriptionCases,loadAdminTaskSubmissions,loadAdminPromos]){
+      try{await withTimeout(Promise.resolve().then(fn),'Загрузка панели администратора',10000);}catch(e){console.warn('[JAKONI tasks]',e);}
+    }
 }
 
 let adminTaskSubmissionsPage=0;
@@ -7835,9 +7848,56 @@ function setCrashStake(value){const input=document.getElementById('crashStake');
 
 function openCrashPage(){showPage('crash');loadCrashState();if(crashPollTimer)clearInterval(crashPollTimer);crashPollTimer=setInterval(()=>{if(document.getElementById('page-crash')?.classList.contains('active'))loadCrashState();else{clearInterval(crashPollTimer);crashPollTimer=null;}},850);}
 function switchCrashTab(tab){crashCurrentTab=tab;document.getElementById('crashTabPlayers')?.classList.toggle('active',tab==='players');document.getElementById('crashTabInventory')?.classList.toggle('active',tab==='inventory');document.getElementById('crashInventoryView').hidden=tab!=='inventory';const balanceRow=document.getElementById('crashBalanceBetRow');if(balanceRow)balanceRow.hidden=tab!=='players';const placeButton=document.getElementById('crashBetButton');if(placeButton)placeButton.hidden=tab!=='players';if(tab==='inventory')loadCrashInventory();}
-async function loadCrashInventory(){const box=document.getElementById('crashInventoryList');if(!box)return;box.innerHTML='Загружаем инвентарь...';try{const d=await api('/api/crash/inventory');const items=d.items||[];box.innerHTML=items.length?items.map(x=>`<button type="button" class="crash-inventory-item ${crashSelectedInventoryItem===x.id?'selected':''}" onclick="selectCrashInventoryItem(${x.id})"><img src="${escapeHtml(x.image||'')}" onerror="this.style.opacity='.15'"><span><b>${escapeHtml(x.name)}</b><small class="crash-inventory-price">${crystalAmount(x.value_cents)}</small></span></button>`).join(''):'<div class="empty">Инвентарь пуст</div>';const btn=document.getElementById('crashPlaceSkinButton');if(btn)btn.disabled=!crashSelectedInventoryItem||!!crashMyBet||window.crashStageState?.status!=='betting';}catch(e){box.textContent=e.message||'Не удалось загрузить инвентарь';}}
-function selectCrashInventoryItem(id){if(crashMyBet){notify('В этом раунде ставка уже сделана');return;}crashSelectedInventoryItem=Number(id);loadCrashInventory();}
-async function placeCrashSkinBet(){if(crashBusy||!crashSelectedInventoryItem)return;if(crashMyBet){notify('В этом раунде уже есть ставка');return;}crashBusy=true;const btn=document.getElementById('crashPlaceSkinButton');if(btn){btn.disabled=true;btn.textContent='СТАВИМ СКИН...';}try{const result=await api('/api/crash/bet-item','POST',{item_id:crashSelectedInventoryItem,auto_cashout_multiplier:crashAutoValue()});crashSelectedInventoryItem=null;notify('Скин поставлен: '+result.item_name);await loadCrashState();if(typeof loadMe==='function')loadMe();}catch(e){notify(e.message||'Не удалось поставить скин');}finally{crashBusy=false;if(btn){btn.textContent='ПОСТАВИТЬ СКИН';}await loadCrashState();await loadCrashInventory();}}
+async function loadCrashInventory(){
+ const box=document.getElementById('crashInventoryList');if(!box)return;
+ const requestId=++crashInventoryRequestId;
+ box.innerHTML='Загружаем инвентарь...';
+ try{
+  const d=await api('/api/crash/inventory');
+  if(requestId!==crashInventoryRequestId)return;
+  const items=d.items||[];
+  box.innerHTML=items.length?items.map(x=>`<button type="button" class="crash-inventory-item ${crashSelectedInventoryItem===x.id?'selected':''}" data-item-id="${Number(x.id)}" onclick="selectCrashInventoryItem(${Number(x.id)})"><img src="${escapeHtml(x.image||'')}" onerror="this.style.opacity='.15'"><span><b>${escapeHtml(x.name)}</b><small class="crash-inventory-price">${crystalAmount(x.value_cents)}</small></span></button>`).join(''):'<div class="empty">Инвентарь пуст</div>';
+  const btn=document.getElementById('crashPlaceSkinButton');
+  if(btn){btn.disabled=!crashSelectedInventoryItem||!!crashMyBet||crashBusy||window.crashStageState?.status!=='betting';}
+ }catch(e){if(requestId===crashInventoryRequestId)box.textContent=e.message||'Не удалось загрузить инвентарь';}
+}
+let crashInventoryRequestId=0;
+function selectCrashInventoryItem(id){
+ if(crashMyBet){notify('В этом раунде ставка уже сделана');return;}
+ crashSelectedInventoryItem=Number(id);
+ document.querySelectorAll('#crashInventoryList .crash-inventory-item').forEach(node=>node.classList.toggle('selected',Number(node.dataset.itemId)===crashSelectedInventoryItem));
+ const btn=document.getElementById('crashPlaceSkinButton');
+ if(btn){btn.disabled=!(crashSelectedInventoryItem>0)||crashBusy||window.crashStageState?.status!=='betting';}
+}
+async function placeCrashSkinBet(){
+ if(crashBusy||!crashSelectedInventoryItem)return;
+ if(crashMyBet){notify('В этом раунде уже есть ставка');return;}
+ if(window.crashStageState?.status!=='betting'){notify('Приём ставок на этот раунд завершён');return;}
+ crashBusy=true;
+ const itemId=crashSelectedInventoryItem;
+ const btn=document.getElementById('crashPlaceSkinButton');
+ if(btn){btn.disabled=true;btn.textContent='СТАВИМ СКИН...';}
+ try{
+  const result=await api('/api/crash/bet-item','POST',{item_id:itemId,auto_cashout_multiplier:crashAutoValue()});
+  crashSelectedInventoryItem=null;
+  crashMyBet={status:'active',bet_kind:'item',stake_cents:Number(result.stake_cents||0)};
+  const chosen=document.querySelector('#crashInventoryList .crash-inventory-item.selected');
+  if(chosen)chosen.remove();
+  const box=document.getElementById('crashInventoryList');
+  if(box&&!box.querySelector('.crash-inventory-item'))box.innerHTML='<div class="empty">Предмет поставлен. В этом раунде повторная ставка недоступна.</div>';
+  if(btn)btn.textContent='СКИН ПОСТАВЛЕН';
+  notify('Скин поставлен: '+result.item_name);
+  await Promise.allSettled([loadCrashState(),typeof loadMe==='function'?loadMe():Promise.resolve(),loadCrashInventory()]);
+ }catch(e){
+  notify(e.message||'Не удалось поставить скин');
+  if(btn)btn.textContent='ПОСТАВИТЬ СКИН';
+  await loadCrashState();
+ }finally{
+  crashBusy=false;
+  if(btn&&btn.textContent!=='СКИН ПОСТАВЛЕН')btn.textContent='ПОСТАВИТЬ СКИН';
+  if(btn)btn.disabled=!!crashMyBet||!crashSelectedInventoryItem||window.crashStageState?.status!=='betting';
+ }
+}
 function crashRenderFrame(){
  const el=document.getElementById('crashMultiplier');
  if(!el)return;
@@ -7848,57 +7908,60 @@ function crashRenderFrame(){
  const dot=document.getElementById('crashPathDot');
  const fx=document.getElementById('crashFlightFx');
  const root=document.getElementById('page-crash');
- const badge=document.getElementById('crashStageBadge');
  let m=1,progress=0,elapsed=0;
  if(stage.status==='running'){
    const now=Date.now()/1000-crashServerOffset;
    elapsed=Math.max(0,now-Number(stage.started_at||now));
    m=Math.min(Number(stage.crash_at||100),Math.exp(.12*elapsed));
-   progress=Math.min(1,Math.max(0,elapsed/Math.max(.5,Math.log(Number(stage.crash_at||2))/.12)));
+   progress=Math.min(1,Math.max(0,elapsed/Math.max(.25,Number(stage.crash_duration||Math.log(Number(stage.crash_at||2))/.12))));
    el.textContent=m.toFixed(2)+'x';
    if(root)root.classList.add('crash-is-running');
-   if(document.getElementById('crashStageStatusText'))document.getElementById('crashStageStatusText').textContent='Игра идет...';
+   const label=document.getElementById('crashStageStatusText');if(label)label.textContent='Игра идет...';
  }else{
    if(stage.status==='crashed'){
      m=Number(stage.crash_at||1);elapsed=Math.log(Math.max(1,m))/.12;progress=1;el.textContent=m.toFixed(2)+'x';
      if(root){root.classList.remove('crash-is-running');root.classList.add('crash-is-crashed');}
-     if(document.getElementById('crashStageStatusText'))document.getElementById('crashStageStatusText').textContent='КРАШ · '+m.toFixed(2)+'x';
+     const label=document.getElementById('crashStageStatusText');if(label)label.textContent='КРАШ · '+m.toFixed(2)+'x';
    }else{
      el.textContent='1.00x';
      if(root)root.classList.remove('crash-is-running','crash-is-crashed');
-     if(document.getElementById('crashStageStatusText'))document.getElementById('crashStageStatusText').textContent='Приём ставок открыт';
+     const label=document.getElementById('crashStageStatusText');if(label)label.textContent='Приём ставок открыт';
    }
  }
- // A live exponential curve: horizontal time progression, vertical logarithmic multiplier progression.
- const x=Math.max(24,Math.min(696,24+progress*672));
+ // Slightly accelerated, eased travel with a dense path for fluid motion.
+ const travel=1-Math.pow(1-progress,1.18);
+ const x=Math.max(24,Math.min(696,24+travel*672));
  const y=Math.max(22,Math.min(276,276-Math.log(Math.max(1,m))*52));
- const pts=[]; const steps=Math.max(2,Math.ceil(progress*48));
+ const pts=[];const steps=Math.max(2,Math.ceil(travel*120));
  for(let i=0;i<=steps;i++){
-   const t=progress*i/steps;
+   const t=travel*i/steps;
    const mm=Math.exp(.12*elapsed*t);
    const px=24+t*672;
    const py=276-Math.min(254,Math.log(Math.max(1,mm))*52);
    pts.push([px,py]);
  }
- let d='M '+pts.map(q=>q[0].toFixed(1)+' '+q[1].toFixed(1)).join(' L ');
+ const d='M '+pts.map(q=>q[0].toFixed(2)+' '+q[1].toFixed(2)).join(' L ');
  if(line)line.setAttribute('d',d);
  if(shadow)shadow.setAttribute('d',d);
- if(dot){dot.setAttribute('cx',x.toFixed(1));dot.setAttribute('cy',y.toFixed(1));}
+ if(dot){dot.setAttribute('cx',x.toFixed(2));dot.setAttribute('cy',y.toFixed(2));}
  if(rocket){
    const stageBox=rocket.closest('.crash-stage');
    if(stageBox){
-     const sw=stageBox.clientWidth, sh=stageBox.clientHeight;
-     const rw=rocket.offsetWidth||92, rh=rocket.offsetHeight||112;
-     const leftRaw=(x/720)*sw-rw*.5;
-     const topRaw=48+(y/300)*(sh-48)-rh*.5;
-     const left=Math.max(8,Math.min(sw-rw-8,leftRaw));
-     const top=Math.max(42,Math.min(sh-rh-12,topRaw));
-     rocket.style.left=left+'px'; rocket.style.top=top+'px';
-     rocket.style.right='auto'; rocket.style.bottom='auto';
-     rocket.style.transform=`rotate(${42-Math.min(12,progress*12)}deg)`;
+     const sw=stageBox.clientWidth,sh=stageBox.clientHeight,rw=rocket.offsetWidth||92,rh=rocket.offsetHeight||112;
+     const left=Math.max(8,Math.min(sw-rw-8,(x/720)*sw-rw*.5));
+     const top=Math.max(42,Math.min(sh-rh-12,48+(y/300)*(sh-48)-rh*.5));
+     rocket.style.left=left+'px';rocket.style.top=top+'px';rocket.style.right='auto';rocket.style.bottom='auto';
+     rocket.style.transform=`rotate(${42-Math.min(12,travel*12)}deg)`;
    }
  }
- if(fx){fx.style.opacity=stage.status==='running'?'1':'.25';fx.style.transform=`translate(${Math.min(210,progress*190)}px,${-Math.min(125,progress*110)}px)`;}
+ if(fx){fx.style.opacity=stage.status==='running'?'1':'.25';fx.style.transform=`translate(${Math.min(230,travel*205)}px,${-Math.min(135,travel*118)}px)`;}
+ if(stage.status==='betting'){
+   const remaining=Math.max(0,Number(stage.betting_until||0)-(Date.now()/1000-crashServerOffset));
+   const timer=document.getElementById('crashStageTimer');
+   if(timer)timer.textContent='◷ '+remaining.toFixed(1).replace('.',',')+'s';
+   const caption=document.getElementById('crashStageCaption');
+   if(caption)caption.textContent='Ставки закрываются через '+remaining.toFixed(1).replace('.',',')+' сек.';
+ }
  if(stage.status==='crashed'&&root)root.classList.add('crash-is-crashed');
  crashAnimationFrame=requestAnimationFrame(crashRenderFrame);
 }
@@ -7926,9 +7989,9 @@ function showCrashFeedback(title,detail,kind='win'){
  crashFeedbackTimer=window.setTimeout(()=>toast.classList.remove('is-visible'),2600);
 }
 
-async function loadCrashState(){try{const d=await api('/api/crash/state');const r=d.round||{};const priorStatus=crashPreviousServerStatus;crashPreviousServerStatus=String(r.status||'');if(priorStatus==='running'&&r.status==='crashed')triggerCrashImpact(r.crash_at);crashMyBet=d.my_bet||null;crashServerOffset=Date.now()/1000-Number(r.server_time||Date.now()/1000);window.crashStageState={status:r.status,started_at:Number(r.started_at||0),crash_at:Number(r.crash_at||1),betting_until:Number(r.betting_until||0)};if(r.status!=='running'){const m=document.getElementById('crashMultiplier');if(m)m.textContent=(r.status==='crashed'?Number(r.crash_at||1).toFixed(2):'1.00')+'x';const rocket=document.getElementById('crashRocket');if(rocket)rocket.style.transform='rotate(42deg)';}const status=document.getElementById('crashRoundStatus'),caption=document.getElementById('crashStageCaption'),home=document.getElementById('homeCrashMultiplier');if(home)home.textContent=(r.status==='running'?'LIVE · ':'NEXT · ')+Number(r.multiplier||1).toFixed(2)+'x';if(status)status.textContent=r.status==='betting'?'ПРИЁМ СТАВОК':r.status==='running'?'РАУНД ИДЁТ':'КРАШ';if(caption)caption.textContent=r.status==='betting'?'Ставки закрываются через '+Number(r.betting_seconds||0)+' сек.':r.status==='running'?'Забирай выигрыш до краша!':'Раунд завершён · следующий скоро';document.getElementById('crashPlayers').textContent=(r.players||0)+' игроков';const livePlayers=document.getElementById('crashLivePlayers');if(livePlayers)livePlayers.textContent=String(r.players||0);const liveStake=document.getElementById('crashLiveStake');if(liveStake)liveStake.textContent=crashMoney(r.total_stake_cents||0);const liveRound=document.getElementById('crashLiveRound');if(liveRound)liveRound.textContent='#'+String(r.id||'—');const betBtn=document.getElementById('crashBetButton'),cashBtn=document.getElementById('crashCashoutButton'),halfBtn=document.getElementById('crashCashoutHalfButton');const active=!!crashMyBet&&crashMyBet.status==='active';if(betBtn)betBtn.disabled=crashBusy||r.status!=='betting'||!!crashMyBet;const skinBtn=document.getElementById('crashPlaceSkinButton');if(skinBtn)skinBtn.disabled=crashBusy||r.status!=='betting'||!!crashMyBet||!crashSelectedInventoryItem;if(cashBtn)cashBtn.disabled=crashBusy||r.status!=='running'||!active;if(halfBtn)halfBtn.disabled=crashBusy||r.status!=='running'||!active||Number(crashMyBet.remaining_stake_cents||0)<2;const list=document.getElementById('crashPlayersList');if(list){const rows=d.players_list||[];list.innerHTML=rows.length?'<div class=\"crash-player-columns\"><span>ИГРОК</span><span>СТАВКА</span><span></span><span>РЕЗУЛЬТАТ</span></div>'+rows.map((x,i)=>{const stake=Number(x.stake_cents||0);const payout=Number(x.payout_cents||0);const mult=Number(x.cashout_multiplier||0);const failed=(x.status==='lost'&&payout<=0)||(x.status==='active'&&r.status==='crashed');const finished=x.status==='cashed'||(x.status==='lost'&&payout>0);return `<div class=\"crash-player-row ${finished?'is-cashed':failed?'is-lost':'is-active'}\"><b class=\"crash-player-rank\">${i+1}</b>${x.photo_url?`<img class=\"crash-player-photo\" src=\"${escapeHtml(x.photo_url)}\" alt=\"\">`:'<span class=\"crash-player-avatar\">♟</span>'}<span class=\"crash-player-name\"><b>${escapeHtml(x.name||'Игрок')}</b><small>${x.bet_kind==='item'?'СКИН':'БАЛАНС'}</small></span><span class=\"crash-player-stake\">${x.bet_kind==='item'?`<span class=\"crash-player-item-stake\">${x.item_image?`<img src=\"${escapeHtml(x.item_image)}\" alt=\"\">`:''}<b><img class="crash-inline-crystal" src="/static/assets/crystal.png" alt="">${crashMoney(stake)}</b></span>`:`<b><img class="crash-inline-crystal" src="/static/assets/crystal.png" alt="">${crashMoney(stake)}</b>`}</span><span class=\"crash-player-arrow\" aria-hidden=\"true\">→</span><span class=\"crash-player-result\">${failed?'<b class=\"crash-result-lost\">ПРОВАЛ</b>':finished?`<b class=\"crash-result-win\">${mult.toFixed(2)}x</b><small class=\"crash-player-payout\">+${crashMoney(payout)} 🌑</small>${x.payout_item_name?`<small class=\"crash-reward-skin\">${x.payout_item_image?`<img src=\"${escapeHtml(x.payout_item_image)}\" alt=\"\">`:''}${escapeHtml(x.payout_item_name)}</small>`:''}${x.status==='lost'?'<small class=\"crash-result-lost\">ОСТАТОК ПРОИГРАН</small>':''}`:'<small class=\"crash-player-in-game\">В ИГРЕ</small>'}</span></div>`;}).join(''):'<div class=\"crash-empty-players\">Пока никто не поставил</div>';}const hist=document.getElementById('crashHistoryList');if(hist)hist.innerHTML=(d.history||[]).map(x=>{const value=Number(x.multiplier||0);const tone=value<1.5?'low':value<2?'mid':value<5?'high':'rare';return `<span class=\"crash-history-chip crash-history-${tone}\">${value.toFixed(2)}x</span>`;}).join('')||'Пока нет завершённых раундов';if(Number(r.id)!==crashLastRound){crashLastRound=Number(r.id)||0;crashSelectedInventoryItem=null;}
+async function loadCrashState(){try{const d=await api('/api/crash/state');const r=d.round||{};const priorStatus=crashPreviousServerStatus;crashPreviousServerStatus=String(r.status||'');if(priorStatus==='running'&&r.status==='crashed')triggerCrashImpact(r.crash_at);crashMyBet=d.my_bet||null;crashServerOffset=Date.now()/1000-Number(r.server_time||Date.now()/1000);window.crashStageState={status:r.status,started_at:Number(r.started_at||0),crash_at:Number(r.crash_at||1),crash_duration:Number(r.crash_duration||0),betting_until:Number(r.betting_until||0)};if(r.status!=='running'){const m=document.getElementById('crashMultiplier');if(m)m.textContent=(r.status==='crashed'?Number(r.crash_at||1).toFixed(2):'1.00')+'x';const rocket=document.getElementById('crashRocket');if(rocket)rocket.style.transform='rotate(42deg)';}const status=document.getElementById('crashRoundStatus'),caption=document.getElementById('crashStageCaption'),home=document.getElementById('homeCrashMultiplier');if(home)home.textContent=(r.status==='running'?'LIVE · ':'NEXT · ')+Number(r.multiplier||1).toFixed(2)+'x';if(status)status.textContent=r.status==='betting'?'ПРИЁМ СТАВОК':r.status==='running'?'РАУНД ИДЁТ':'КРАШ';if(caption)caption.textContent=r.status==='betting'?'Ставки закрываются через '+Number(r.betting_seconds||0)+' сек.':r.status==='running'?'Забирай выигрыш до краша!':'Раунд завершён · следующий скоро';document.getElementById('crashPlayers').textContent=(r.players||0)+' игроков';const livePlayers=document.getElementById('crashLivePlayers');if(livePlayers)livePlayers.textContent=String(r.players||0);const liveStake=document.getElementById('crashLiveStake');if(liveStake)liveStake.textContent=crashMoney(r.total_stake_cents||0);const liveRound=document.getElementById('crashLiveRound');if(liveRound)liveRound.textContent='#'+String(r.id||'—');const betBtn=document.getElementById('crashBetButton'),cashBtn=document.getElementById('crashCashoutButton'),halfBtn=document.getElementById('crashCashoutHalfButton');const active=!!crashMyBet&&crashMyBet.status==='active';if(betBtn)betBtn.disabled=crashBusy||r.status!=='betting'||!!crashMyBet;const skinBtn=document.getElementById('crashPlaceSkinButton');if(skinBtn)skinBtn.disabled=crashBusy||r.status!=='betting'||!!crashMyBet||!crashSelectedInventoryItem;if(cashBtn)cashBtn.disabled=crashBusy||r.status!=='running'||!active;if(halfBtn)halfBtn.disabled=crashBusy||r.status!=='running'||!active||Number(crashMyBet.remaining_stake_cents||0)<2;const list=document.getElementById('crashPlayersList');if(list){const rows=d.players_list||[];list.innerHTML=rows.length?'<div class=\"crash-player-columns\"><span>ИГРОК</span><span>СТАВКА</span><span></span><span>РЕЗУЛЬТАТ</span></div>'+rows.map((x,i)=>{const stake=Number(x.stake_cents||0);const payout=Number(x.payout_cents||0);const mult=Number(x.cashout_multiplier||0);const failed=(x.status==='lost'&&payout<=0)||(x.status==='active'&&r.status==='crashed');const finished=x.status==='cashed'||(x.status==='lost'&&payout>0);return `<div class=\"crash-player-row ${finished?'is-cashed':failed?'is-lost':'is-active'}\"><b class=\"crash-player-rank\">${i+1}</b>${x.photo_url?`<img class=\"crash-player-photo\" src=\"${escapeHtml(x.photo_url)}\" alt=\"\">`:'<span class=\"crash-player-avatar\">♟</span>'}<span class=\"crash-player-name\"><b>${escapeHtml(x.name||'Игрок')}</b><small>${x.bet_kind==='item'?'СКИН':'БАЛАНС'}</small></span><span class=\"crash-player-stake\">${x.bet_kind==='item'?`<span class=\"crash-player-item-stake\">${x.item_image?`<img src=\"${escapeHtml(x.item_image)}\" alt=\"\">`:''}<b><img class="crash-inline-crystal" src="/static/assets/crystal.png" alt="">${crashMoney(stake)}</b></span>`:`<b><img class="crash-inline-crystal" src="/static/assets/crystal.png" alt="">${crashMoney(stake)}</b>`}</span><span class=\"crash-player-arrow\" aria-hidden=\"true\">→</span><span class=\"crash-player-result\">${failed?'<b class=\"crash-result-lost\">ПРОВАЛ</b>':finished?`<b class=\"crash-result-win\">${mult.toFixed(2)}x</b><small class=\"crash-player-payout\">+${crashMoney(payout)} 🌑</small>${x.payout_item_name?`<small class=\"crash-reward-skin\">${x.payout_item_image?`<img src=\"${escapeHtml(x.payout_item_image)}\" alt=\"\">`:''}${escapeHtml(x.payout_item_name)}</small>`:''}${x.status==='lost'?'<small class=\"crash-result-lost\">ОСТАТОК ПРОИГРАН</small>':''}`:'<small class=\"crash-player-in-game\">В ИГРЕ</small>'}</span></div>`;}).join(''):'<div class=\"crash-empty-players\">Пока никто не поставил</div>';}const hist=document.getElementById('crashHistoryList');if(hist)hist.innerHTML=(d.history||[]).map(x=>{const value=Number(x.multiplier||0);const tone=value<1.5?'low':value<2?'mid':value<5?'high':'rare';return `<span class=\"crash-history-chip crash-history-${tone}\">${value.toFixed(2)}x</span>`;}).join('')||'Пока нет завершённых раундов';if(Number(r.id)!==crashLastRound){crashLastRound=Number(r.id)||0;crashSelectedInventoryItem=null;}
  const statusText=document.getElementById('crashStageStatusText');if(statusText)statusText.textContent=r.status==='betting'?'Приём ставок открыт':r.status==='running'?'Игра идет...':'Раунд завершён';
- const timer=document.getElementById('crashStageTimer');if(timer)timer.textContent=r.status==='betting'?'◷ '+Number(r.betting_seconds||0).toFixed(1)+'s':r.status==='running'?'◷ LIVE':'◷ NEXT';
+ const timer=document.getElementById('crashStageTimer');if(timer)timer.textContent=r.status==='betting'?'◷ 6,0s':r.status==='running'?'◷ LIVE':'◷ NEXT';
  }catch(e){const c=document.getElementById('crashStageCaption');if(c)c.textContent=e.message||'Не удалось подключиться к Crash';}}
 function adjustCrashStake(direction){const input=document.getElementById('crashStake');if(!input)return;const current=Math.max(1,Number(input.value||1));input.value=String(Math.max(1,Math.min(10000,current+(direction<0?-1:1))));}
 function multiplyCrashStake(multiplier){const input=document.getElementById('crashStake');if(!input)return;const current=Math.max(1,Number(input.value||1));input.value=String(Math.min(10000,Math.max(1,Math.round(current*Number(multiplier)))));}
@@ -8770,4 +8833,101 @@ async function cashoutCrash(half=false){if(crashBusy)return;crashBusy=true;try{c
 <style>
 .crash-player-stake>span{display:flex!important;flex-direction:column!important;align-items:center!important;gap:1px!important}
 .crash-player-stake>span>small{font-size:8px!important;color:#d9b8ff!important;font-weight:900!important;white-space:nowrap!important}
+</style>
+
+
+<style id="jakoni-crash-and-tasks-final-polish-dec10">
+/* Crash player row: keep stake, arrow and result on one clean horizontal line. */
+#page-crash .crash-player-row{
+  display:grid!important;
+  grid-template-columns:0 30px minmax(42px,1fr) minmax(96px,auto) 18px minmax(66px,auto)!important;
+  align-items:center!important;column-gap:5px!important;row-gap:0!important;
+  min-height:54px!important;padding:7px 8px!important;box-sizing:border-box!important;
+}
+#page-crash .crash-player-rank{display:none!important}
+#page-crash .crash-player-photo,#page-crash .crash-player-avatar{
+  grid-column:2!important;width:30px!important;height:30px!important;flex:0 0 30px!important;
+}
+#page-crash .crash-player-name{grid-column:3!important;min-width:0!important}
+#page-crash .crash-player-name>b{font-size:11px!important;line-height:1.15!important}
+#page-crash .crash-player-stake{
+  grid-column:4!important;min-width:0!important;max-width:none!important;
+  display:flex!important;align-items:center!important;justify-content:flex-start!important;
+  overflow:visible!important;white-space:nowrap!important;
+}
+#page-crash .crash-player-item-stake{
+  display:flex!important;flex-direction:row!important;align-items:center!important;
+  justify-content:flex-start!important;gap:4px!important;min-width:0!important;white-space:nowrap!important;
+}
+#page-crash .crash-player-item-stake>img{
+  width:30px!important;height:30px!important;min-width:30px!important;max-width:30px!important;
+  flex:0 0 30px!important;object-fit:contain!important;
+}
+#page-crash .crash-player-item-stake>b{
+  display:inline-flex!important;align-items:center!important;gap:3px!important;
+  min-width:0!important;font-size:10px!important;white-space:nowrap!important;
+}
+#page-crash .crash-player-arrow{
+  grid-column:5!important;display:flex!important;align-items:center!important;justify-content:center!important;
+  height:100%!important;font-size:19px!important;line-height:1!important;
+}
+#page-crash .crash-player-result{
+  grid-column:6!important;min-width:0!important;min-height:30px!important;
+  display:flex!important;flex-direction:column!important;flex-wrap:nowrap!important;
+  align-items:center!important;justify-content:center!important;gap:2px!important;
+  text-align:center!important;line-height:1.05!important;overflow:visible!important;
+}
+#page-crash .crash-result-lost{
+  display:inline-flex!important;align-items:center!important;justify-content:center!important;
+  margin:0!important;padding:0!important;font-size:11px!important;line-height:1!important;
+  white-space:nowrap!important;align-self:center!important;
+}
+#page-crash .crash-result-win,#page-crash .crash-player-payout{
+  display:inline-flex!important;align-items:center!important;justify-content:center!important;
+  margin:0!important;line-height:1.05!important;white-space:nowrap!important;
+}
+#page-crash .crash-player-in-game{display:inline-flex!important;align-items:center!important;justify-content:center!important;line-height:1!important}
+@media(max-width:390px){
+ #page-crash .crash-player-row{
+  grid-template-columns:0 27px minmax(35px,1fr) minmax(88px,auto) 16px minmax(58px,auto)!important;
+  column-gap:3px!important;padding:6px 5px!important;min-height:50px!important;
+ }
+ #page-crash .crash-player-photo,#page-crash .crash-player-avatar{width:27px!important;height:27px!important;flex-basis:27px!important}
+ #page-crash .crash-player-item-stake>img{width:30px!important;height:30px!important;min-width:30px!important;flex-basis:30px!important}
+ #page-crash .crash-player-item-stake>b{font-size:9px!important}
+ #page-crash .crash-result-lost{font-size:10px!important}
+}
+@media(max-width:340px){
+ #page-crash .crash-player-row{grid-template-columns:0 25px minmax(30px,1fr) minmax(78px,auto) 14px minmax(53px,auto)!important;column-gap:2px!important}
+ #page-crash .crash-player-item-stake>img{width:27px!important;height:27px!important;min-width:27px!important;flex-basis:27px!important}
+ #page-crash .crash-player-item-stake>b{font-size:8px!important}
+ #page-crash .crash-result-lost{font-size:9px!important}
+}
+/* Every currency crystal rendered inside a case card or case price is 15×15. */
+#page-cases .case-price .currency-crystal,
+#page-case .case-price .currency-crystal,
+#page-cases .case-price .balance-crystal,
+#page-case .case-price .balance-crystal,
+#page-cases .case-price .jakoni-crystal-amount img,
+#page-case .case-price .jakoni-crystal-amount img,
+#page-cases .case-price img[data-currency-icon],
+#page-case .case-price img[data-currency-icon],
+#page-cases .item-card small .currency-crystal,
+#page-case .item-card small .currency-crystal,
+#page-cases .item-card small .jakoni-crystal-amount img,
+#page-case .item-card small .jakoni-crystal-amount img,
+.jakoni-case-card .case-price .currency-crystal,
+.jakoni-case-card .case-price .currency-crystal img,
+.jakoni-case-card .case-price .jakoni-crystal-amount img,
+.case-grid .case-price .currency-crystal,
+.case-grid .case-price .currency-crystal img,
+.case-grid .case-price .jakoni-crystal-amount img{
+ width:15px!important;height:15px!important;min-width:15px!important;max-width:15px!important;
+ min-height:15px!important;max-height:15px!important;flex:0 0 15px!important;
+ object-fit:contain!important;vertical-align:middle!important;
+}
+#page-cases .case-price .jakoni-crystal-amount,
+#page-case .case-price .jakoni-crystal-amount,
+.jakoni-case-card .case-price .jakoni-crystal-amount{display:inline-flex!important;align-items:center!important;gap:4px!important}
+.tasks-loading-state{padding:26px 14px;text-align:center;color:#b8a4d5;font-size:13px;border:1px solid rgba(148,91,255,.22);border-radius:16px;background:rgba(22,17,43,.72)}
 </style>
