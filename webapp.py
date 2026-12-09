@@ -6489,14 +6489,22 @@ async def ensure_crash_schema(con):
         id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
         event_type TEXT NOT NULL, amount_cents INTEGER NOT NULL DEFAULT 0,
         details_json TEXT NOT NULL DEFAULT '{}', created_at REAL NOT NULL)''')
-    # Repair legacy profile tables before the state endpoint joins them.
+    # Repair legacy profile/economy tables before Crash queries or payouts use them.
     profile_cols = {r[1] for r in await (await con.execute('PRAGMA table_info(app_user_profiles)')).fetchall()}
     for col, decl in {
+        'user_id': 'INTEGER NOT NULL DEFAULT 0',
         'display_name': "TEXT NOT NULL DEFAULT ''", 'username': "TEXT NOT NULL DEFAULT ''",
         'photo_url': "TEXT NOT NULL DEFAULT ''", 'first_seen_at': "REAL NOT NULL DEFAULT 0",
         'last_seen_at': "REAL NOT NULL DEFAULT 0",
     }.items():
         if col not in profile_cols: await con.execute(f'ALTER TABLE app_user_profiles ADD COLUMN {col} {decl}')
+    economy_cols = {r[1] for r in await (await con.execute('PRAGMA table_info(economy_events)')).fetchall()}
+    for col, decl in {
+        'user_id': 'INTEGER NOT NULL DEFAULT 0', 'event_type': "TEXT NOT NULL DEFAULT ''",
+        'amount_cents': 'INTEGER NOT NULL DEFAULT 0', 'details_json': "TEXT NOT NULL DEFAULT '{}'",
+        'created_at': 'REAL NOT NULL DEFAULT 0',
+    }.items():
+        if col not in economy_cols: await con.execute(f'ALTER TABLE economy_events ADD COLUMN {col} {decl}')
     await con.execute("""CREATE TABLE IF NOT EXISTS crash_rounds (
         id INTEGER PRIMARY KEY AUTOINCREMENT, status TEXT NOT NULL DEFAULT 'betting',
         betting_until REAL NOT NULL, started_at REAL NOT NULL DEFAULT 0,
