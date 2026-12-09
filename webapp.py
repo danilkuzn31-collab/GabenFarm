@@ -6575,10 +6575,10 @@ async def crash_state(user=Depends(authorized_user)):
         multiplier=round(min(round_data['crash_at'],__import__('math').exp(0.12*elapsed)),2) if round_data['status'] in ('running','crashed') else 1.0
         cur=await con.execute('SELECT stake_cents,status,cashout_multiplier,payout_cents,remaining_stake_cents,partial_payout_cents,bet_kind,item_name FROM crash_bets WHERE round_id=? AND user_id=?',(round_data['id'],uid)); mine=await cur.fetchone()
         cur=await con.execute('SELECT COUNT(*),COALESCE(SUM(stake_cents),0) FROM crash_bets WHERE round_id=?',(round_data['id'],)); stats=await cur.fetchone()
-        cur=await con.execute('''SELECT b.user_id,b.stake_cents,b.status,b.cashout_multiplier,b.bet_kind,b.item_name,p.display_name,p.username,p.photo_url
+        cur=await con.execute('''SELECT b.user_id,b.stake_cents,b.status,b.cashout_multiplier,b.bet_kind,b.item_name,b.item_image,b.payout_cents,p.display_name,p.username,p.photo_url
             FROM crash_bets b LEFT JOIN app_user_profiles p ON p.user_id=b.user_id
             WHERE b.round_id=? ORDER BY b.stake_cents DESC,b.created_at ASC''',(round_data['id'],))
-        players=[{'user_id':int(x[0]),'stake_cents':int(x[1]),'status':x[2],'cashout_multiplier':float(x[3] or 0),'bet_kind':x[4], 'item_name':x[5], 'name':(x[6] or x[7] or ('Игрок '+str(x[0]))), 'photo_url':x[8] or ''} for x in await cur.fetchall()]
+        players=[{'user_id':int(x[0]),'stake_cents':int(x[1]),'status':x[2],'cashout_multiplier':float(x[3] or 0),'bet_kind':x[4], 'item_name':x[5], 'item_image':x[6] or '', 'payout_cents':int(x[7] or 0), 'name':(x[8] or x[9] or ('Игрок '+str(x[0]))), 'photo_url':x[10] or ''} for x in await cur.fetchall()]
         cur=await con.execute("SELECT id,crash_at,crashed_at,server_seed,seed_hash FROM crash_rounds WHERE status='crashed' ORDER BY id DESC LIMIT 10")
         history=[{'id':int(r[0]),'multiplier':float(r[1]),'crashed_at':float(r[2]),'server_seed':r[3],'seed_hash':r[4]} for r in await cur.fetchall()]
     return {'round':{'id':round_data['id'],'status':round_data['status'],'multiplier':multiplier,
@@ -7746,6 +7746,11 @@ async def get_feature_paid_case_catalog(case_id: str, user=Depends(authorized_us
             market_name = str(row[0]) if row else name
             display_name = str(row[1] or name) if row else name
             image = str(row[2] or '') if row else ''
+            if not image:
+                try:
+                    image = await get_catalog_image(market_name)
+                except Exception as image_error:
+                    print(f'[JAKONI] Paid case image resolve failed for {market_name}: {image_error}')
             if not image:
                 image = '/api/skin-image?name=' + quote(market_name)
             rows.append({'name': display_name, 'market_hash_name': market_name, 'image_url': image,
