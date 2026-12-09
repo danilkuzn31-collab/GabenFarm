@@ -6600,13 +6600,28 @@ async def crash_state(user=Depends(authorized_user)):
         players=[{'user_id':int(x[0]),'stake_cents':int(x[1]),'status':x[2],'cashout_multiplier':float(x[3] or 0),'bet_kind':x[4], 'item_name':x[5], 'item_image':x[6] or '', 'payout_cents':int(x[7] or 0), 'payout_item_name':x[8] or '', 'payout_item_image':x[9] or '', 'payout_item_value_cents':int(x[10] or 0), 'name':(x[11] or x[12] or ('Игрок '+str(x[0]))), 'photo_url':x[13] or ''} for x in await cur.fetchall()]
         cur=await con.execute("SELECT id,crash_at,crashed_at,server_seed,seed_hash FROM crash_rounds WHERE status='crashed' ORDER BY id DESC LIMIT 10")
         history=[{'id':int(r[0]),'multiplier':float(r[1]),'crashed_at':float(r[2]),'server_seed':r[3],'seed_hash':r[4]} for r in await cur.fetchall()]
+        cur=await con.execute('''SELECT COUNT(*),COALESCE(SUM(stake_cents),0),COALESCE(SUM(payout_cents),0),
+            COALESCE(SUM(CASE WHEN status='cashed' OR payout_cents>0 THEN 1 ELSE 0 END),0),
+            COALESCE(SUM(CASE WHEN status='lost' THEN 1 ELSE 0 END),0),COALESCE(MAX(payout_cents),0)
+            FROM crash_bets WHERE user_id=?''',(uid,))
+        my_stat_row=await cur.fetchone()
+        my_stats={'bets':int(my_stat_row[0] or 0),'stake_cents':int(my_stat_row[1] or 0),
+            'payout_cents':int(my_stat_row[2] or 0),'wins':int(my_stat_row[3] or 0),
+            'losses':int(my_stat_row[4] or 0),'biggest_payout_cents':int(my_stat_row[5] or 0)}
+        cur=await con.execute('''SELECT b.round_id,b.stake_cents,b.status,b.cashout_multiplier,b.payout_cents,b.bet_kind,b.item_name,r.crash_at
+            FROM crash_bets b LEFT JOIN crash_rounds r ON r.id=b.round_id
+            WHERE b.user_id=? ORDER BY b.created_at DESC LIMIT 8''',(uid,))
+        my_history=[{'round_id':int(x[0]),'stake_cents':int(x[1]),'status':str(x[2]),
+            'cashout_multiplier':float(x[3] or 0),'payout_cents':int(x[4] or 0),
+            'bet_kind':str(x[5] or 'balance'),'item_name':str(x[6] or ''),
+            'crash_at':float(x[7] or 0)} for x in await cur.fetchall()]
     return {'round':{'id':round_data['id'],'status':round_data['status'],'multiplier':multiplier,
         'started_at':float(round_data['started_at'] or 0),'crash_at':float(round_data['crash_at']),
         'crash_duration':float(round_data['duration']),
         'betting_seconds':max(0,int(round_data['betting_until']-now)) if round_data['status']=='betting' else 0,
         'players':int(stats[0]),'total_stake_cents':int(stats[1]),'server_time':now,'seed_hash':(await _crash_seed_hash(round_data['id']))},
         'my_bet':({'stake_cents':int(mine[0]),'status':mine[1],'cashout_multiplier':float(mine[2]),'payout_cents':int(mine[3]),'remaining_stake_cents':int(mine[4] or 0),'partial_payout_cents':int(mine[5] or 0),'bet_kind':mine[6],'item_name':mine[7]} if mine else None),
-        'history':history,'players_list':players}
+        'history':history,'players_list':players,'my_stats':my_stats,'my_history':my_history}
 
 
 async def _crash_seed_hash(round_id):
