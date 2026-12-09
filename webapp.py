@@ -6648,8 +6648,12 @@ def _build_market_lot_rows(rows, settings, cycle_id, now):
         expensive = sorted(rows, key=lambda r: int(r[3]), reverse=True)
     chosen = []
     used = set()
-    # Exclusive first slot: a guaranteed medium-priced lot for Premium+.
-    first = secrets.choice(mid)
+    # Premium+ gets a useful but not top-priced exclusive slot: choose only
+    # from cheap/mid inventory, never from the expensive tier.
+    premium_pool = cheap + mid
+    if not premium_pool:
+        premium_pool = sorted(rows, key=lambda r: int(r[3]))[:max(1, min(20, len(rows)))]
+    first = secrets.choice(premium_pool)
     chosen.append((first, True, 'mid'))
     used.add(first[0])
     slots = max(4, min(16, int(settings.get('market_slots', 8))))
@@ -6853,7 +6857,22 @@ async def get_bot_market(user=Depends(authorized_user)):
         cur = await con.execute('''SELECT id,slot,market_hash_name,display_name,image_url,base_value_cents,price_cents,stock,initial_stock,category,premium_only
             FROM app_bot_market_lots WHERE cycle_id=? ORDER BY slot''', (cycle_id,))
         rows = await cur.fetchall()
+        await con.commit()  # release the SQLite write lock before CDN image downloads
+        # Warm the local image cache for the small current selection. Steam CDN
+        # hotlinks often fail inside Telegram WebView; local /static/skins URLs do not.
+        async def _cached_market_image(row):
+            raw = str(row[4] or '').strip()
+            if not raw:
+                return ''
+            try:
+                return await asyncio.wait_for(cache_skin_image(raw, str(row[3] or row[2])), timeout=7)
+            except Exception:
+                return raw if raw.startswith(('https://', 'http://', '/static/')) else ''
+        image_urls = await asyncio.gather(*[_cached_market_image(r) for r in rows])
+        await con.executemany('UPDATE app_bot_market_lots SET image_url=? WHERE id=?',
+                              [(image_urls[i], int(r[0])) for i, r in enumerate(rows) if image_urls[i] != str(r[4] or '')])
         await con.commit()
+        rows = [tuple(list(r[:4]) + [image_urls[i]] + list(r[5:])) for i, r in enumerate(rows)]
     return {'cycle_id': cycle_id, 'next_reset_at': ends, 'remaining_seconds': max(0, int(ends-now)),
         'premium_plus': premium_plus, 'lots': [{'id':r[0],'slot':r[1],'market_hash_name':r[2],'name':r[3],
             'image_url':r[4] or '', 'base_value_cents':r[5], 'price_cents':r[6], 'stock':r[7],
