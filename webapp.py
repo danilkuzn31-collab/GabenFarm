@@ -6493,6 +6493,21 @@ async def ensure_crash_schema(con):
         UNIQUE(round_id,user_id))""")
     await con.execute('CREATE INDEX IF NOT EXISTS idx_crash_bets_round ON crash_bets(round_id,status)')
     await con.execute('CREATE INDEX IF NOT EXISTS idx_crash_round_status ON crash_rounds(status,id DESC)')
+    cur = await con.execute('PRAGMA table_info(crash_bets)')
+    cols = {r[1] for r in await cur.fetchall()}
+    migrations = {
+        'remaining_stake_cents': 'INTEGER NOT NULL DEFAULT 0',
+        'partial_payout_cents': 'INTEGER NOT NULL DEFAULT 0',
+        'auto_cashout_multiplier': 'REAL NOT NULL DEFAULT 0',
+        'bet_kind': "TEXT NOT NULL DEFAULT 'balance'",
+        'inventory_item_id': 'INTEGER NOT NULL DEFAULT 0',
+        'item_name': "TEXT NOT NULL DEFAULT ''",
+        'item_image': "TEXT NOT NULL DEFAULT ''",
+    }
+    for name, declaration in migrations.items():
+        if name not in cols:
+            await con.execute(f'ALTER TABLE crash_bets ADD COLUMN {name} {declaration}')
+    await con.execute("UPDATE crash_bets SET remaining_stake_cents=stake_cents WHERE remaining_stake_cents=0 AND status='active'")
 
 
 def _crash_point_from_seed(seed):
@@ -6514,6 +6529,17 @@ async def _crash_advance(con, now):
     if status == 'betting' and now >= float(betting_until):
         await con.execute("UPDATE crash_rounds SET status='running',started_at=? WHERE id=? AND status='betting'", (float(betting_until),rid))
         status='running'; started_at=float(betting_until)
+    if status == 'running':
+        # Execute server-side auto cashouts at the exact configured multiplier.
+        cur = await con.execute("SELECT user_id,remaining_stake_cents,auto_cashout_multiplier FROM crash_bets WHERE round_id=? AND status='active' AND auto_cashout_multiplier>1", (rid,))
+        for au in await cur.fetchall():
+            target = float(au[2] or 0)
+            if target < float(crash_at) and now >= float(started_at) + __import__('math').log(target)/0.12:
+                rem = int(au[1] or 0)
+                payout = int(rem * target)
+                await con.execute("UPDATE crash_bets SET status='cashed',cashout_multiplier=?,payout_cents=payout_cents+?,partial_payout_cents=partial_payout_cents+?,remaining_stake_cents=0,cashed_at=? WHERE round_id=? AND user_id=? AND status='active'", (target,payout,payout,now,rid,int(au[0])))
+                await con.execute('UPDATE users SET balance_cents=balance_cents+?,total_earned_cents=total_earned_cents+? WHERE user_id=?',(payout,payout,int(au[0])))
+                await con.execute("INSERT INTO economy_events(user_id,event_type,amount_cents,details_json,created_at) VALUES(?,?,?,?,?)",(int(au[0]),'crash_auto_cashout',payout,json.dumps({'round_id':rid,'multiplier':target},ensure_ascii=False),now))
     if status == 'running' and now >= float(started_at)+float(duration):
         await con.execute("UPDATE crash_rounds SET status='crashed',crashed_at=? WHERE id=? AND status='running'", (now,rid))
         await con.execute("UPDATE crash_bets SET status='lost' WHERE round_id=? AND status='active'", (rid,))
@@ -6537,15 +6563,19 @@ async def crash_state(user=Depends(authorized_user)):
         await con.commit()
         elapsed=max(0.0,now-round_data['started_at']) if round_data['status'] in ('running','crashed') else 0.0
         multiplier=round(min(round_data['crash_at'],__import__('math').exp(0.12*elapsed)),2) if round_data['status'] in ('running','crashed') else 1.0
-        cur=await con.execute('SELECT stake_cents,status,cashout_multiplier,payout_cents FROM crash_bets WHERE round_id=? AND user_id=?',(round_data['id'],uid)); mine=await cur.fetchone()
+        cur=await con.execute('SELECT stake_cents,status,cashout_multiplier,payout_cents,remaining_stake_cents,partial_payout_cents,bet_kind,item_name FROM crash_bets WHERE round_id=? AND user_id=?',(round_data['id'],uid)); mine=await cur.fetchone()
         cur=await con.execute('SELECT COUNT(*),COALESCE(SUM(stake_cents),0) FROM crash_bets WHERE round_id=?',(round_data['id'],)); stats=await cur.fetchone()
+        cur=await con.execute('''SELECT b.user_id,b.stake_cents,b.status,b.cashout_multiplier,b.bet_kind,b.item_name,p.display_name,p.username,p.photo_url
+            FROM crash_bets b LEFT JOIN app_user_profiles p ON p.user_id=b.user_id
+            WHERE b.round_id=? ORDER BY b.stake_cents DESC,b.created_at ASC''',(round_data['id'],))
+        players=[{'user_id':int(x[0]),'stake_cents':int(x[1]),'status':x[2],'cashout_multiplier':float(x[3] or 0),'bet_kind':x[4], 'item_name':x[5], 'name':(x[6] or x[7] or ('Игрок '+str(x[0]))), 'photo_url':x[8] or ''} for x in await cur.fetchall()]
         cur=await con.execute("SELECT id,crash_at,crashed_at,server_seed,seed_hash FROM crash_rounds WHERE status='crashed' ORDER BY id DESC LIMIT 10")
         history=[{'id':int(r[0]),'multiplier':float(r[1]),'crashed_at':float(r[2]),'server_seed':r[3],'seed_hash':r[4]} for r in await cur.fetchall()]
     return {'round':{'id':round_data['id'],'status':round_data['status'],'multiplier':multiplier,
         'betting_seconds':max(0,int(round_data['betting_until']-now)) if round_data['status']=='betting' else 0,
-        'players':int(stats[0]),'total_stake_cents':int(stats[1]),'seed_hash':(await _crash_seed_hash(round_data['id']))},
-        'my_bet':({'stake_cents':int(mine[0]),'status':mine[1],'cashout_multiplier':float(mine[2]),'payout_cents':int(mine[3])} if mine else None),
-        'history':history}
+        'players':int(stats[0]),'total_stake_cents':int(stats[1]),'server_time':now,'seed_hash':(await _crash_seed_hash(round_data['id']))},
+        'my_bet':({'stake_cents':int(mine[0]),'status':mine[1],'cashout_multiplier':float(mine[2]),'payout_cents':int(mine[3]),'remaining_stake_cents':int(mine[4] or 0),'partial_payout_cents':int(mine[5] or 0),'bet_kind':mine[6],'item_name':mine[7]} if mine else None),
+        'history':history,'players_list':players}
 
 
 async def _crash_seed_hash(round_id):
@@ -6556,8 +6586,9 @@ async def _crash_seed_hash(round_id):
 
 @app.post('/api/crash/bet')
 async def crash_place_bet(payload:dict,user=Depends(authorized_user)):
-    uid=int(user['id']); stake=int(payload.get('stake_cents',0) or 0); now=time.time()
+    uid=int(user['id']); stake=int(payload.get('stake_cents',0) or 0); auto_mult=float(payload.get('auto_cashout_multiplier',0) or 0); now=time.time()
     if stake<100 or stake>1000000: raise HTTPException(400,'Ставка должна быть от 1 до 10000 🌑')
+    if auto_mult and (auto_mult < 1.10 or auto_mult > 100): raise HTTPException(400,'Автовывод должен быть от 1.10x до 100x')
     async with aiosqlite.connect(DB_PATH) as con:
         await ensure_crash_schema(con); await con.commit(); await con.execute('BEGIN IMMEDIATE')
         round_data=await _crash_advance(con,now)
@@ -6566,7 +6597,7 @@ async def crash_place_bet(payload:dict,user=Depends(authorized_user)):
         cur=await con.execute('SELECT balance_cents FROM users WHERE user_id=? AND is_active=1',(uid,)); bal=await cur.fetchone()
         if not bal or int(bal[0])<stake: await con.rollback(); raise HTTPException(400,'Недостаточно средств')
         try:
-            await con.execute('INSERT INTO crash_bets(round_id,user_id,stake_cents,created_at) VALUES(?,?,?,?)',(round_data['id'],uid,stake,now))
+            await con.execute('INSERT INTO crash_bets(round_id,user_id,stake_cents,created_at,remaining_stake_cents,auto_cashout_multiplier,bet_kind) VALUES(?,?,?,?,?,?,?)',(round_data['id'],uid,stake,now,stake,auto_mult,'balance'))
         except Exception:
             await con.rollback(); raise HTTPException(409,'Ты уже сделал ставку в этом раунде')
         await con.execute('UPDATE users SET balance_cents=balance_cents-? WHERE user_id=?',(stake,uid))
@@ -6575,26 +6606,64 @@ async def crash_place_bet(payload:dict,user=Depends(authorized_user)):
     return {'ok':True,'round_id':round_data['id'],'balance_cents':int(bal[0])-stake}
 
 
+@app.get('/api/crash/inventory')
+async def crash_inventory(user=Depends(authorized_user)):
+    uid=int(user['id'])
+    async with aiosqlite.connect(DB_PATH) as con:
+        con.row_factory=aiosqlite.Row
+        cur=await con.execute("SELECT id,item_name,item_image,value_cents FROM user_inventory WHERE user_id=? AND status='available' ORDER BY value_cents DESC LIMIT 100",(uid,))
+        rows=await cur.fetchall()
+    return {'items':[{'id':int(x['id']),'name':x['item_name'],'image':x['item_image'],'value_cents':int(x['value_cents'])} for x in rows]}
+
+
+@app.post('/api/crash/bet-item')
+async def crash_bet_item(payload:dict,user=Depends(authorized_user)):
+    uid=int(user['id']); item_id=int(payload.get('item_id',0) or 0); auto_mult=float(payload.get('auto_cashout_multiplier',0) or 0); now=time.time()
+    if item_id<=0: raise HTTPException(400,'Выбери предмет из инвентаря')
+    if auto_mult and (auto_mult < 1.10 or auto_mult > 100): raise HTTPException(400,'Автовывод должен быть от 1.10x до 100x')
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_crash_schema(con); await con.commit(); await con.execute('BEGIN IMMEDIATE')
+        rd=await _crash_advance(con,now)
+        if rd['status']!='betting' or now>=rd['betting_until']:
+            await con.rollback(); raise HTTPException(409,'Приём ставок на этот раунд завершён')
+        cur=await con.execute("SELECT item_name,item_image,value_cents FROM user_inventory WHERE id=? AND user_id=? AND status='available'",(item_id,uid)); item=await cur.fetchone()
+        if not item: await con.rollback(); raise HTTPException(404,'Предмет недоступен')
+        value=int(item[2] or 0)
+        if value<100: await con.rollback(); raise HTTPException(400,'Стоимость предмета слишком мала для ставки')
+        try:
+            await con.execute("INSERT INTO crash_bets(round_id,user_id,stake_cents,created_at,remaining_stake_cents,auto_cashout_multiplier,bet_kind,inventory_item_id,item_name,item_image) VALUES(?,?,?,?,?,?,?,?,?,?)",(rd['id'],uid,value,now,value,auto_mult,'item',item_id,item[0],item[1] or ''))
+        except Exception:
+            await con.rollback(); raise HTTPException(409,'Ты уже сделал ставку в этом раунде')
+        await con.execute("UPDATE user_inventory SET status='crash_bet' WHERE id=? AND user_id=? AND status='available'",(item_id,uid))
+        await con.execute("INSERT INTO economy_events(user_id,event_type,amount_cents,details_json,created_at) VALUES(?,?,?,?,?)",(uid,'crash_item_bet',-value,json.dumps({'round_id':rd['id'],'item_id':item_id,'item_name':item[0]},ensure_ascii=False),now))
+        await con.commit()
+    return {'ok':True,'round_id':rd['id'],'item_name':item[0],'stake_cents':value}
+
+
 @app.post('/api/crash/cashout')
-async def crash_cashout(user=Depends(authorized_user)):
+async def crash_cashout(payload:dict,user=Depends(authorized_user)):
     uid=int(user['id']); now=time.time()
     async with aiosqlite.connect(DB_PATH) as con:
         await ensure_crash_schema(con); await con.commit(); await con.execute('BEGIN IMMEDIATE')
         rd=await _crash_advance(con,now)
-        cur=await con.execute('SELECT stake_cents,status FROM crash_bets WHERE round_id=? AND user_id=?',(rd['id'],uid)); bet=await cur.fetchone()
+        cur=await con.execute('SELECT stake_cents,status,remaining_stake_cents,partial_payout_cents FROM crash_bets WHERE round_id=? AND user_id=?',(rd['id'],uid)); bet=await cur.fetchone()
         if not bet or bet[1]!='active' or rd['status']!='running':
             await con.rollback(); raise HTTPException(409,'Вывод уже недоступен или ставка не найдена')
         elapsed=max(0,now-rd['started_at']); multiplier=round(min(rd['crash_at'],__import__('math').exp(0.12*elapsed)),2)
         if now>=rd['started_at']+rd['duration'] or multiplier>=rd['crash_at']:
             await con.execute("UPDATE crash_bets SET status='lost' WHERE round_id=? AND user_id=? AND status='active'",(rd['id'],uid)); await con.commit()
             raise HTTPException(409,'Раунд уже завершился')
-        payout=int(int(bet[0])*multiplier)
-        cur=await con.execute("UPDATE crash_bets SET status='cashed',cashout_multiplier=?,payout_cents=?,cashed_at=? WHERE round_id=? AND user_id=? AND status='active'",(multiplier,payout,now,rd['id'],uid))
+        half=bool(payload.get('half',False))
+        remaining=int(bet[2] or 0)
+        payout=int(remaining*multiplier/2) if half else int(remaining*multiplier)
+        new_remaining=remaining//2 if half else 0
+        new_status='active' if half and new_remaining>0 else 'cashed'
+        cur=await con.execute("UPDATE crash_bets SET status=?,cashout_multiplier=?,payout_cents=payout_cents+?,partial_payout_cents=partial_payout_cents+?,remaining_stake_cents=?,cashed_at=? WHERE round_id=? AND user_id=? AND status='active'",(new_status,multiplier,payout,payout,new_remaining,now,rd['id'],uid))
         if cur.rowcount!=1: await con.rollback(); raise HTTPException(409,'Ставка уже рассчитана')
         await con.execute('UPDATE users SET balance_cents=balance_cents+?,total_earned_cents=total_earned_cents+? WHERE user_id=?',(payout,payout,uid))
-        await con.execute("INSERT INTO economy_events(user_id,event_type,amount_cents,details_json,created_at) VALUES(?,?,?,?,?)",(uid,'crash_cashout',payout,json.dumps({'round_id':rd['id'],'multiplier':multiplier,'stake_cents':int(bet[0])},ensure_ascii=False),now))
+        await con.execute("INSERT INTO economy_events(user_id,event_type,amount_cents,details_json,created_at) VALUES(?,?,?,?,?)",(uid,'crash_half_cashout' if half else 'crash_cashout',payout,json.dumps({'round_id':rd['id'],'multiplier':multiplier,'stake_cents':int(bet[0]),'remaining_stake_cents':new_remaining},ensure_ascii=False),now))
         await con.commit()
-    return {'ok':True,'multiplier':multiplier,'payout_cents':payout}
+    return {'ok':True,'multiplier':multiplier,'payout_cents':payout,'remaining_stake_cents':new_remaining,'half':half}
 
 
 # =========================================================
