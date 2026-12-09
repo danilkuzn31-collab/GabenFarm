@@ -6589,7 +6589,10 @@ async def _crash_advance(con, now):
 
 
 @app.get('/api/crash/state')
-async def crash_state(user=Depends(authorized_user)):
+async def crash_state(response: Response, user=Depends(authorized_user)):
+    response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+    response.headers['Pragma'] = 'no-cache'
+    response.headers['Expires'] = '0'
     uid=int(user['id']); now=time.time()
     async with aiosqlite.connect(DB_PATH) as con:
         con.row_factory=aiosqlite.Row
