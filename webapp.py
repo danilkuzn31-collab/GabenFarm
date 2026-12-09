@@ -6274,14 +6274,23 @@ def _broadcast_keyboard(buttons):
     for index, item in enumerate(buttons):
         label = str(item.get('text', '')).strip()[:64]
         url = str(item.get('url', '')).strip()
+        kind = str(item.get('type', 'url')).strip().lower()
         if not label or not re.match(r'^https://[^\s]+$', url, re.I):
             raise HTTPException(400, 'Каждая кнопка должна содержать название и HTTPS-ссылку')
+        if kind == 'web_app':
+            button = {'text': label, 'web_app': {'url': url}}
+        elif kind in ('url', ''):
+            button = {'text': label, 'url': url}
+        else:
+            raise HTTPException(400, 'Неизвестный тип кнопки рассылки')
         row_no = max(0, min(19, int(item.get('row', index) or 0)))
-        row_map.setdefault(row_no, []).append({'text': label, 'url': url})
+        row_map.setdefault(row_no, []).append(button)
     for row_no in sorted(row_map):
         rows.append(row_map[row_no])
     if sum(len(row) for row in rows) > 20:
         raise HTTPException(400, 'Можно добавить не более 20 кнопок')
+    if any(len(row) > 8 for row in rows):
+        raise HTTPException(400, 'В одном ряду можно разместить не более 8 кнопок')
     return {'inline_keyboard': rows} if rows else None
 
 
