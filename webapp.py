@@ -4961,6 +4961,12 @@ async def ensure_task_schema(con):
     )""")
     cur = await con.execute('PRAGMA table_info(app_tasks)')
     cols = {row[1] for row in await cur.fetchall()}
+    # Older databases may have app_tasks without the active flag. Add it with
+    # DEFAULT 1 so existing task rows remain visible instead of disappearing
+    # from the public task list after a deployment/schema upgrade.
+    if 'active' not in cols:
+        await con.execute("ALTER TABLE app_tasks ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+        cols.add('active')
     if 'task_type' not in cols:
         await con.execute("ALTER TABLE app_tasks ADD COLUMN task_type TEXT NOT NULL DEFAULT 'manual'")
     if 'channel_username' not in cols:
