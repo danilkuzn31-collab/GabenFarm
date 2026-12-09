@@ -6489,22 +6489,6 @@ async def ensure_crash_schema(con):
         id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
         event_type TEXT NOT NULL, amount_cents INTEGER NOT NULL DEFAULT 0,
         details_json TEXT NOT NULL DEFAULT '{}', created_at REAL NOT NULL)''')
-    # Repair legacy profile/economy tables before Crash queries or payouts use them.
-    profile_cols = {r[1] for r in await (await con.execute('PRAGMA table_info(app_user_profiles)')).fetchall()}
-    for col, decl in {
-        'user_id': 'INTEGER NOT NULL DEFAULT 0',
-        'display_name': "TEXT NOT NULL DEFAULT ''", 'username': "TEXT NOT NULL DEFAULT ''",
-        'photo_url': "TEXT NOT NULL DEFAULT ''", 'first_seen_at': "REAL NOT NULL DEFAULT 0",
-        'last_seen_at': "REAL NOT NULL DEFAULT 0",
-    }.items():
-        if col not in profile_cols: await con.execute(f'ALTER TABLE app_user_profiles ADD COLUMN {col} {decl}')
-    economy_cols = {r[1] for r in await (await con.execute('PRAGMA table_info(economy_events)')).fetchall()}
-    for col, decl in {
-        'user_id': 'INTEGER NOT NULL DEFAULT 0', 'event_type': "TEXT NOT NULL DEFAULT ''",
-        'amount_cents': 'INTEGER NOT NULL DEFAULT 0', 'details_json': "TEXT NOT NULL DEFAULT '{}'",
-        'created_at': 'REAL NOT NULL DEFAULT 0',
-    }.items():
-        if col not in economy_cols: await con.execute(f'ALTER TABLE economy_events ADD COLUMN {col} {decl}')
     await con.execute("""CREATE TABLE IF NOT EXISTS crash_rounds (
         id INTEGER PRIMARY KEY AUTOINCREMENT, status TEXT NOT NULL DEFAULT 'betting',
         betting_until REAL NOT NULL, started_at REAL NOT NULL DEFAULT 0,
@@ -6517,24 +6501,11 @@ async def ensure_crash_schema(con):
         cashout_multiplier REAL NOT NULL DEFAULT 0, payout_cents INTEGER NOT NULL DEFAULT 0,
         created_at REAL NOT NULL, cashed_at REAL NOT NULL DEFAULT 0,
         UNIQUE(round_id,user_id))""")
-    # Migrate older Crash tables to the complete schema expected by the API.
-    round_cols = {r[1] for r in await (await con.execute('PRAGMA table_info(crash_rounds)')).fetchall()}
-    for col, decl in {
-        'status': "TEXT NOT NULL DEFAULT 'betting'", 'betting_until': 'REAL NOT NULL DEFAULT 0',
-        'started_at': 'REAL NOT NULL DEFAULT 0', 'crash_at': 'REAL NOT NULL DEFAULT 1',
-        'crash_duration': 'REAL NOT NULL DEFAULT 0', 'server_seed': "TEXT NOT NULL DEFAULT ''",
-        'seed_hash': "TEXT NOT NULL DEFAULT ''", 'created_at': 'REAL NOT NULL DEFAULT 0',
-        'crashed_at': 'REAL NOT NULL DEFAULT 0',
-    }.items():
-        if col not in round_cols: await con.execute(f'ALTER TABLE crash_rounds ADD COLUMN {col} {decl}')
+    await con.execute('CREATE INDEX IF NOT EXISTS idx_crash_bets_round ON crash_bets(round_id,status)')
     await con.execute('CREATE INDEX IF NOT EXISTS idx_crash_round_status ON crash_rounds(status,id DESC)')
     cur = await con.execute('PRAGMA table_info(crash_bets)')
     cols = {r[1] for r in await cur.fetchall()}
     migrations = {
-        'round_id': 'INTEGER NOT NULL DEFAULT 0', 'user_id': 'INTEGER NOT NULL DEFAULT 0',
-        'stake_cents': 'INTEGER NOT NULL DEFAULT 0', 'status': "TEXT NOT NULL DEFAULT 'active'",
-        'cashout_multiplier': 'REAL NOT NULL DEFAULT 0', 'payout_cents': 'INTEGER NOT NULL DEFAULT 0',
-        'created_at': 'REAL NOT NULL DEFAULT 0', 'cashed_at': 'REAL NOT NULL DEFAULT 0',
         'remaining_stake_cents': 'INTEGER NOT NULL DEFAULT 0',
         'partial_payout_cents': 'INTEGER NOT NULL DEFAULT 0',
         'auto_cashout_multiplier': 'REAL NOT NULL DEFAULT 0',
@@ -6546,7 +6517,6 @@ async def ensure_crash_schema(con):
     for name, declaration in migrations.items():
         if name not in cols:
             await con.execute(f'ALTER TABLE crash_bets ADD COLUMN {name} {declaration}')
-    await con.execute('CREATE INDEX IF NOT EXISTS idx_crash_bets_round ON crash_bets(round_id,status)')
     await con.execute("UPDATE crash_bets SET remaining_stake_cents=stake_cents WHERE remaining_stake_cents=0 AND status='active'")
 
 
