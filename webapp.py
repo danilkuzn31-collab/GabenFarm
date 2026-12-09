@@ -6626,7 +6626,8 @@ async def crash_state(user=Depends(authorized_user)):
         'crash_duration':float(round_data['duration']),
         'betting_until':float(round_data['betting_until']),
         'betting_seconds':max(0,int(round_data['betting_until']-now)) if round_data['status']=='betting' else 0,
-        'players':int(stats[0]),'total_stake_cents':int(stats[1]),'server_time':now,'seed_hash':(await _crash_seed_hash(round_data['id']))},
+        'players':int(stats[0]),'total_stake_cents':int(stats[1]),'server_time':now,'seed_hash':(await _crash_seed_hash(round_data['id'])),'players_list':players},
+        'players_list':players,'players':players,
         'my_bet':({'stake_cents':int(mine[0]),'status':mine[1],'cashout_multiplier':float(mine[2]),'payout_cents':int(mine[3]),'remaining_stake_cents':int(mine[4] or 0),'partial_payout_cents':int(mine[5] or 0),'bet_kind':mine[6],'item_name':mine[7]} if mine else None),
         'history':history,'players_list':players,'my_stats':my_stats,'my_history':my_history}
 
