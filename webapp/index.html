@@ -1455,17 +1455,31 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
 <!-- HOME -->
 
 <section class="page active reference-home" id="page-home">
-  <section class="home-promo-slider crash-home-banner" id="homePromoSlider" role="button" tabindex="0" aria-label="Открыть общий Crash" onclick="openCrashPage()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openCrashPage()}">
-    <div class="crash-banner-copy"><span>JAKONI UP · ОБЩАЯ ИГРА</span><h2>CRASH</h2><p>Один раунд · один множитель · играй вместе со всеми</p><b id="homeCrashMultiplier">LIVE · 1.00x</b><button type="button" onclick="event.stopPropagation();openCrashPage()">ИГРАТЬ <strong>➜</strong></button></div><div class="crash-banner-rocket" aria-hidden="true"><svg class="jakoni-rocket-svg" viewBox="0 0 180 220" role="img" aria-label="Ракета JAKONI"><defs><linearGradient id="jrBody" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff"/><stop offset=".35" stop-color="#cbb8ff"/><stop offset=".72" stop-color="#7134dc"/><stop offset="1" stop-color="#32105f"/></linearGradient><linearGradient id="jrFlame" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#fff3a6"/><stop offset=".4" stop-color="#ff9b35"/><stop offset="1" stop-color="#a52cff"/></linearGradient><filter id="jrGlow"><feGaussianBlur stdDeviation="7" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs><g filter="url(#jrGlow)"><path d="M90 10 C122 35 132 82 117 126 L90 157 L63 126 C48 82 58 35 90 10Z" fill="url(#jrBody)" stroke="#eadfff" stroke-width="3"/><path d="M65 103 L34 130 L45 163 L78 139Z" fill="#8c45ef" stroke="#d8c3ff" stroke-width="3"/><path d="M115 103 L146 130 L135 163 L102 139Z" fill="#8c45ef" stroke="#d8c3ff" stroke-width="3"/><circle cx="90" cy="79" r="17" fill="#160d2b" stroke="#f2dcff" stroke-width="5"/><circle cx="90" cy="79" r="9" fill="#8be7ff"/><path d="M78 151 Q90 180 90 210 Q111 177 102 151Z" fill="url(#jrFlame)"/><path d="M87 154 Q81 180 88 191 Q96 177 93 155Z" fill="#fff4bf"/></g><path d="M25 42 L33 30 M146 65 L158 53 M31 183 L44 174 M140 185 L153 174" stroke="#d6b7ff" stroke-width="3" stroke-linecap="round"/></svg></div>
+  <section class="home-hero-card home-crash-card" id="homePromoSlider" role="button" tabindex="0" aria-label="Открыть общий Crash" onclick="openCrashPage()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openCrashPage()}">
+    <img class="home-hero-image" src="/static/assets/crash_home_banner.webp" alt="" draggable="false">
+    <span class="home-hero-live" id="homeCrashMultiplier">LIVE · 1.00x</span>
+    <span class="home-hero-hit" aria-hidden="true"></span>
   </section>
-  <button class="home-card home-card-cases" onclick="showPage('cases')">
-    <div class="home-card-copy"><span class="home-card-tag">ЛУЧШИЙ ВЫБОР ⚡</span><h2>КЕЙСЫ</h2><p>Открывай кейсы с<br>редкими скинами CS2</p><span class="home-card-cta">Открыть кейсы <b>➜</b></span></div><div class="home-card-art case-art-large" aria-hidden="true"><img src="/static/assets/cases-card.png" alt=""></div>
+  <button class="home-hero-card home-cases-card" type="button" onclick="showPage('cases')" aria-label="Открыть кейсы">
+    <img class="home-hero-image" src="/static/assets/home-cases-16x9.webp" alt="" draggable="false">
   </button>
-  <div class="home-card-grid">
-    <button class="home-card home-card-small" onclick="showPage('upgrade')"><div class="home-card-copy"><h3>АПГРЕЙД</h3><p>Улучшай скины<br>и умножай их цену</p></div><div class="home-card-art upgrade-art" aria-hidden="true"><img src="/static/assets/upgrade-card.png" alt=""></div></button>
-    <button class="home-card home-card-small" onclick="showPage('contracts')"><div class="home-card-copy"><h3>КОНТРАКТЫ</h3><p>Обменивай скины<br>на ценные</p></div><div class="home-card-art contract-art" aria-hidden="true"><img src="/static/assets/contracts-card.png" alt=""></div></button>
-    <button class="home-card home-card-small" onclick="showPage('giveaways')"><div class="home-card-copy"><h3>РОЗЫГРЫШИ</h3><p>Участвуй в розыгрышах<br>и выигрывай призы</p></div><div class="home-card-art giveaway-art" aria-hidden="true"><img src="/static/assets/giveaways-card.png" alt=""></div></button>
-    <button class="home-card home-card-small" onclick="showPage('race')"><div class="home-card-copy"><h3>ГОНКА<br>РЕФЕРАЛОВ</h3><p>Приглашай друзей<br>и получай награды</p></div><div class="home-card-art friends-art" aria-hidden="true"><img src="/static/assets/referrals-card.png" alt=""></div></button>
+  <div class="home-card-grid home-card-grid-compact">
+    <button class="home-card home-card-small home-tile-upgrade" type="button" onclick="showPage('upgrade')">
+      <span class="home-tile-copy"><b>АПГРЕЙД</b><small>Улучшай скины и<br>умножай их цену</small><em>Улучшить <strong>➜</strong></em></span>
+      <img class="home-tile-art" src="/static/assets/home-upgrade-art.webp" alt="" draggable="false">
+    </button>
+    <button class="home-card home-card-small home-tile-contracts" type="button" onclick="showPage('contracts')">
+      <span class="home-tile-copy"><b>КОНТРАКТЫ</b><small>Обменивай скины<br>на ценные</small><em>Создать контракт <strong>➜</strong></em></span>
+      <img class="home-tile-art" src="/static/assets/home-contracts-art.webp" alt="" draggable="false">
+    </button>
+    <button class="home-card home-card-small home-tile-giveaways" type="button" onclick="showPage('giveaways')">
+      <span class="home-tile-copy"><b>РОЗЫГРЫШИ</b><small>Участвуй в розыгрышах<br>и выигрывай топовые призы</small><em>Участвовать <strong>➜</strong></em></span>
+      <img class="home-tile-art" src="/static/assets/home-giveaways-art.webp" alt="" draggable="false">
+    </button>
+    <button class="home-card home-card-small home-tile-referrals" type="button" onclick="showPage('race')">
+      <span class="home-tile-copy"><b>ГОНКА РЕФЕРАЛОВ</b><small>Приглашай друзей<br>и получай награды</small><em>Участвовать <strong>➜</strong></em></span>
+      <img class="home-tile-art" src="/static/assets/home-referrals-art.webp" alt="" draggable="false">
+    </button>
   </div>
   <button class="home-daily-card" onclick="showPage('tasks')"><span class="daily-icon">▣</span><span class="daily-copy"><b>⚡ Ежедневные задания</b><small>Выполняй задания и получай награды</small></span><span class="daily-cta">Перейти <b>➜</b></span></button>
 
@@ -7878,13 +7892,15 @@ async function placeCrashSkinBet(){
  const itemId=crashSelectedInventoryItem;
  const selectedRow=document.querySelector('#crashInventoryList .crash-inventory-item.selected');
  const selectedImage=selectedRow?.querySelector('img')?.src||'';
+ const selectedName=selectedRow?.querySelector('b')?.textContent?.trim()||'';
  window.crashLastPlacedItemImage=selectedImage;
+ window.crashLastPlacedItemName=selectedName;
  const btn=document.getElementById('crashPlaceSkinButton');
  if(btn){btn.disabled=true;btn.textContent='СТАВИМ СКИН...';}
  try{
   const result=await api('/api/crash/bet-item','POST',{item_id:itemId,auto_cashout_multiplier:crashAutoValue()});
   crashSelectedInventoryItem=null;
-  crashMyBet={status:'active',bet_kind:'item',stake_cents:Number(result.stake_cents||0)};
+  crashMyBet={status:'active',bet_kind:'item',stake_cents:Number(result.stake_cents||0),item_image:selectedImage,item_name:selectedName};
   const chosen=document.querySelector('#crashInventoryList .crash-inventory-item.selected');
   if(chosen)chosen.remove();
   const box=document.getElementById('crashInventoryList');
@@ -7992,19 +8008,36 @@ function showCrashFeedback(title,detail,kind='win'){
 function renderCrashPlayers(data, round){
  const list=document.getElementById('crashPlayersList');
  if(!list)return;
- const root=(data&&typeof data==='object'?(data.data||data.result||data):{});
- const r=round||root.round||{};
- const candidates=[root.players_list,root.players,root.round?.players_list,root.round?.players,
-  data?.players_list,data?.players,data?.round?.players_list,data?.round?.players,r?.players_list,r?.players];
- let rows=candidates.find(v=>Array.isArray(v));
- if(typeof rows==='string'){try{const parsed=JSON.parse(rows);if(Array.isArray(parsed))rows=parsed;}catch(e){rows=[];}}
+ const payload=(data&&typeof data==='object')?data:{};
+ const root=(payload.data&&typeof payload.data==='object')?payload.data:payload;
+ const r=(round&&typeof round==='object')?round:(root.round||payload.round||{});
+ const nestedResult=(payload.result&&typeof payload.result==='object')?payload.result:{};
+ const candidates=[
+  r.players_list, root.round?.players_list, payload.round?.players_list,
+  root.players_list, root.players, payload.players_list, payload.players,
+  nestedResult.players_list, nestedResult.players,
+  Array.isArray(r.players)?r.players:null
+ ];
+ let rows=candidates.find(v=>Array.isArray(v)||typeof v==='string');
+ if(typeof rows==='string'){
+  try{const parsed=JSON.parse(rows);rows=Array.isArray(parsed)?parsed:[];}catch(e){rows=[];}
+ }
  if(!Array.isArray(rows))rows=[];
- const count=Math.max(Number(r.players||root.round?.players_count||0),rows.length);
+ const countValue=Array.isArray(r.players)?r.players.length:
+  Number(r.players??root.players_count??payload.players_count??rows.length)||0;
+ const count=Math.max(countValue,rows.length);
  const counter=document.getElementById('crashPlayers');
  if(counter)counter.textContent=count+' '+(count===1?'игрок':count>=2&&count<=4?'игрока':'игроков');
  if(!rows.length&&count>0){
-  const mine=root.my_bet||data?.my_bet||window.crashMyBet;
-  if(mine)rows=[{...mine,name:'Вы',username:'Вы',photo_url:'',item_image:mine.item_image||window.crashLastPlacedItemImage||'',item_name:mine.item_name||'',status:mine.status||'active'}];
+  const mine=root.my_bet||payload.my_bet||window.crashMyBet;
+  if(mine){
+   rows=[{
+    ...mine,name:'Вы',display_name:'Вы',username:'Вы',photo_url:'',
+    item_image:mine.item_image||mine.item_image_url||window.crashLastPlacedItemImage||'',
+    item_name:mine.item_name||window.crashLastPlacedItemName||'',
+    bet_kind:mine.bet_kind||(mine.item_name||window.crashLastPlacedItemImage?'item':'balance')
+   }];
+  }
  }
  const money=v=>(Number(v||0)/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2});
  const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -8012,16 +8045,24 @@ function renderCrashPlayers(data, round){
   list.innerHTML=count>0?'<div class="crash-empty-players crash-empty-players-v2">Ставка принята · загружаем игроков раунда…</div>':'<div class="crash-empty-players crash-empty-players-v2">Пока никто не поставил</div>';
   return;
  }
- list.innerHTML=rows.map((x,i)=>{
-  const stake=Number(x.stake_cents??x.value_cents??0), payout=Number(x.payout_cents||0), mult=Number(x.cashout_multiplier||0);
-  const status=String(x.status||'active'), failed=(status==='lost'&&payout<=0)||(status==='active'&&r.status==='crashed');
+ list.innerHTML=rows.map((raw,i)=>{
+  const x=(raw&&typeof raw==='object')?raw:{};
+  const stake=Number(x.stake_cents??x.value_cents??x.amount_cents??0);
+  const payout=Number(x.payout_cents??x.reward_cents??0);
+  const mult=Number(x.cashout_multiplier??x.multiplier??0);
+  const status=String(x.status||'active');
+  const failed=(status==='lost'&&payout<=0)||(status==='active'&&r.status==='crashed');
   const finished=status==='cashed'||(status==='lost'&&payout>0);
-  const item=x.bet_kind==='item'||!!x.item_name||!!x.item_image||!!x.item_image_url;
-  const itemImg=x.item_image||x.item_image_url||'', displayName=x.name||x.display_name||x.username||('Игрок '+(i+1));
-  const stakeVisual=item?`<span class="crash-player-item-stake"><img class="crash-player-item-image" src="${esc(itemImg)}" alt="" ${itemImg?'':'style="display:none"'} onerror="this.style.display='none'"><b><img class="crash-inline-crystal" src="/static/assets/crystal.png" alt="">${money(stake)}</b></span>`:`<span class="crash-player-item-stake"><b><img class="crash-inline-crystal" src="/static/assets/crystal.png" alt="">${money(stake)}</b></span>`;
+  const itemName=x.item_name||x.skin_name||'';
+  const itemImg=x.item_image||x.item_image_url||x.skin_image||x.image_url||'';
+  const item=x.bet_kind==='item'||!!itemName||!!itemImg;
+  const displayName=x.name||x.display_name||x.username||('Игрок '+(i+1));
+  const stakeVisual=item
+   ?`<span class="crash-player-item-stake"><img class="crash-player-item-image" src="${esc(itemImg)}" alt="" ${itemImg?'':'hidden'} onerror="this.hidden=true"><b><img class="crash-inline-crystal" src="/static/assets/crystal.png" alt="">${money(stake)}</b></span>`
+   :`<span class="crash-player-item-stake"><b><img class="crash-inline-crystal" src="/static/assets/crystal.png" alt="">${money(stake)}</b></span>`;
   const result=failed?'<b class="crash-result-lost">ПРОВАЛ</b>':finished?`<b class="crash-result-win">${mult.toFixed(2)}x</b><small class="crash-player-payout">+${money(payout)} 🌑</small>`:'<small class="crash-player-in-game">В ИГРЕ</small>';
   const avatar=x.photo_url?`<img class="crash-player-photo" src="${esc(x.photo_url)}" alt="" loading="lazy" onerror="this.outerHTML='<span class=&quot;crash-player-avatar&quot;>♟</span>'">`:'<span class="crash-player-avatar">♟</span>';
-  return `<div class="crash-player-row crash-player-row-v2 ${finished?'is-cashed':failed?'is-lost':'is-active'}">${avatar}<span class="crash-player-name"><b>${esc(displayName)}</b><small>${item?esc(x.item_name||'СКИН'):'БАЛАНС'}</small></span><span class="crash-player-stake">${stakeVisual}</span><span class="crash-player-arrow" aria-hidden="true">➜</span><span class="crash-player-result">${result}</span></div>`;
+  return `<div class="crash-player-row crash-player-row-v2 ${finished?'is-cashed':failed?'is-lost':'is-active'}" data-round-player="${esc(x.user_id??i)}">${avatar}<span class="crash-player-name"><b>${esc(displayName)}</b><small>${item?esc(itemName||'СКИН'):'БАЛАНС'}</small></span><span class="crash-player-stake">${stakeVisual}</span><span class="crash-player-arrow" aria-hidden="true">➜</span><span class="crash-player-result">${result}</span></div>`;
  }).join('');
 }
 
@@ -8645,6 +8686,167 @@ async function cashoutCrash(half=false){if(crashBusy)return;crashBusy=true;try{c
 @media(max-width:390px){
  #page-crash #crashPlayersList .crash-player-row{grid-template-columns:26px minmax(0,1fr) minmax(78px,auto) 12px minmax(56px,auto)!important;gap:4px!important;padding:6px!important}
  #page-crash #crashPlayersList .crash-player-item-image{width:25px!important;height:25px!important;min-width:25px!important}
+}
+</style>
+
+
+<style id="jakoni-mobile-home-crash-final-v3">
+/* Home: two identical full-width hero blocks, then four compact panoramic tiles. */
+#page-home .home-hero-card{
+  position:relative!important;display:block!important;width:100%!important;
+  aspect-ratio:16/9!important;height:auto!important;min-height:0!important;
+  padding:0!important;margin:0 0 12px!important;overflow:hidden!important;
+  border:1px solid #7740db!important;border-radius:20px!important;
+  background:#100b2b!important;box-shadow:0 8px 22px #0006, inset 0 0 22px #7b38ff20!important;
+  isolation:isolate!important;
+}
+#page-home .home-hero-card .home-hero-image{
+  position:absolute!important;inset:0!important;width:100%!important;height:100%!important;
+  display:block!important;max-width:none!important;max-height:none!important;
+  object-fit:cover!important;object-position:center!important;border:0!important;
+  border-radius:inherit!important;transform:none!important;
+}
+#page-home .home-cases-card{margin-bottom:12px!important}
+#page-home .home-hero-live{display:none!important;position:absolute!important;left:12px!important;bottom:10px!important;z-index:2!important;
+  padding:4px 8px!important;border-radius:9px!important;background:#100b2bc9!important;
+  border:1px solid #a56aff66!important;color:#e8d7ff!important;font-size:9px!important;font-weight:900!important}
+#page-home .home-hero-hit{position:absolute!important;inset:0!important;z-index:1!important}
+#page-home .home-card-grid.home-card-grid-compact{
+  display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;
+  gap:10px!important;margin:0 0 14px!important;padding:0!important;
+}
+#page-home .home-card-grid-compact .home-card-small{
+  position:relative!important;display:block!important;width:100%!important;
+  aspect-ratio:3.72/1!important;height:auto!important;min-height:0!important;
+  max-height:none!important;padding:0!important;margin:0!important;overflow:hidden!important;
+  border:1px solid #6739b2!important;border-radius:15px!important;
+  background:linear-gradient(115deg,#100b28,#20104b 70%,#100b28)!important;
+  box-shadow:inset 0 0 18px #9b42ff18,0 5px 15px #0005!important;
+}
+#page-home .home-card-grid-compact .home-tile-copy{
+  position:absolute!important;z-index:2!important;left:10px!important;top:50%!important;
+  transform:translateY(-50%)!important;width:59%!important;max-width:59%!important;
+  display:flex!important;flex-direction:column!important;align-items:flex-start!important;
+  gap:3px!important;padding:0!important;min-width:0!important;
+}
+#page-home .home-card-grid-compact .home-tile-copy>b{
+  display:block!important;width:100%!important;font-size:clamp(10px,2.7vw,14px)!important;
+  line-height:1.04!important;font-weight:1000!important;letter-spacing:-.25px!important;
+  color:#fff!important;white-space:normal!important;text-shadow:0 1px 8px #000!important;
+}
+#page-home .home-card-grid-compact .home-tile-copy>small{
+  display:block!important;width:100%!important;font-size:clamp(7px,1.9vw,9px)!important;
+  line-height:1.12!important;color:#e4d8ff!important;font-weight:650!important;
+  white-space:normal!important;text-shadow:0 1px 5px #000!important;
+}
+#page-home .home-card-grid-compact .home-tile-copy>em{
+  display:inline-flex!important;align-items:center!important;gap:4px!important;
+  max-width:100%!important;margin-top:2px!important;padding:4px 7px!important;
+  border-radius:8px!important;background:linear-gradient(110deg,#6320e8,#a326ff)!important;
+  color:#fff!important;font-size:clamp(7px,1.8vw,9px)!important;font-style:normal!important;
+  line-height:1!important;font-weight:900!important;white-space:nowrap!important;
+  box-shadow:0 2px 9px #8a32ff55!important;
+}
+#page-home .home-card-grid-compact .home-tile-copy>em strong{font-size:10px!important}
+#page-home .home-card-grid-compact .home-tile-art{
+  position:absolute!important;z-index:1!important;right:0!important;top:0!important;
+  width:45%!important;height:100%!important;max-width:45%!important;max-height:100%!important;
+  display:block!important;object-fit:contain!important;object-position:center!important;
+  border:0!important;border-radius:0!important;filter:drop-shadow(0 0 8px #8b3cff66)!important;
+  pointer-events:none!important;
+}
+#page-home .home-card-grid-compact .home-card-small:active{transform:scale(.985)!important}
+@media(max-width:390px){
+ #page-home .home-card-grid.home-card-grid-compact{gap:8px!important}
+ #page-home .home-card-grid-compact .home-card-small{border-radius:13px!important}
+ #page-home .home-card-grid-compact .home-tile-copy{left:8px!important;width:61%!important;max-width:61%!important;gap:2px!important}
+ #page-home .home-card-grid-compact .home-tile-art{width:43%!important;max-width:43%!important}
+ #page-home .home-card-grid-compact .home-tile-copy>em{padding:3px 6px!important}
+}
+
+/* Crash players: use flex, not the conflicting legacy 5/6-column grid declarations. */
+#page-crash #crashPlayersList .crash-player-row-v2{
+  display:flex!important;flex-flow:row nowrap!important;align-items:center!important;
+  justify-content:flex-start!important;gap:6px!important;width:100%!important;
+  min-width:0!important;min-height:58px!important;height:auto!important;
+  padding:7px 8px!important;margin:0 0 6px!important;box-sizing:border-box!important;
+  overflow:hidden!important;visibility:visible!important;opacity:1!important;
+  border:1px solid #563477!important;border-radius:13px!important;
+  background:linear-gradient(100deg,#201433,#120e20)!important;color:#f2e8ff!important;
+}
+#page-crash #crashPlayersList .crash-player-row-v2>*{
+  display:flex!important;visibility:visible!important;opacity:1!important;
+  position:relative!important;grid-column:auto!important;grid-row:auto!important;
+  float:none!important;flex-shrink:0!important;min-width:0!important;
+}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-photo,
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-avatar{
+  flex:0 0 28px!important;width:28px!important;height:28px!important;
+  min-width:28px!important;max-width:28px!important;border-radius:50%!important;
+  object-fit:cover!important;align-items:center!important;justify-content:center!important;
+  overflow:hidden!important;background:#39205b!important;color:#fff!important;
+}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-name{
+  flex:1 1 auto!important;min-width:0!important;max-width:none!important;
+  display:flex!important;flex-direction:column!important;align-items:flex-start!important;
+  justify-content:center!important;gap:2px!important;overflow:hidden!important;
+  color:#f2e8ff!important;text-align:left!important;
+}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-name>b{
+  display:block!important;width:100%!important;overflow:hidden!important;
+  text-overflow:ellipsis!important;white-space:nowrap!important;
+  color:#f2e8ff!important;font-size:11px!important;line-height:1.2!important;
+}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-name>small{
+  display:block!important;width:100%!important;overflow:hidden!important;
+  text-overflow:ellipsis!important;white-space:nowrap!important;
+  color:#ad98c8!important;font-size:8px!important;line-height:1.2!important;
+}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-stake{
+  flex:0 1 auto!important;min-width:0!important;max-width:42%!important;
+  display:flex!important;align-items:center!important;justify-content:flex-end!important;
+  overflow:visible!important;white-space:nowrap!important;
+}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-item-stake{
+  display:flex!important;flex-flow:row nowrap!important;align-items:center!important;
+  justify-content:flex-end!important;gap:4px!important;min-width:0!important;white-space:nowrap!important;
+}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-item-image{
+  display:block!important;flex:0 0 25px!important;width:25px!important;height:25px!important;
+  min-width:25px!important;max-width:25px!important;object-fit:contain!important;
+}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-inline-crystal{
+  display:inline-block!important;width:13px!important;height:13px!important;
+  min-width:13px!important;object-fit:contain!important;vertical-align:-2px!important;
+}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-item-stake>b{
+  display:inline-flex!important;align-items:center!important;gap:2px!important;
+  color:#f2e8ff!important;font-size:9px!important;white-space:nowrap!important;
+}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-arrow{
+  flex:0 0 12px!important;width:12px!important;display:flex!important;
+  align-items:center!important;justify-content:center!important;grid-column:auto!important;
+  color:#b77aff!important;font-size:14px!important;line-height:1!important;
+}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-result{
+  flex:0 0 58px!important;width:58px!important;min-width:58px!important;
+  display:flex!important;flex-direction:column!important;align-items:flex-end!important;
+  justify-content:center!important;gap:2px!important;color:#f2e8ff!important;
+  text-align:right!important;white-space:nowrap!important;
+}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-result>*{display:block!important}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-in-game{font-size:8px!important;color:#bba6d8!important}
+#page-crash #crashPlayersList .crash-empty-players-v2{
+  display:flex!important;align-items:center!important;justify-content:center!important;
+  min-height:48px!important;width:100%!important;visibility:visible!important;opacity:1!important;
+  color:#bba6d8!important;font-size:11px!important;text-align:center!important;
+}
+@media(max-width:390px){
+ #page-crash #crashPlayersList .crash-player-row-v2{gap:4px!important;padding:6px!important}
+ #page-crash #crashPlayersList .crash-player-row-v2 .crash-player-photo,
+ #page-crash #crashPlayersList .crash-player-row-v2 .crash-player-avatar{flex-basis:25px!important;width:25px!important;height:25px!important;min-width:25px!important}
+ #page-crash #crashPlayersList .crash-player-row-v2 .crash-player-result{flex-basis:52px!important;width:52px!important;min-width:52px!important}
+ #page-crash #crashPlayersList .crash-player-row-v2 .crash-player-stake{max-width:40%!important}
 }
 </style>
 
