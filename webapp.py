@@ -1698,6 +1698,18 @@ async def process_star_successful_payment(message):
             await con.execute("UPDATE app_topup_promos SET uses=uses+1 WHERE id=?",(int(promo_row[0]),))
         await con.execute('INSERT INTO ledger(user_id,amount_cents,reason) VALUES(?,?,?)', (uid, credit, f'TELEGRAM STARS · {stars} ⭐'))
         await con.execute("INSERT INTO economy_events(user_id,event_type,amount_cents,details_json,created_at) VALUES(?,?,?,?,?)", (uid, 'telegram_stars_deposit', credit, json.dumps({'stars':stars,'rate':'1.2','charge_id':charge_id}, ensure_ascii=False), now))
+        # 10% referral cashback from each confirmed Stars deposit; payment payload is the idempotency key.
+        cur = await con.execute('SELECT referrer_id FROM users WHERE user_id=?', (uid,))
+        ref_row = await cur.fetchone()
+        referrer_id = int(ref_row[0] or 0) if ref_row else 0
+        if referrer_id and referrer_id != uid:
+            referral_reward = max(0, int(credit * 0.10))
+            if referral_reward:
+                reward_cur = await con.execute('INSERT OR IGNORE INTO app_referral_deposit_rewards(payment_payload,referrer_id,referred_user_id,deposit_cents,reward_cents,created_at) VALUES(?,?,?,?,?,?)', (payload,referrer_id,uid,credit,referral_reward,now))
+                if reward_cur.rowcount == 1:
+                    await con.execute('INSERT INTO app_referral_wallets(user_id,balance_cents,earned_cents,updated_at) VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET balance_cents=balance_cents+excluded.balance_cents,earned_cents=earned_cents+excluded.earned_cents,updated_at=excluded.updated_at', (referrer_id,referral_reward,referral_reward,now))
+                    await con.execute('INSERT INTO app_referral_wallet_transactions(user_id,kind,amount_cents,referred_user_id,payment_payload,created_at) VALUES(?,?,?,?,?,?)', (referrer_id,'deposit_reward',referral_reward,uid,payload,now))
+                    await con.execute('INSERT INTO ledger(user_id,amount_cents,reason) VALUES(?,?,?)', (referrer_id,referral_reward,'Реферальный бонус 10% за пополнение друга'))
         await con.execute("INSERT INTO star_payment_events(user_id,event_type,stars,amount_cents,telegram_charge_id,details_json,created_at) VALUES(?,?,?,?,?,?,?)", (uid, 'successful_payment', stars, credit, charge_id, json.dumps({'payload':payload,'provider_charge_id':provider_id}, ensure_ascii=False), now))
         await con.commit()
     try:
@@ -2702,6 +2714,8 @@ async def referral_list(page: int = 1, user=Depends(authorized_user)):
         await con.commit()
         cur = await con.execute('SELECT COUNT(*) FROM users WHERE referrer_id=?', (uid,))
         total = int((await cur.fetchone())[0] or 0)
+        cur = await con.execute('SELECT COUNT(*) FROM users u JOIN app_user_profiles p ON p.user_id=u.user_id WHERE u.referrer_id=? AND p.last_seen_at>=?', (uid, cutoff))
+        active_total = int((await cur.fetchone())[0] or 0)
         pages = max(1, (total + page_size - 1) // page_size)
         page = min(page, pages)
         cur = await con.execute('''
@@ -2731,8 +2745,43 @@ async def referral_list(page: int = 1, user=Depends(authorized_user)):
             'last_active_at': (time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(last_seen)) if last_seen else ''),
             'active': is_active
         })
-    return {'items': referrals, 'page': page, 'pages': pages, 'total': total, 'page_size': page_size}
+    return {'items': referrals, 'page': page, 'pages': pages, 'total': total, 'active_total': active_total, 'page_size': page_size}
 
+
+@app.get('/api/referrals/earnings')
+async def referral_earnings(user=Depends(authorized_user)):
+    uid=int(user['id'])
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_feature_schema(con)
+        cur=await con.execute('SELECT balance_cents,earned_cents,withdrawn_cents FROM app_referral_wallets WHERE user_id=?',(uid,))
+        wallet=await cur.fetchone() or (0,0,0)
+        cur=await con.execute('SELECT COUNT(*),COALESCE(SUM(deposit_cents),0) FROM app_referral_deposit_rewards WHERE referrer_id=?',(uid,))
+        stats=await cur.fetchone()
+        cur=await con.execute("SELECT t.kind,t.amount_cents,t.created_at,t.referred_user_id,COALESCE(p.display_name,'Игрок') FROM app_referral_wallet_transactions t LEFT JOIN app_user_profiles p ON p.user_id=t.referred_user_id WHERE t.user_id=? ORDER BY t.id DESC LIMIT 20",(uid,))
+        rows=await cur.fetchall()
+    return {'balance_cents':int(wallet[0]),'earned_cents':int(wallet[1]),'withdrawn_cents':int(wallet[2]),
+        'deposit_count':int(stats[0] or 0),'referred_deposits_cents':int(stats[1] or 0),
+        'minimum_withdraw_cents':10000,'transactions':[{'kind':r[0],'amount_cents':int(r[1]),'created_at':float(r[2]),'referred_user_id':int(r[3]),'name':str(r[4] or 'Игрок').split()[0]} for r in rows]}
+
+@app.post('/api/referrals/withdraw')
+async def withdraw_referral_earnings(user=Depends(authorized_user)):
+    uid=int(user['id']); now=time.time()
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_feature_schema(con); await con.commit(); await con.execute('BEGIN IMMEDIATE')
+        cur=await con.execute('SELECT balance_cents FROM app_referral_wallets WHERE user_id=?',(uid,))
+        row=await cur.fetchone(); amount=int(row[0] or 0) if row else 0
+        if amount<10000:
+            await con.rollback(); raise HTTPException(400,'Минимальный вывод — 100 кристаллов')
+        cur=await con.execute('UPDATE app_referral_wallets SET balance_cents=0,withdrawn_cents=withdrawn_cents+?,updated_at=? WHERE user_id=? AND balance_cents>=10000',(amount,now,uid))
+        if cur.rowcount!=1:
+            await con.rollback(); raise HTTPException(409,'Не удалось выполнить вывод. Обнови баланс и попробуй снова.')
+        cur=await con.execute('UPDATE users SET balance_cents=balance_cents+? WHERE user_id=? AND is_active=1',(amount,uid))
+        if cur.rowcount!=1:
+            await con.rollback(); raise HTTPException(404,'Пользователь не найден или заблокирован')
+        await con.execute('INSERT INTO app_referral_wallet_transactions(user_id,kind,amount_cents,created_at) VALUES(?,?,?,?)',(uid,'withdrawal',amount,now))
+        await con.execute('INSERT INTO ledger(user_id,amount_cents,reason) VALUES(?,?,?)',(uid,amount,'Вывод реферального баланса на основной баланс'))
+        await con.commit()
+    return {'ok':True,'withdrawn_cents':amount,'message':f'На основной баланс переведено {amount/100:.2f} кристаллов'}
 
 @app.get('/api/inventory/exchange-targets')
 async def inventory_exchange_targets(item_id: int, page: int = 1, user=Depends(authorized_user)):
@@ -6652,6 +6701,10 @@ async def ensure_feature_schema(con):
         user_id INTEGER PRIMARY KEY, claimed_at REAL NOT NULL)''')
     await con.execute('''CREATE TABLE IF NOT EXISTS app_safe_balances (
         user_id INTEGER PRIMARY KEY, balance_cents INTEGER NOT NULL DEFAULT 0, updated_at REAL NOT NULL DEFAULT 0)''')
+    await con.execute('''CREATE TABLE IF NOT EXISTS app_referral_wallets (user_id INTEGER PRIMARY KEY, balance_cents INTEGER NOT NULL DEFAULT 0, earned_cents INTEGER NOT NULL DEFAULT 0, withdrawn_cents INTEGER NOT NULL DEFAULT 0, updated_at REAL NOT NULL DEFAULT 0)''')
+    await con.execute('''CREATE TABLE IF NOT EXISTS app_referral_deposit_rewards (payment_payload TEXT PRIMARY KEY, referrer_id INTEGER NOT NULL, referred_user_id INTEGER NOT NULL, deposit_cents INTEGER NOT NULL, reward_cents INTEGER NOT NULL, created_at REAL NOT NULL)''')
+    await con.execute('''CREATE TABLE IF NOT EXISTS app_referral_wallet_transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, kind TEXT NOT NULL, amount_cents INTEGER NOT NULL, referred_user_id INTEGER NOT NULL DEFAULT 0, payment_payload TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL)''')
+    await con.execute('CREATE INDEX IF NOT EXISTS idx_ref_wallet_tx_user ON app_referral_wallet_transactions(user_id, id DESC)')
     await con.execute('''CREATE TABLE IF NOT EXISTS app_market_notifications (
         cycle_id TEXT NOT NULL, user_id INTEGER NOT NULL, sent_at REAL NOT NULL,
         PRIMARY KEY(cycle_id,user_id))''')
@@ -7182,6 +7235,22 @@ async def process_star_pre_checkout(query):
         return
     await _original_process_star_pre_checkout(query)
 
+
+@app.get('/api/features/daily-case/catalog')
+async def premium_daily_case_catalog(kind: str='premium', user=Depends(authorized_user)):
+    uid=int(user['id']); now=time.time()
+    if kind not in ('premium','premium_plus'): raise HTTPException(400,'Неизвестный ежедневный кейс')
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_feature_schema(con)
+        cur=await con.execute('SELECT tier,expires_at FROM app_subscriptions WHERE user_id=?',(uid,)); sub=await cur.fetchone()
+        if not sub or float(sub[1])<=now or (kind=='premium_plus' and sub[0]!='premium_plus'):
+            raise HTTPException(403,'Для этого кейса нужна активная подписка')
+        cur=await con.execute('SELECT claimed_at FROM app_feature_daily_claims WHERE user_id=? AND claim_type=? ORDER BY claimed_at DESC LIMIT 1',(uid,kind)); old=await cur.fetchone()
+        remaining=max(0,int(86400-(now-float(old[0])))) if old else 0
+        lo,hi=(1000,1400) if kind=='premium' else (1500,2500)
+        cur=await con.execute('SELECT display_name,image_url,price_cents FROM upgrade_catalog WHERE price_cents BETWEEN ? AND ? ORDER BY price_cents DESC LIMIT 80',(lo,hi))
+        rows=await cur.fetchall()
+    return {'kind':kind,'remaining_seconds':remaining,'items':[{'name':str(r[0]),'image_url':str(r[1] or ''),'value_cents':int(r[2])} for r in rows]}
 
 @app.post('/api/features/daily-case/claim')
 async def claim_premium_daily_case(payload: dict = None, user=Depends(authorized_user)):
