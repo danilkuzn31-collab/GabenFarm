@@ -3411,6 +3411,12 @@ async def upgrade(
             )
         )
 
+        if not win:
+            feature_cfg = await feature_settings(con)
+            cashback = int(int(item[2]) * int(feature_cfg['safe_cashback_percent']) / 100)
+            if cashback > 0:
+                await con.execute('INSERT INTO app_safe_balances(user_id,balance_cents,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET balance_cents=balance_cents+excluded.balance_cents,updated_at=excluded.updated_at', (uid, cashback, time.time()))
+
         await con.commit()
 
     target_result = None
@@ -3558,6 +3564,11 @@ async def mystery_upgrade(payload: dict, user=Depends(authorized_user)):
             'INSERT INTO game_actions(user_id,game,amount,detail) VALUES(?,?,?,?)',
             (uid, 'mystery_upgrade', 0, json.dumps(details, ensure_ascii=False))
         )
+        if target_value < source_value:
+            feature_cfg = await feature_settings(con)
+            cashback = int(source_value * int(feature_cfg['safe_cashback_percent']) / 100)
+            if cashback > 0:
+                await con.execute('INSERT INTO app_safe_balances(user_id,balance_cents,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET balance_cents=balance_cents+excluded.balance_cents,updated_at=excluded.updated_at', (uid, cashback, time.time()))
         await con.commit()
 
     return {
@@ -6489,3 +6500,769 @@ async def start_giveaway_expiry_worker():
     global _giveaway_expiry_task
     if _giveaway_expiry_task is None or _giveaway_expiry_task.done():
         _giveaway_expiry_task=asyncio.create_task(giveaway_expiry_worker())
+
+# =========================================================
+# JAKONI UP — NEW ECONOMY FEATURES (additive, SQLite-safe)
+# =========================================================
+
+FEATURE_DEFAULTS = {
+    'market_markup_min_pct': 10,
+    'market_markup_max_pct': 25,
+    'market_slots': 8,
+    'market_cheap_weight': 65,
+    'market_mid_weight': 30,
+    'market_expensive_weight': 5,
+    'market_item_names': [],
+    'market_premium_slot_stock_min': 4,
+    'market_premium_slot_stock_max': 10,
+    'market_cheap_stock_min': 15,
+    'market_cheap_stock_max': 30,
+    'market_mid_stock_min': 4,
+    'market_mid_stock_max': 10,
+    'market_expensive_stock_min': 1,
+    'market_expensive_stock_max': 2,
+    'premium_stars': 350,
+    'premium_plus_stars': 500,
+    'premium_bonus_cents': 5000,
+    'premium_plus_bonus_cents': 8000,
+    'market_hunter_stars': 15,
+    'free_reset_stars': 5,
+    'daily_reset_stars': 5,
+    'safe_cashback_percent': 5,
+    'safe_cashback_mode': 'loss',
+    'safe_min_open_cents': 3000,
+    'safe_price_factor': 0.55,
+    'paid_case_prices': {'bronze': 50, 'silver': 100, 'gold': 250},
+    'paid_case_big_drop_multiplier': 1.5,
+    'paid_case_guarantee_min_return': 0.5,
+    'paid_case_pool_min_cents': 400,
+    'paid_case_pool_max_cents': 1000000,
+    'paid_case_drop_weights': {'low': 60, 'mid': 30, 'high': 10},
+    'paid_case_item_names': [],
+}
+
+
+def _feature_json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+
+
+async def feature_settings(con=None):
+    own = con is None
+    if own:
+        con = await aiosqlite.connect(DB_PATH)
+    try:
+        cur = await con.execute('SELECT setting_key, setting_value FROM app_feature_settings')
+        rows = await cur.fetchall()
+        result = dict(FEATURE_DEFAULTS)
+        for key, raw in rows:
+            try:
+                result[key] = json.loads(raw)
+            except Exception:
+                pass
+        return result
+    finally:
+        if own:
+            await con.close()
+
+
+async def ensure_feature_schema(con):
+    await con.execute('''CREATE TABLE IF NOT EXISTS app_feature_settings (
+        setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL, updated_at REAL NOT NULL DEFAULT 0,
+        updated_by INTEGER NOT NULL DEFAULT 0)''')
+    await con.execute('''CREATE TABLE IF NOT EXISTS app_subscriptions (
+        user_id INTEGER PRIMARY KEY, tier TEXT NOT NULL DEFAULT '', expires_at REAL NOT NULL DEFAULT 0,
+        updated_at REAL NOT NULL DEFAULT 0)''')
+    await con.execute('''CREATE TABLE IF NOT EXISTS app_market_hunters (
+        user_id INTEGER PRIMARY KEY, expires_at REAL NOT NULL DEFAULT 0, updated_at REAL NOT NULL DEFAULT 0)''')
+    await con.execute('''CREATE TABLE IF NOT EXISTS app_bot_market_state (
+        id INTEGER PRIMARY KEY CHECK(id=1), cycle_id TEXT NOT NULL DEFAULT '', starts_at REAL NOT NULL DEFAULT 0,
+        ends_at REAL NOT NULL DEFAULT 0, preview_cycle_id TEXT NOT NULL DEFAULT '', preview_json TEXT NOT NULL DEFAULT '[]',
+        preview_sent_cycle_id TEXT NOT NULL DEFAULT '')''')
+    await con.execute('INSERT OR IGNORE INTO app_bot_market_state(id) VALUES(1)')
+    await con.execute('''CREATE TABLE IF NOT EXISTS app_bot_market_lots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, cycle_id TEXT NOT NULL, slot INTEGER NOT NULL,
+        market_hash_name TEXT NOT NULL, display_name TEXT NOT NULL, image_url TEXT NOT NULL DEFAULT '',
+        base_value_cents INTEGER NOT NULL, price_cents INTEGER NOT NULL, stock INTEGER NOT NULL,
+        initial_stock INTEGER NOT NULL, category TEXT NOT NULL DEFAULT 'mid', premium_only INTEGER NOT NULL DEFAULT 0,
+        created_at REAL NOT NULL, UNIQUE(cycle_id,slot))''')
+    await con.execute('CREATE INDEX IF NOT EXISTS idx_bot_market_cycle ON app_bot_market_lots(cycle_id,slot)')
+    await con.execute('''CREATE TABLE IF NOT EXISTS app_paid_case_pity (
+        user_id INTEGER NOT NULL, case_id TEXT NOT NULL, opens INTEGER NOT NULL DEFAULT 0,
+        updated_at REAL NOT NULL DEFAULT 0, PRIMARY KEY(user_id,case_id))''')
+    await con.execute('''CREATE TABLE IF NOT EXISTS app_feature_payments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL UNIQUE, user_id INTEGER NOT NULL,
+        product_type TEXT NOT NULL, stars INTEGER NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'pending', telegram_charge_id TEXT NOT NULL DEFAULT '',
+        provider_charge_id TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL, paid_at REAL NOT NULL DEFAULT 0,
+        result_json TEXT NOT NULL DEFAULT '{}')''')
+    await con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_feature_charge ON app_feature_payments(telegram_charge_id) WHERE telegram_charge_id<>''")
+    await con.execute('''CREATE TABLE IF NOT EXISTS app_feature_daily_claims (
+        user_id INTEGER NOT NULL, claim_type TEXT NOT NULL, claim_date TEXT NOT NULL,
+        claimed_at REAL NOT NULL, item_id INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(user_id,claim_type,claim_date))''')
+    await con.execute('''CREATE TABLE IF NOT EXISTS app_free_case_claims (
+        user_id INTEGER PRIMARY KEY, claimed_at REAL NOT NULL)''')
+    await con.execute('''CREATE TABLE IF NOT EXISTS app_safe_balances (
+        user_id INTEGER PRIMARY KEY, balance_cents INTEGER NOT NULL DEFAULT 0, updated_at REAL NOT NULL DEFAULT 0)''')
+    await con.execute('''CREATE TABLE IF NOT EXISTS app_market_notifications (
+        cycle_id TEXT NOT NULL, user_id INTEGER NOT NULL, sent_at REAL NOT NULL,
+        PRIMARY KEY(cycle_id,user_id))''')
+    # Seed defaults once. Existing admin values are never overwritten.
+    for key, value in FEATURE_DEFAULTS.items():
+        await con.execute('INSERT OR IGNORE INTO app_feature_settings(setting_key,setting_value,updated_at) VALUES(?,?,?)',
+                          (key, _feature_json(value), time.time()))
+
+
+async def _market_catalog_rows(con):
+    cur = await con.execute('''SELECT market_hash_name,display_name,image_url,price_cents
+        FROM upgrade_catalog WHERE price_cents BETWEEN 400 AND 1000000
+        AND market_hash_name NOT LIKE 'DOTA2::%' ORDER BY price_cents''')
+    return await cur.fetchall()
+
+
+def _market_category(price):
+    if price <= 5000:
+        return 'cheap'
+    if price <= 30000:
+        return 'mid'
+    return 'expensive'
+
+
+def _build_market_lot_rows(rows, settings, cycle_id, now):
+    if not rows:
+        return []
+    allow = settings.get('market_item_names') or []
+    if allow:
+        allow_set = {str(x).strip().casefold() for x in allow if str(x).strip()}
+        filtered = [r for r in rows if str(r[0]).casefold() in allow_set or str(r[1]).casefold() in allow_set]
+        if filtered:
+            rows = filtered
+    cheap = [r for r in rows if _market_category(int(r[3])) == 'cheap']
+    mid = [r for r in rows if _market_category(int(r[3])) == 'mid']
+    expensive = [r for r in rows if _market_category(int(r[3])) == 'expensive']
+    if not mid:
+        mid = sorted(rows, key=lambda r: abs(int(r[3]) - 15000))
+    if not cheap:
+        cheap = sorted(rows, key=lambda r: int(r[3]))
+    if not expensive:
+        expensive = sorted(rows, key=lambda r: int(r[3]), reverse=True)
+    chosen = []
+    used = set()
+    # Exclusive first slot: a guaranteed medium-priced lot for Premium+.
+    first = secrets.choice(mid)
+    chosen.append((first, True, 'mid'))
+    used.add(first[0])
+    slots = max(4, min(16, int(settings.get('market_slots', 8))))
+    for _ in range(slots - 1):
+        weights = [max(0,int(settings.get('market_cheap_weight',65))), max(0,int(settings.get('market_mid_weight',30))), max(0,int(settings.get('market_expensive_weight',5)))]
+        total_weight = sum(weights) or 100
+        roll = secrets.randbelow(total_weight)
+        pool, category = (cheap, 'cheap') if roll < weights[0] else ((mid, 'mid') if roll < weights[0]+weights[1] else (expensive, 'expensive'))
+        available = [r for r in pool if r[0] not in used]
+        if not available:
+            available = [r for r in rows if r[0] not in used]
+        if not available:
+            break
+        item = secrets.choice(available)
+        used.add(item[0])
+        chosen.append((item, False, category))
+    output = []
+    for slot, (row, premium_only, category) in enumerate(chosen):
+        markup = random.randint(int(settings['market_markup_min_pct']), int(settings['market_markup_max_pct']))
+        base = int(row[3])
+        price = max(1, int(round(base * (100 + markup) / 100)))
+        if premium_only:
+            stock = random.randint(int(settings['market_premium_slot_stock_min']), int(settings['market_premium_slot_stock_max']))
+        elif category == 'cheap':
+            stock = random.randint(int(settings['market_cheap_stock_min']), int(settings['market_cheap_stock_max']))
+        elif category == 'expensive':
+            stock = random.randint(int(settings['market_expensive_stock_min']), int(settings['market_expensive_stock_max']))
+        else:
+            stock = random.randint(int(settings['market_mid_stock_min']), int(settings['market_mid_stock_max']))
+        output.append({'cycle_id': cycle_id, 'slot': slot, 'market_hash_name': str(row[0]),
+            'display_name': str(row[1] or row[0]), 'image_url': str(row[2] or ''),
+            'base_value_cents': base, 'price_cents': price, 'stock': stock,
+            'initial_stock': stock, 'category': category, 'premium_only': int(premium_only), 'created_at': now})
+    return output
+
+
+async def _ensure_bot_market_cycle(con, force=False):
+    now = time.time()
+    boundary = (int(now // 14400) + 1) * 14400
+    cur = await con.execute('SELECT cycle_id,starts_at,ends_at,preview_cycle_id,preview_json FROM app_bot_market_state WHERE id=1')
+    state = await cur.fetchone()
+    if state and not force and state[0] and float(state[2]) > now:
+        return str(state[0]), float(state[1]), float(state[2])
+    cycle_id = str(int(now // 14400))
+    if force:
+        cycle_id += '-r' + str(int(now))
+    settings = await feature_settings(con)
+    rows = await _market_catalog_rows(con)
+    preview = []
+    if state and state[3] and state[3] == cycle_id:
+        try:
+            preview = json.loads(state[4] or '[]')
+        except Exception:
+            preview = []
+    if not preview:
+        preview = _build_market_lot_rows(rows, settings, cycle_id, now)
+    if not preview:
+        print('[JAKONI] bot market not generated: upgrade_catalog is empty')
+        return '', now, boundary
+    await con.execute('DELETE FROM app_bot_market_lots')
+    await con.executemany('''INSERT INTO app_bot_market_lots(cycle_id,slot,market_hash_name,display_name,image_url,
+        base_value_cents,price_cents,stock,initial_stock,category,premium_only,created_at)
+        VALUES(:cycle_id,:slot,:market_hash_name,:display_name,:image_url,:base_value_cents,:price_cents,:stock,:initial_stock,:category,:premium_only,:created_at)''', preview)
+    await con.execute('''UPDATE app_bot_market_state SET cycle_id=?,starts_at=?,ends_at=?,preview_cycle_id='',preview_json='[]'
+        WHERE id=1''', (cycle_id, now, boundary))
+    return cycle_id, now, boundary
+
+
+async def _market_preview_and_notify(con):
+    now = time.time()
+    cur = await con.execute('SELECT cycle_id,ends_at,preview_cycle_id,preview_json,preview_sent_cycle_id FROM app_bot_market_state WHERE id=1')
+    state = await cur.fetchone()
+    if not state or not state[0] or float(state[1]) - now > 180 or float(state[1]) <= now:
+        return []
+    next_cycle = str(int(float(state[1]) // 14400))
+    if state[2] != next_cycle:
+        rows = await _market_catalog_rows(con)
+        settings = await feature_settings(con)
+        preview = _build_market_lot_rows(rows, settings, next_cycle, now)
+        await con.execute('UPDATE app_bot_market_state SET preview_cycle_id=?,preview_json=? WHERE id=1',
+                          (next_cycle, _feature_json(preview)))
+    else:
+        try:
+            preview = json.loads(state[3] or '[]')
+        except Exception:
+            preview = []
+    if state[4] == next_cycle:
+        return []
+    cur = await con.execute("""SELECT s.user_id FROM app_subscriptions s
+        LEFT JOIN app_market_hunters h ON h.user_id=s.user_id
+        WHERE (s.tier='premium_plus' AND s.expires_at>?) OR h.expires_at>?
+        UNION SELECT user_id FROM app_market_hunters WHERE expires_at>?""", (now, now, now))
+    users = [int(r[0]) for r in await cur.fetchall()]
+    await con.execute('UPDATE app_bot_market_state SET preview_sent_cycle_id=? WHERE id=1', (next_cycle,))
+    teaser = [x for x in preview if x.get('category') in ('mid','expensive')][:3]
+    teaser_text = '\n'.join('• ' + str(x.get('display_name','Предмет')) + ' — ' + f'{int(x.get("price_cents",0))/100:.2f} 🌑' for x in teaser)
+    if not teaser_text:
+        teaser_text = 'В следующем завозе появятся новые ограниченные лоты.'
+    pending = []
+    for uid in users:
+        cur = await con.execute('INSERT OR IGNORE INTO app_market_notifications(cycle_id,user_id,sent_at) VALUES(?,?,?)', (next_cycle, uid, now))
+        if cur.rowcount == 1:
+            pending.append((uid, '⏳ Через 3 минуты обновится Маркет бота!\n\nПредстоящие предметы:\n' + teaser_text))
+    return pending
+
+
+async def bot_market_worker():
+    while True:
+        try:
+            async with aiosqlite.connect(DB_PATH) as con:
+                await ensure_feature_schema(con)
+                await con.commit()
+                await con.execute('BEGIN IMMEDIATE')
+                await _ensure_bot_market_cycle(con)
+                pending_notifications = await _market_preview_and_notify(con)
+                await con.commit()
+            for uid, message_text in pending_notifications:
+                try:
+                    await telegram_bot_api('sendMessage', {'chat_id': uid, 'text': message_text,
+                        'reply_markup': {'inline_keyboard': [[{'text': 'Открыть JAKONI UP', 'url': f'https://t.me/{BOT_USERNAME}?startapp=marketbot'}]]}})
+                except Exception as exc:
+                    print('[JAKONI] market teaser send failed:', uid, type(exc).__name__)
+                    # Remove only the failed recipient marker and reopen this cycle for retry.
+                    try:
+                        async with aiosqlite.connect(DB_PATH) as retry_con:
+                            cur = await retry_con.execute('SELECT ends_at FROM app_bot_market_state WHERE id=1')
+                            end_row = await cur.fetchone()
+                            retry_cycle = str(int(float(end_row[0]) // 14400)) if end_row else ''
+                            if retry_cycle:
+                                await retry_con.execute('DELETE FROM app_market_notifications WHERE cycle_id=? AND user_id=?', (retry_cycle, uid))
+                                await retry_con.execute('UPDATE app_bot_market_state SET preview_sent_cycle_id='' WHERE id=1')
+                                await retry_con.commit()
+                    except Exception:
+                        pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print('[JAKONI] bot market worker:', type(exc).__name__, exc)
+        await asyncio.sleep(20)
+
+
+_feature_market_task = None
+
+
+@app.on_event('startup')
+async def start_jakoni_feature_workers():
+    global _feature_market_task
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_feature_schema(con)
+        await con.commit()
+        await con.execute('BEGIN IMMEDIATE')
+        await _ensure_bot_market_cycle(con)
+        await con.commit()
+    if _feature_market_task is None or _feature_market_task.done():
+        _feature_market_task = asyncio.create_task(bot_market_worker())
+
+
+@app.get('/api/features/status')
+async def feature_status(user=Depends(authorized_user)):
+    uid = int(user['id']); now = time.time()
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_feature_schema(con)
+        settings = await feature_settings(con)
+        cur = await con.execute('SELECT tier,expires_at FROM app_subscriptions WHERE user_id=?', (uid,))
+        sub = await cur.fetchone()
+        cur = await con.execute('SELECT expires_at FROM app_market_hunters WHERE user_id=?', (uid,))
+        hunter = await cur.fetchone()
+        cur = await con.execute('SELECT balance_cents FROM app_safe_balances WHERE user_id=?', (uid,))
+        safe = await cur.fetchone()
+        cur = await con.execute('SELECT case_id,opens FROM app_paid_case_pity WHERE user_id=?', (uid,))
+        pity = {str(r[0]): int(r[1]) for r in await cur.fetchall()}
+        cur = await con.execute('SELECT claim_type FROM app_feature_daily_claims WHERE user_id=? AND claim_date=?', (uid, time.strftime('%Y-%m-%d', time.gmtime(now))))
+        claims = [str(r[0]) for r in await cur.fetchall()]
+        cur = await con.execute('SELECT claimed_at FROM app_free_case_claims WHERE user_id=?', (uid,))
+        free_claim = await cur.fetchone()
+        cur = await con.execute('SELECT claimed_at FROM daily_case_claims WHERE user_id=?', (uid,))
+        daily_claim = await cur.fetchone()
+    tier = str(sub[0]) if sub and float(sub[1]) > now else ''
+    return {'subscription': {'tier': tier, 'expires_at': float(sub[1]) if sub else 0},
+        'market_hunter_expires_at': float(hunter[0]) if hunter else 0,
+        'safe_balance_cents': int(safe[0]) if safe else 0, 'paid_case_pity': pity,
+        'daily_claims': claims, 'free_case_remaining_seconds': max(0, int(86400-(now-float(free_claim[0])))) if free_claim else 0,
+        'daily_case_remaining_seconds': max(0, int(86400-(now-float(daily_claim[0])))) if daily_claim else 0,
+        'settings_public': {'premium_stars': settings['premium_stars'], 'premium_plus_stars': settings['premium_plus_stars'],
+            'market_hunter_stars': settings['market_hunter_stars'], 'free_reset_stars': settings['free_reset_stars'],
+            'daily_reset_stars': settings['daily_reset_stars'], 'paid_case_prices': settings['paid_case_prices'],
+            'safe_min_open_cents': settings['safe_min_open_cents']}}
+
+
+@app.get('/api/bot-market')
+async def get_bot_market(user=Depends(authorized_user)):
+    uid = int(user['id']); now = time.time()
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_feature_schema(con)
+        await con.commit()
+        await con.execute('BEGIN IMMEDIATE')
+        cycle_id, starts, ends = await _ensure_bot_market_cycle(con)
+        cur = await con.execute('SELECT tier,expires_at FROM app_subscriptions WHERE user_id=?', (uid,))
+        sub = await cur.fetchone()
+        premium_plus = bool(sub and sub[0] == 'premium_plus' and float(sub[1]) > now)
+        cur = await con.execute('''SELECT id,slot,market_hash_name,display_name,image_url,base_value_cents,price_cents,stock,initial_stock,category,premium_only
+            FROM app_bot_market_lots WHERE cycle_id=? ORDER BY slot''', (cycle_id,))
+        rows = await cur.fetchall()
+        await con.commit()
+    return {'cycle_id': cycle_id, 'next_reset_at': ends, 'remaining_seconds': max(0, int(ends-now)),
+        'premium_plus': premium_plus, 'lots': [{'id':r[0],'slot':r[1],'market_hash_name':r[2],'name':r[3],
+            'image_url':r[4] or '', 'base_value_cents':r[5], 'price_cents':r[6], 'stock':r[7],
+            'initial_stock':r[8], 'category':r[9], 'premium_only':bool(r[10]),
+            'locked':bool(r[10]) and not premium_plus, 'sold_out':int(r[7])<=0} for r in rows]}
+
+
+@app.post('/api/bot-market/{lot_id}/buy')
+async def buy_bot_market_lot(lot_id: int, user=Depends(authorized_user)):
+    uid = int(user['id']); now = time.time()
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_feature_schema(con)
+        await con.commit()
+        await con.execute('BEGIN IMMEDIATE')
+        cur = await con.execute('SELECT tier,expires_at FROM app_subscriptions WHERE user_id=?', (uid,))
+        sub = await cur.fetchone()
+        premium_plus = bool(sub and sub[0] == 'premium_plus' and float(sub[1]) > now)
+        cur = await con.execute('''SELECT cycle_id,market_hash_name,display_name,image_url,price_cents,stock,premium_only
+            FROM app_bot_market_lots WHERE id=?''', (lot_id,))
+        lot = await cur.fetchone()
+        if not lot:
+            await con.rollback(); raise HTTPException(404, 'Лот не найден или уже обновлён')
+        if float((await (await con.execute('SELECT ends_at FROM app_bot_market_state WHERE id=1')).fetchone())[0]) <= now:
+            await con.rollback(); raise HTTPException(409, 'Маркет обновляется. Обнови страницу.')
+        if lot[6] and not premium_plus:
+            await con.rollback(); raise HTTPException(403, 'Первый слот доступен только подписчикам Премиум+')
+        if int(lot[5]) <= 0:
+            await con.rollback(); raise HTTPException(409, 'Раскуплено')
+        cur = await con.execute('SELECT balance_cents FROM users WHERE user_id=? AND is_active=1', (uid,))
+        balance = await cur.fetchone()
+        price = int(lot[4])
+        if not balance or int(balance[0]) < price:
+            await con.rollback(); raise HTTPException(400, 'Недостаточно монет')
+        cur = await con.execute('UPDATE app_bot_market_lots SET stock=stock-1 WHERE id=? AND stock>0', (lot_id,))
+        if cur.rowcount != 1:
+            await con.rollback(); raise HTTPException(409, 'Лот только что раскупили')
+        cur = await con.execute('UPDATE users SET balance_cents=balance_cents-? WHERE user_id=? AND balance_cents>=?', (price, uid, price))
+        if cur.rowcount != 1:
+            await con.rollback(); raise HTTPException(400, 'Недостаточно монет')
+        cur = await con.execute('INSERT INTO user_inventory(user_id,item_name,item_image,value_cents,status,source) VALUES(?,?,?,?,?,?)',
+            (uid, lot[1], lot[3] or '', price, 'available', 'bot_market'))
+        item_id = cur.lastrowid
+        await con.execute('INSERT INTO ledger(user_id,amount_cents,reason) VALUES(?,?,?)', (uid, -price, 'Покупка в Маркете бота'))
+        await con.execute('INSERT INTO economy_events(user_id,event_type,amount_cents,details_json,created_at) VALUES(?,?,?,?,?)',
+            (uid, 'bot_market_purchase', -price, _feature_json({'lot_id':lot_id,'item':lot[2]}), now))
+        await con.commit()
+    return {'ok':True,'item_id':item_id,'balance_cents':int(balance[0])-price,'message':'Предмет добавлен в инвентарь'}
+
+
+async def create_feature_invoice(uid, product_type, stars, metadata=None):
+    if not BOT_TOKEN:
+        raise HTTPException(503, 'Оплата Telegram Stars не настроена')
+    stars = int(stars)
+    if stars < 1 or stars > 10000:
+        raise HTTPException(400, 'Некорректная стоимость в Stars')
+    payload = 'jakoni-feature:' + secrets.token_urlsafe(24)
+    now = time.time()
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_feature_schema(con)
+        if product_type == 'safe_open':
+            cur = await con.execute('SELECT balance_cents FROM app_safe_balances WHERE user_id=?', (uid,))
+            safe = await cur.fetchone(); amount = int(safe[0]) if safe else 0
+            settings = await feature_settings(con)
+            if amount < int(settings['safe_min_open_cents']):
+                raise HTTPException(400, f"Для открытия сейфа нужно накопить минимум {int(settings['safe_min_open_cents'])/100:.2f} монет")
+            await con.execute("UPDATE app_feature_payments SET status='expired' WHERE user_id=? AND product_type='safe_open' AND status='pending' AND created_at<?", (uid, time.time()-1800))
+            cur = await con.execute("SELECT 1 FROM app_feature_payments WHERE user_id=? AND product_type='safe_open' AND status='pending'", (uid,))
+            if await cur.fetchone():
+                raise HTTPException(409, 'У тебя уже есть неоплаченный счёт на открытие сейфа')
+            stars = max(1, int((amount / 120 * float(settings['safe_price_factor'])) + 0.999999))
+            metadata = {'amount_cents': amount}
+        await con.execute('INSERT INTO app_feature_payments(payload,user_id,product_type,stars,metadata_json,status,created_at) VALUES(?,?,?,?,? ,\'pending\',?)',
+            (payload, uid, product_type, stars, _feature_json(metadata or {}), now))
+        await con.commit()
+    title_map = {'premium':'Премиум · 30 дней','premium_plus':'Премиум+ · 30 дней','market_hunter':'Охотник за маркетом · 7 дней',
+        'paid_case':'Платный кейс JAKONI UP','free_reset':'Сброс бесплатного кейса','daily_reset':'Сброс ежедневного дропа','safe_open':'Открытие накопительного сейфа'}
+    description = title_map.get(product_type, 'Покупка JAKONI UP')
+    if product_type == 'paid_case': description += ' · гарант каждые 10 открытий'
+    try:
+        link = await telegram_bot_api('createInvoiceLink', {'title':title_map.get(product_type,'JAKONI UP')[:32],
+            'description':description[:255], 'payload':payload, 'provider_token':'', 'currency':'XTR',
+            'prices':[{'label':f'{stars} Telegram Stars','amount':stars}]})
+    except Exception:
+        async with aiosqlite.connect(DB_PATH) as con:
+            await con.execute("UPDATE app_feature_payments SET status='invoice_error' WHERE payload=? AND status='pending'", (payload,)); await con.commit()
+        raise
+    return {'ok':True,'invoice_url':link,'stars':stars,'product_type':product_type}
+
+
+@app.post('/api/features/invoice')
+async def feature_invoice(payload: dict, user=Depends(authorized_user)):
+    uid = int(user['id']); product = str(payload.get('product_type','')).strip()
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_feature_schema(con); settings = await feature_settings(con)
+    metadata = {}
+    if product == 'premium': stars = int(settings['premium_stars'])
+    elif product == 'premium_plus': stars = int(settings['premium_plus_stars'])
+    elif product == 'market_hunter': stars = int(settings['market_hunter_stars'])
+    elif product in ('free_reset','daily_reset'):
+        stars = int(settings['free_reset_stars'] if product == 'free_reset' else settings['daily_reset_stars'])
+        async with aiosqlite.connect(DB_PATH) as con:
+            if product == 'free_reset':
+                cur=await con.execute('SELECT claimed_at FROM app_free_case_claims WHERE user_id=?',(uid,)); claim=await cur.fetchone()
+            else:
+                cur=await con.execute('SELECT claimed_at FROM daily_case_claims WHERE user_id=?',(uid,)); claim=await cur.fetchone()
+        if not claim or time.time()-float(claim[0])>=86400:
+            raise HTTPException(409,'Таймер уже завершён — награда доступна бесплатно')
+        async with aiosqlite.connect(DB_PATH) as con:
+            await con.execute("UPDATE app_feature_payments SET status='expired' WHERE user_id=? AND product_type=? AND status='pending' AND created_at<?",(uid,product,time.time()-1800))
+            cur=await con.execute("SELECT 1 FROM app_feature_payments WHERE user_id=? AND product_type=? AND status='pending'",(uid,product))
+            if await cur.fetchone(): raise HTTPException(409,'У тебя уже есть неоплаченный счёт на сброс таймера')
+            await con.commit()
+    elif product == 'paid_case':
+        case_id = str(payload.get('case_id','bronze'))
+        prices = settings.get('paid_case_prices', {})
+        if case_id not in prices: raise HTTPException(404, 'Платный кейс не найден')
+        stars = int(prices[case_id]); metadata = {'case_id':case_id}
+    elif product == 'safe_open':
+        stars = 1
+    else:
+        raise HTTPException(400, 'Неизвестный тип покупки')
+    return await create_feature_invoice(uid, product, stars, metadata)
+
+
+async def _grant_paid_case_drop(con, uid, case_id, stars, now):
+    settings = await feature_settings(con)
+    pity_cur = await con.execute('SELECT opens FROM app_paid_case_pity WHERE user_id=? AND case_id=?', (uid, case_id))
+    pity_row = await pity_cur.fetchone(); opens = int(pity_row[0]) if pity_row else 0
+    cost_cents = stars * 120
+    next_open = opens + 1
+    guaranteed = next_open >= 10
+    low = int(settings['paid_case_pool_min_cents']); high = int(settings['paid_case_pool_max_cents'])
+    if guaranteed:
+        floor = int(cost_cents * float(settings['paid_case_guarantee_min_return']))
+        cur = await con.execute('''SELECT market_hash_name,display_name,image_url,price_cents FROM upgrade_catalog
+            WHERE price_cents BETWEEN ? AND ? ORDER BY RANDOM() LIMIT 80''', (max(low, floor), high))
+    else:
+        weights = settings.get('paid_case_drop_weights') or {'low':60,'mid':30,'high':10}
+        total = sum(max(0,int(weights.get(k,0))) for k in ('low','mid','high')) or 100
+        roll = secrets.randbelow(total)
+        low_weight = max(0,int(weights.get('low',60))); mid_weight = max(0,int(weights.get('mid',30)))
+        if roll < low_weight:
+            lo_band, hi_band = low, min(high, max(low, int(cost_cents * 0.8)))
+        elif roll < low_weight + mid_weight:
+            lo_band, hi_band = max(low, int(cost_cents * 0.8)), min(high, int(cost_cents * 1.2))
+        else:
+            lo_band, hi_band = min(high, int(cost_cents * 1.2)), high
+        cur = await con.execute('''SELECT market_hash_name,display_name,image_url,price_cents FROM upgrade_catalog
+            WHERE price_cents BETWEEN ? AND ? ORDER BY RANDOM() LIMIT 80''', (lo_band, max(lo_band,hi_band)))
+    pool = await cur.fetchall()
+    allow_names = settings.get('paid_case_item_names') or []
+    if allow_names:
+        allow_set = {str(x).strip().casefold() for x in allow_names if str(x).strip()}
+        min_allowed = int(cost_cents * float(settings['paid_case_guarantee_min_return'])) if guaranteed else low
+        cur = await con.execute('SELECT market_hash_name,display_name,image_url,price_cents FROM upgrade_catalog WHERE price_cents BETWEEN ? AND ? ORDER BY price_cents', (max(low,min_allowed), high))
+        all_candidates = await cur.fetchall()
+        filtered = [r for r in all_candidates if str(r[0]).casefold() in allow_set or str(r[1]).casefold() in allow_set]
+        if filtered:
+            pool = filtered
+    if not pool:
+        cur = await con.execute('SELECT market_hash_name,display_name,image_url,price_cents FROM upgrade_catalog WHERE price_cents BETWEEN ? AND ? ORDER BY RANDOM() LIMIT 80', (low, high))
+        pool = await cur.fetchall()
+    if not pool:
+        raise RuntimeError('Каталог платных кейсов пуст: нет предметов для выдачи')
+    drop = secrets.choice(pool)
+    value = int(drop[3]); item_name = str(drop[1] or drop[0]); image = str(drop[2] or '')
+    cur = await con.execute('INSERT INTO user_inventory(user_id,item_name,item_image,value_cents,status,source) VALUES(?,?,?,?,?,?)',
+        (uid, str(drop[0]), image, value, 'available', f'paid_stars_case:{case_id}'))
+    item_id = cur.lastrowid
+    big_threshold = int(cost_cents * float(settings['paid_case_big_drop_multiplier']))
+    reset = guaranteed or value >= big_threshold
+    new_opens = 0 if reset else next_open
+    await con.execute('''INSERT INTO app_paid_case_pity(user_id,case_id,opens,updated_at) VALUES(?,?,?,?)
+        ON CONFLICT(user_id,case_id) DO UPDATE SET opens=excluded.opens,updated_at=excluded.updated_at''', (uid,case_id,new_opens,now))
+    safe_add = 0
+    if value < cost_cents:
+        if settings.get('safe_cashback_mode') == 'opening':
+            base = cost_cents
+        else:
+            base = cost_cents - value
+        safe_add = int(base * int(settings['safe_cashback_percent']) / 100)
+        if safe_add > 0:
+            await con.execute('INSERT INTO app_safe_balances(user_id,balance_cents,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET balance_cents=balance_cents+excluded.balance_cents,updated_at=excluded.updated_at', (uid,safe_add,now))
+    await con.execute('INSERT INTO drop_feed(user_id,display_name,item_name,item_value,item_image) VALUES(?,?,?,?,?)', (uid,'Игрок',item_name,value,image))
+    return {'item_id':item_id,'name':item_name,'image_url':image,'value_cents':value,'case_id':case_id,
+        'pity_before':opens,'pity_after':new_opens,'guaranteed':guaranteed,'safe_added_cents':safe_add}
+
+
+async def process_feature_star_payment(message):
+    user_obj = message.get('from') or {}; payment = message.get('successful_payment') or {}
+    try:
+        uid=int(user_obj.get('id',0)); stars=int(payment.get('total_amount',0)); payload=str(payment.get('invoice_payload') or '')
+        charge=str(payment.get('telegram_payment_charge_id') or ''); provider=str(payment.get('provider_payment_charge_id') or '')
+    except Exception: return False
+    if not payload.startswith('jakoni-feature:'):
+        return False
+    if not uid or not charge or payment.get('currency')!='XTR':
+        return True
+    now=time.time(); result={}; notify_text=''
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_feature_schema(con); await con.commit(); await con.execute('BEGIN IMMEDIATE')
+        cur=await con.execute('SELECT product_type,stars,metadata_json,status FROM app_feature_payments WHERE payload=? AND user_id=?',(payload,uid))
+        row=await cur.fetchone()
+        if not row or int(row[1])!=stars or row[3]!='pending':
+            await con.rollback(); print('[JAKONI] rejected feature Stars payment: payload/amount/status mismatch'); return True
+        cur=await con.execute('SELECT 1 FROM app_feature_payments WHERE telegram_charge_id=?',(charge,))
+        if await cur.fetchone(): await con.rollback(); return True
+        product=str(row[0]); metadata=json.loads(row[2] or '{}')
+        if product in ('premium','premium_plus'):
+            tier=product; days=30
+            cur=await con.execute('SELECT tier,expires_at FROM app_subscriptions WHERE user_id=?',(uid,)); old=await cur.fetchone()
+            expiry=max(now,float(old[1]) if old else 0)+days*86400
+            if old and old[0]=='premium_plus' and float(old[1])>now: tier='premium_plus'
+            await con.execute('INSERT INTO app_subscriptions(user_id,tier,expires_at,updated_at) VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET tier=excluded.tier,expires_at=excluded.expires_at,updated_at=excluded.updated_at',(uid,tier,expiry,now))
+            bonus=int(FEATURE_DEFAULTS['premium_bonus_cents'] if product=='premium' else FEATURE_DEFAULTS['premium_plus_bonus_cents'])
+            settings=await feature_settings(con); bonus=int(settings['premium_bonus_cents'] if product=='premium' else settings['premium_plus_bonus_cents'])
+            await con.execute('UPDATE users SET balance_cents=balance_cents+?,total_earned_cents=total_earned_cents+? WHERE user_id=? AND is_active=1',(bonus,bonus,uid))
+            await con.execute('INSERT INTO ledger(user_id,amount_cents,reason) VALUES(?,?,?)',(uid,bonus,'Бонус за подписку '+('Премиум+' if tier=='premium_plus' else 'Премиум')))
+            result={'tier':tier,'expires_at':expiry,'bonus_cents':bonus}; notify_text=f'Подписка {"Премиум+" if tier=="premium_plus" else "Премиум"} активирована на 30 дней. Бонус: {bonus/100:.2f} монет.'
+        elif product=='market_hunter':
+            cur=await con.execute('SELECT expires_at FROM app_market_hunters WHERE user_id=?',(uid,)); old=await cur.fetchone()
+            expiry=max(now,float(old[0]) if old else 0)+7*86400
+            await con.execute('INSERT INTO app_market_hunters(user_id,expires_at,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET expires_at=excluded.expires_at,updated_at=excluded.updated_at',(uid,expiry,now))
+            result={'expires_at':expiry}; notify_text='Бустер «Охотник за маркетом» активирован на 7 дней.'
+        elif product=='paid_case':
+            result=await _grant_paid_case_drop(con,uid,str(metadata.get('case_id','bronze')),stars,now)
+            notify_text=f"Платный кейс открыт! Выпало: {result['name']} · {result['value_cents']/100:.2f} монет. Гарант: {result['pity_after']}/10."
+        elif product=='daily_reset':
+            await con.execute('DELETE FROM daily_case_claims WHERE user_id=?',(uid,)); result={'reset':'daily_case'}; notify_text='Таймер ежедневного дропа сброшен. Забирай награду!'
+        elif product=='free_reset':
+            await con.execute('DELETE FROM app_free_case_claims WHERE user_id=?',(uid,)); result={'reset':'free_case'}; notify_text='Таймер бесплатного кейса сброшен. Забирай награду!'
+        elif product=='safe_open':
+            amount=int(metadata.get('amount_cents',0)); cur=await con.execute('SELECT balance_cents FROM app_safe_balances WHERE user_id=?',(uid,)); safe=await cur.fetchone()
+            if not safe or int(safe[0])<amount or amount<=0:
+                await con.rollback(); print('[JAKONI] safe payment requires review: balance changed',uid); return True
+            await con.execute('UPDATE app_safe_balances SET balance_cents=balance_cents-?,updated_at=? WHERE user_id=? AND balance_cents>=?',(amount,now,uid,amount))
+            await con.execute('UPDATE users SET balance_cents=balance_cents+?,total_earned_cents=total_earned_cents+? WHERE user_id=?',(amount,amount,uid))
+            await con.execute('INSERT INTO ledger(user_id,amount_cents,reason) VALUES(?,?,?)',(uid,amount,'Открытие накопительного сейфа'))
+            result={'released_cents':amount}; notify_text=f'Сейф открыт! На баланс переведено {amount/100:.2f} монет.'
+        else:
+            await con.rollback(); return True
+        await con.execute("UPDATE app_feature_payments SET status='paid',telegram_charge_id=?,provider_charge_id=?,paid_at=?,result_json=? WHERE payload=? AND status='pending'",(charge,provider,now,_feature_json(result),payload))
+        await con.execute('INSERT INTO economy_events(user_id,event_type,amount_cents,details_json,created_at) VALUES(?,?,?,?,?)',(uid,'feature_'+product,0,_feature_json({'stars':stars,'result':result,'charge_id':charge}),now))
+        await con.commit()
+    try: await telegram_bot_api('sendMessage',{'chat_id':uid,'text':'✅ Оплата подтверждена. '+notify_text})
+    except Exception as exc: print('[JAKONI] feature payment notification failed:',type(exc).__name__)
+    return True
+
+
+# Extend the existing payment handlers without changing ordinary balance top-ups.
+_original_process_star_successful_payment = process_star_successful_payment
+async def process_star_successful_payment(message):
+    handled = await process_feature_star_payment(message)
+    if handled:
+        return
+    await _original_process_star_successful_payment(message)
+
+_original_process_star_pre_checkout = process_star_pre_checkout
+async def process_star_pre_checkout(query):
+    payload=str(query.get('invoice_payload') or '')
+    if payload.startswith('jakoni-feature:'):
+        sender=query.get('from') or {}
+        try: uid=int(sender.get('id',0)); stars=int(query.get('total_amount',0))
+        except Exception: uid=0; stars=0
+        async with aiosqlite.connect(DB_PATH) as con:
+            cur=await con.execute("SELECT 1 FROM app_feature_payments WHERE payload=? AND user_id=? AND stars=? AND status='pending'",(payload,uid,stars))
+            valid=bool(await cur.fetchone()) and query.get('currency')=='XTR'
+        answer={'pre_checkout_query_id':str(query.get('id') or ''),'ok':bool(valid)}
+        if not valid: answer['error_message']='Счёт недействителен. Создай новый запрос на оплату.'
+        await telegram_bot_api('answerPreCheckoutQuery',answer)
+        return
+    await _original_process_star_pre_checkout(query)
+
+
+@app.post('/api/features/daily-case/claim')
+async def claim_premium_daily_case(payload: dict = None, user=Depends(authorized_user)):
+    uid=int(user['id']); kind=str((payload or {}).get('kind','premium'))
+    if kind not in ('premium','premium_plus'): raise HTTPException(400,'Неизвестный ежедневный кейс')
+    now=time.time(); day=time.strftime('%Y-%m-%d',time.gmtime(now))
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_feature_schema(con); await con.commit(); await con.execute('BEGIN IMMEDIATE')
+        cur=await con.execute('SELECT tier,expires_at FROM app_subscriptions WHERE user_id=?',(uid,)); sub=await cur.fetchone()
+        if not sub or float(sub[1])<=now or (kind=='premium_plus' and sub[0]!='premium_plus'):
+            await con.rollback(); raise HTTPException(403,'Для этого кейса нужна активная подписка')
+        cur=await con.execute('SELECT 1 FROM app_feature_daily_claims WHERE user_id=? AND claim_type=? AND claim_date=?',(uid,kind,day))
+        if await cur.fetchone(): await con.rollback(); raise HTTPException(409,'Сегодняшний кейс уже получен')
+        lo,hi=(1000,1400) if kind=='premium' else (400,600)
+        cur=await con.execute('SELECT market_hash_name,display_name,image_url,price_cents FROM upgrade_catalog WHERE price_cents BETWEEN ? AND ? ORDER BY RANDOM() LIMIT 1',(lo,hi)); item=await cur.fetchone()
+        if not item: await con.rollback(); raise HTTPException(503,'Каталог наград временно недоступен')
+        cur=await con.execute('INSERT INTO user_inventory(user_id,item_name,item_image,value_cents,status,source) VALUES(?,?,?,?,?,?)',(uid,str(item[0]),str(item[2] or ''),int(item[3]),'available','daily_'+kind+'_subscription'))
+        item_id=cur.lastrowid
+        await con.execute('INSERT INTO app_feature_daily_claims(user_id,claim_type,claim_date,claimed_at,item_id) VALUES(?,?,?,?,?)',(uid,kind,day,now,item_id))
+        await con.commit()
+    return {'ok':True,'item':{'id':item_id,'name':str(item[1] or item[0]),'image_url':str(item[2] or ''),'value_cents':int(item[3])}}
+
+
+@app.post('/api/features/free-case/claim')
+async def claim_extra_free_case(user=Depends(authorized_user)):
+    uid=int(user['id']); now=time.time()
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_feature_schema(con); await con.commit(); await con.execute('BEGIN IMMEDIATE')
+        cur=await con.execute('SELECT claimed_at FROM app_free_case_claims WHERE user_id=?',(uid,)); old=await cur.fetchone()
+        if old and now-float(old[0])<86400:
+            await con.rollback(); raise HTTPException(429,'Бесплатный кейс ещё на перезарядке')
+        cur=await con.execute('SELECT market_hash_name,display_name,image_url,price_cents FROM upgrade_catalog WHERE price_cents BETWEEN 400 AND 1500 ORDER BY RANDOM() LIMIT 1'); item=await cur.fetchone()
+        if not item: await con.rollback(); raise HTTPException(503,'Каталог наград временно недоступен')
+        cur=await con.execute('INSERT INTO user_inventory(user_id,item_name,item_image,value_cents,status,source) VALUES(?,?,?,?,?,?)',(uid,str(item[0]),str(item[2] or ''),int(item[3]),'available','free_case'))
+        item_id=cur.lastrowid
+        await con.execute('INSERT INTO app_free_case_claims(user_id,claimed_at) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET claimed_at=excluded.claimed_at',(uid,now))
+        await con.commit()
+    return {'ok':True,'item':{'id':item_id,'name':str(item[1] or item[0]),'image_url':str(item[2] or ''),'value_cents':int(item[3])}}
+
+
+@app.get('/api/features/paid-cases')
+async def get_feature_paid_cases(user=Depends(authorized_user)):
+    uid=int(user['id'])
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_feature_schema(con); settings=await feature_settings(con)
+        cur=await con.execute('SELECT case_id,opens FROM app_paid_case_pity WHERE user_id=?',(uid,)); pity={str(r[0]):int(r[1]) for r in await cur.fetchall()}
+    labels={'bronze':('БРОНЗОВЫЙ ЗВЁЗДНЫЙ КЕЙС','🟣'),'silver':('СЕРЕБРЯНЫЙ ЗВЁЗДНЫЙ КЕЙС','💠'),'gold':('ЗОЛОТОЙ ЗВЁЗДНЫЙ КЕЙС','👑')}
+    return {'cases':[{'id':k,'name':labels[k][0],'emoji':labels[k][1],'stars':int(v),'pity':pity.get(k,0),'guarantee':10} for k,v in settings['paid_case_prices'].items() if k in labels]}
+
+
+@app.get('/api/features/safe')
+async def feature_safe(user=Depends(authorized_user)):
+    uid=int(user['id'])
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_feature_schema(con); settings=await feature_settings(con)
+        cur=await con.execute('SELECT balance_cents FROM app_safe_balances WHERE user_id=?',(uid,)); row=await cur.fetchone()
+    amount=int(row[0]) if row else 0
+    stars=max(1,int(amount/120*float(settings['safe_price_factor'])+0.999999)) if amount else 0
+    return {'balance_cents':amount,'minimum_cents':int(settings['safe_min_open_cents']),'can_open':amount>=int(settings['safe_min_open_cents']),
+        'open_stars':stars,'cashback_percent':int(settings['safe_cashback_percent'])}
+
+
+@app.get('/api/admin/features/settings')
+async def admin_feature_settings(user=Depends(authorized_user)):
+    require_admin(user)
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_feature_schema(con); return {'settings':await feature_settings(con)}
+
+
+@app.put('/api/admin/features/settings')
+async def update_admin_feature_settings(payload: dict, user=Depends(authorized_user)):
+    require_admin(user); incoming=payload.get('settings') if isinstance(payload.get('settings'),dict) else payload
+    allowed=set(FEATURE_DEFAULTS)
+    clean={}
+    for key,value in incoming.items():
+        if key not in allowed: continue
+        if key in ('paid_case_prices','paid_case_drop_weights'):
+            if not isinstance(value,dict): raise HTTPException(400,'paid_case_prices должен быть объектом')
+            allowed_keys = ('bronze','silver','gold') if key=='paid_case_prices' else ('low','mid','high')
+            clean[key]={str(k):max(0,min(10000,int(v))) for k,v in value.items() if str(k) in allowed_keys}
+            if key=='paid_case_prices' and any(v<1 for v in clean[key].values()): raise HTTPException(400,'Цена кейса должна быть минимум 1 Star')
+            if key=='paid_case_drop_weights' and sum(clean[key].values())<=0: raise HTTPException(400,'Сумма весов дропа должна быть больше нуля')
+        elif key in ('market_item_names','paid_case_item_names'):
+            if not isinstance(value,list): raise HTTPException(400,f'{key} должен быть списком')
+            clean[key]=[str(x).strip()[:160] for x in value if str(x).strip()][:1000]
+        elif key=='safe_cashback_mode':
+            if value not in ('loss','opening'): raise HTTPException(400,'Недопустимый режим сейфа')
+            clean[key]=value
+        elif key in ('safe_price_factor','paid_case_big_drop_multiplier','paid_case_guarantee_min_return'):
+            clean[key]=float(value)
+            if key=='safe_price_factor': clean[key]=max(0.1,min(0.9,clean[key]))
+            elif key=='paid_case_big_drop_multiplier': clean[key]=max(1.0,min(10.0,clean[key]))
+            else: clean[key]=max(0.1,min(1.0,clean[key]))
+        else:
+            clean[key]=int(value)
+    for key in ('market_markup_min_pct','market_markup_max_pct','safe_cashback_percent'):
+        if key in clean and not 0<=clean[key]<=100: raise HTTPException(400,f'Некорректное значение {key}')
+    for key in ('premium_stars','premium_plus_stars','market_hunter_stars','free_reset_stars','daily_reset_stars'):
+        if key in clean and not 1<=clean[key]<=10000: raise HTTPException(400,f'Некорректная цена {key}')
+    if 'safe_min_open_cents' in clean and clean['safe_min_open_cents']<1: raise HTTPException(400,'Минимальный порог сейфа должен быть больше нуля')
+    if 'market_slots' in clean and not 4<=clean['market_slots']<=16: raise HTTPException(400,'Количество слотов маркета должно быть от 4 до 16')
+    for key in ('market_slots','market_cheap_stock_min','market_cheap_stock_max','market_mid_stock_min','market_mid_stock_max','market_expensive_stock_min','market_expensive_stock_max','market_premium_slot_stock_min','market_premium_slot_stock_max'):
+        if key in clean and not 1<=clean[key]<=100: raise HTTPException(400,f'Некорректное значение {key}')
+    for low_key,high_key in (('market_cheap_stock_min','market_cheap_stock_max'),('market_mid_stock_min','market_mid_stock_max'),('market_expensive_stock_min','market_expensive_stock_max'),('market_premium_slot_stock_min','market_premium_slot_stock_max')):
+        if low_key in clean or high_key in clean:
+            current=await feature_settings()
+            if int(clean.get(low_key,current[low_key]))>int(clean.get(high_key,current[high_key])): raise HTTPException(400,f'{low_key} не может быть больше {high_key}')
+    for key in ('market_cheap_weight','market_mid_weight','market_expensive_weight'):
+        if key in clean and not 0<=clean[key]<=10000: raise HTTPException(400,f'Некорректный вес {key}')
+    if any(k in clean for k in ('market_cheap_weight','market_mid_weight','market_expensive_weight')):
+        current=await feature_settings()
+        if sum(int(clean.get(k,current[k])) for k in ('market_cheap_weight','market_mid_weight','market_expensive_weight'))<=0:
+            raise HTTPException(400,'Сумма весов категорий маркета должна быть больше нуля')
+    for key in ('paid_case_pool_min_cents','paid_case_pool_max_cents','premium_bonus_cents','premium_plus_bonus_cents'):
+        if key in clean and not 0<=clean[key]<=100000000: raise HTTPException(400,f'Некорректное значение {key}')
+    if 'paid_case_pool_min_cents' in clean or 'paid_case_pool_max_cents' in clean:
+        current=await feature_settings()
+        if int(clean.get('paid_case_pool_min_cents',current['paid_case_pool_min_cents']))>int(clean.get('paid_case_pool_max_cents',current['paid_case_pool_max_cents'])): raise HTTPException(400,'Минимальная стоимость пула выше максимальной')
+    if 'market_markup_min_pct' in clean or 'market_markup_max_pct' in clean:
+        current=await feature_settings()
+        if int(clean.get('market_markup_min_pct',current['market_markup_min_pct']))>int(clean.get('market_markup_max_pct',current['market_markup_max_pct'])):
+            raise HTTPException(400,'Минимальная наценка не может быть выше максимальной')
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_feature_schema(con)
+        for key,value in clean.items():
+            await con.execute('INSERT INTO app_feature_settings(setting_key,setting_value,updated_at,updated_by) VALUES(?,?,?,?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=excluded.updated_at,updated_by=excluded.updated_by',(key,_feature_json(value),time.time(),int(user['id'])))
+        await con.commit(); settings=await feature_settings(con)
+    return {'ok':True,'settings':settings}
+
+
+@app.post('/api/admin/bot-market/restart')
+async def admin_restart_bot_market(user=Depends(authorized_user)):
+    require_admin(user)
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_feature_schema(con); await con.commit(); await con.execute('BEGIN IMMEDIATE')
+        cycle,starts,ends=await _ensure_bot_market_cycle(con,force=True)
+        await con.commit()
+    return {'ok':True,'cycle_id':cycle,'next_reset_at':ends}
+
