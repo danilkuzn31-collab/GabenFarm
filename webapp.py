@@ -3418,7 +3418,7 @@ async def ensure_paid_case_catalog():
             raise HTTPException(503, f'Не удалось найти 15 реальных уникальных скинов в заданных диапазонах для {name}')
         items=[(str(r[1] or r[0]), 'Skin', int(r[3]), int(r[3])) for r in picks]
         rebuilt.append({
-            'id':cid,'case_image_url':f'/static/cases/{art}','name':name,'emoji':emoji,
+            'id':cid,'case_image_url':{'bronze':'/static/assets/cases/case-bronze.png','silver':'/static/assets/cases/case-silver.png','gold':'/static/assets/cases/case-gold.png'}.get(cid, f'/static/cases/{art}'),'name':name,'emoji':emoji,
             'case_market_name':'','price':case_price,'lo':ordinary[0]*100,'hi':premium[1]*100,
             'color':color,'items':items
         })
@@ -6479,6 +6479,16 @@ async def admin_start_broadcast(broadcast_id:int,user=Depends(authorized_user)):
 # GLOBAL CRASH — one shared server round for all WebApp users
 # =========================================================
 async def ensure_crash_schema(con):
+    # Crash must be self-contained on older installations too. These tables are
+    # normally created during startup, but the API also guarantees their shape.
+    await con.execute('''CREATE TABLE IF NOT EXISTS app_user_profiles (
+        user_id INTEGER PRIMARY KEY, display_name TEXT NOT NULL DEFAULT '',
+        username TEXT NOT NULL DEFAULT '', photo_url TEXT NOT NULL DEFAULT '',
+        first_seen_at REAL NOT NULL DEFAULT 0, last_seen_at REAL NOT NULL DEFAULT 0)''')
+    await con.execute('''CREATE TABLE IF NOT EXISTS economy_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+        event_type TEXT NOT NULL, amount_cents INTEGER NOT NULL DEFAULT 0,
+        details_json TEXT NOT NULL DEFAULT '{}', created_at REAL NOT NULL)''')
     await con.execute("""CREATE TABLE IF NOT EXISTS crash_rounds (
         id INTEGER PRIMARY KEY AUTOINCREMENT, status TEXT NOT NULL DEFAULT 'betting',
         betting_until REAL NOT NULL, started_at REAL NOT NULL DEFAULT 0,
@@ -6513,7 +6523,7 @@ async def ensure_crash_schema(con):
 def _crash_point_from_seed(seed):
     digest = hashlib.sha256(seed.encode('utf-8')).digest()
     value = int.from_bytes(digest[:8], 'big') / float(2**64)
-    return max(1.01, min(100.00, round(0.99 / max(0.0001, 1.0-value), 2)))
+    return max(1.00, min(100.00, round(0.99 / max(0.0001, 1.0-value), 2)))
 
 
 async def _crash_advance(con, now):
@@ -6523,7 +6533,7 @@ async def _crash_advance(con, now):
     if not row:
         seed = secrets.token_hex(32); crash_at = _crash_point_from_seed(seed)
         await con.execute('INSERT INTO crash_rounds(status,betting_until,crash_at,crash_duration,server_seed,seed_hash,created_at) VALUES(?,?,?,?,?,?,?)',
-                          ('betting', now+6, crash_at, max(0.08, __import__('math').log(crash_at)/0.12), seed, hashlib.sha256(seed.encode()).hexdigest(), now))
+                          ('betting', now+6, crash_at, max(0.25, __import__('math').log(crash_at)/0.12), seed, hashlib.sha256(seed.encode()).hexdigest(), now))
         cur = await con.execute('SELECT id,status,betting_until,started_at,crash_at,crash_duration FROM crash_rounds ORDER BY id DESC LIMIT 1'); row=await cur.fetchone()
     rid,status,betting_until,started_at,crash_at,duration = row
     if status == 'betting' and now >= float(betting_until):
@@ -6547,7 +6557,7 @@ async def _crash_advance(con, now):
     if status == 'crashed' and now >= float(started_at)+float(duration)+3:
         seed = secrets.token_hex(32); next_crash = _crash_point_from_seed(seed)
         await con.execute('INSERT INTO crash_rounds(status,betting_until,crash_at,crash_duration,server_seed,seed_hash,created_at) VALUES(?,?,?,?,?,?,?)',
-                          ('betting',now+6,next_crash,max(0.08,__import__('math').log(next_crash)/0.12),seed,hashlib.sha256(seed.encode()).hexdigest(),now))
+                          ('betting',now+6,next_crash,max(0.25,__import__('math').log(next_crash)/0.12),seed,hashlib.sha256(seed.encode()).hexdigest(),now))
         rid,status,betting_until,started_at,crash_at,duration = await (await con.execute('SELECT id,status,betting_until,started_at,crash_at,crash_duration FROM crash_rounds ORDER BY id DESC LIMIT 1')).fetchone()
     return {'id':int(rid),'status':status,'betting_until':float(betting_until),'started_at':float(started_at or 0),
             'crash_at':float(crash_at),'duration':float(duration)}
@@ -6565,13 +6575,15 @@ async def crash_state(user=Depends(authorized_user)):
         multiplier=round(min(round_data['crash_at'],__import__('math').exp(0.12*elapsed)),2) if round_data['status'] in ('running','crashed') else 1.0
         cur=await con.execute('SELECT stake_cents,status,cashout_multiplier,payout_cents,remaining_stake_cents,partial_payout_cents,bet_kind,item_name FROM crash_bets WHERE round_id=? AND user_id=?',(round_data['id'],uid)); mine=await cur.fetchone()
         cur=await con.execute('SELECT COUNT(*),COALESCE(SUM(stake_cents),0) FROM crash_bets WHERE round_id=?',(round_data['id'],)); stats=await cur.fetchone()
-        cur=await con.execute('''SELECT b.user_id,b.stake_cents,b.status,b.cashout_multiplier,b.bet_kind,b.item_name,b.item_image,b.payout_cents,p.display_name,p.username,p.photo_url
+        cur=await con.execute('''SELECT b.user_id,b.stake_cents,b.status,b.cashout_multiplier,b.bet_kind,b.item_name,p.display_name,p.username,p.photo_url
             FROM crash_bets b LEFT JOIN app_user_profiles p ON p.user_id=b.user_id
             WHERE b.round_id=? ORDER BY b.stake_cents DESC,b.created_at ASC''',(round_data['id'],))
-        players=[{'user_id':int(x[0]),'stake_cents':int(x[1]),'status':x[2],'cashout_multiplier':float(x[3] or 0),'bet_kind':x[4], 'item_name':x[5], 'item_image':x[6] or '', 'payout_cents':int(x[7] or 0), 'name':(x[8] or x[9] or ('Игрок '+str(x[0]))), 'photo_url':x[10] or ''} for x in await cur.fetchall()]
+        players=[{'user_id':int(x[0]),'stake_cents':int(x[1]),'status':x[2],'cashout_multiplier':float(x[3] or 0),'bet_kind':x[4], 'item_name':x[5], 'name':(x[6] or x[7] or ('Игрок '+str(x[0]))), 'photo_url':x[8] or ''} for x in await cur.fetchall()]
         cur=await con.execute("SELECT id,crash_at,crashed_at,server_seed,seed_hash FROM crash_rounds WHERE status='crashed' ORDER BY id DESC LIMIT 10")
         history=[{'id':int(r[0]),'multiplier':float(r[1]),'crashed_at':float(r[2]),'server_seed':r[3],'seed_hash':r[4]} for r in await cur.fetchall()]
     return {'round':{'id':round_data['id'],'status':round_data['status'],'multiplier':multiplier,
+        'started_at':float(round_data['started_at'] or 0),'crash_at':float(round_data['crash_at']),
+        'crash_duration':float(round_data['duration']),
         'betting_seconds':max(0,int(round_data['betting_until']-now)) if round_data['status']=='betting' else 0,
         'players':int(stats[0]),'total_stake_cents':int(stats[1]),'server_time':now,'seed_hash':(await _crash_seed_hash(round_data['id']))},
         'my_bet':({'stake_cents':int(mine[0]),'status':mine[1],'cashout_multiplier':float(mine[2]),'payout_cents':int(mine[3]),'remaining_stake_cents':int(mine[4] or 0),'partial_payout_cents':int(mine[5] or 0),'bet_kind':mine[6],'item_name':mine[7]} if mine else None),
@@ -7734,19 +7746,17 @@ async def get_feature_paid_case_catalog(case_id: str, user=Depends(authorized_us
             market_name = str(row[0]) if row else name
             display_name = str(row[1] or name) if row else name
             image = str(row[2] or '') if row else ''
-            # Resolve each drop to the same locally cached artwork used by ordinary case cards.
-            if not image or image.startswith('http://') or image.startswith('https://'):
-                image = await get_catalog_image(market_name) or await get_catalog_image(display_name) or ('/api/skin-image?name=' + quote(market_name))
+            if not image:
+                image = '/api/skin-image?name=' + quote(market_name)
             rows.append({'name': display_name, 'market_hash_name': market_name, 'image_url': image,
                          'value_cents': int(row[3]) if row else value})
     if not rows:
         raise HTTPException(503, 'Каталог кейса пока не сформирован. Попробуй немного позже.')
     labels = {'bronze':'БРОНЗОВЫЙ ЗВЁЗДНЫЙ КЕЙС','silver':'СЕРЕБРЯНЫЙ ЗВЁЗДНЫЙ КЕЙС','gold':'ЗОЛОТОЙ ЗВЁЗДНЫЙ КЕЙС'}
-    art = {str(c.get('id')):str(c.get('case_image_url') or '') for c in CASES}
-    art.setdefault('bronze','/static/assets/cases/case-bronze.png')
-    art.setdefault('silver','/static/assets/cases/case-silver.png')
-    art.setdefault('gold','/static/assets/cases/case-gold.png')
-    return {'id':case_id, 'name':labels[case_id], 'image_url':art[case_id],
+    # Reuse the same source artwork as ordinary cases; old /static/cases/*.png
+    # paths do not exist in current installations and produced blank/black art.
+    art = {'bronze':'/static/assets/cases/case-bronze.png','silver':'/static/assets/cases/case-silver.png','gold':'/static/assets/cases/case-gold.png'}.get(case_id, str(case.get('case_image_url') or '/static/assets/cases/case-bronze.png'))
+    return {'id':case_id, 'name':labels[case_id], 'image_url':art,
             'stars':int(settings['paid_case_prices'].get(case_id, 0)),
             'pity':int(pity_row[0]) if pity_row else 0, 'items':rows}
 
@@ -7757,10 +7767,9 @@ async def get_feature_paid_cases(user=Depends(authorized_user)):
     async with aiosqlite.connect(DB_PATH) as con:
         await ensure_feature_schema(con); settings=await feature_settings(con)
         cur=await con.execute('SELECT case_id,opens FROM app_paid_case_pity WHERE user_id=?',(uid,)); pity={str(r[0]):int(r[1]) for r in await cur.fetchall()}
-    case_art={str(c.get('id')):str(c.get('case_image_url') or '') for c in CASES}
-    labels={'bronze':('БРОНЗОВЫЙ ЗВЁЗДНЫЙ КЕЙС','🟣',case_art.get('bronze','/static/assets/cases/case-bronze.png')),
-            'silver':('СЕРЕБРЯНЫЙ ЗВЁЗДНЫЙ КЕЙС','💠',case_art.get('silver','/static/assets/cases/case-silver.png')),
-            'gold':('ЗОЛОТОЙ ЗВЁЗДНЫЙ КЕЙС','👑',case_art.get('gold','/static/assets/cases/case-gold.png'))}
+    labels={'bronze':('БРОНЗОВЫЙ ЗВЁЗДНЫЙ КЕЙС','🟣','/static/assets/cases/case-bronze.png'),
+            'silver':('СЕРЕБРЯНЫЙ ЗВЁЗДНЫЙ КЕЙС','💠','/static/assets/cases/case-silver.png'),
+            'gold':('ЗОЛОТОЙ ЗВЁЗДНЫЙ КЕЙС','👑','/static/assets/cases/case-gold.png')}
     return {'cases':[{'id':k,'name':labels[k][0],'emoji':labels[k][1],'image_url':labels[k][2],
         'stars':int(v),'pity':pity.get(k,0),'guarantee':10} for k,v in settings['paid_case_prices'].items() if k in labels]}
 
