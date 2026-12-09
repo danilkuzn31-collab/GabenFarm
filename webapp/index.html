@@ -9597,79 +9597,84 @@ async function cashoutCrash(half=false){if(crashBusy)return;crashBusy=true;try{c
 }
 </style>
 
-<script id="jakoni-v4-crash-player-render">
+<script id="jakoni-v5-crash-player-render">
 function renderCrashPlayers(data, round){
   const list=document.getElementById('crashPlayersList');
   if(!list)return;
   const payload=(data&&typeof data==='object')?data:{};
   const root=(payload.data&&typeof payload.data==='object')?payload.data:payload;
   const r=(round&&typeof round==='object')?round:(root.round||payload.round||{});
-  const candidates=[
-    payload.players_list, payload.players,
-    root.players_list, root.players,
-    r.players_list, Array.isArray(r.players)?r.players:null,
-    payload.round&&payload.round.players_list,
-    root.round&&root.round.players_list
-  ];
+  const candidates=[r.players_list,root.round?.players_list,payload.round?.players_list,root.players_list,payload.players_list,Array.isArray(root.players)?root.players:null,Array.isArray(payload.players)?payload.players:null,Array.isArray(r.players)?r.players:null];
   let rows=candidates.find(v=>Array.isArray(v));
-  if(!Array.isArray(rows)){
-    const candidate=candidates.find(v=>typeof v==='string');
-    if(candidate){try{const p=JSON.parse(candidate);rows=Array.isArray(p)?p:[]}catch(e){rows=[]}}
-  }
+  if(!rows){const encoded=candidates.find(v=>typeof v==='string'&&v.trim());if(encoded){try{const parsed=JSON.parse(encoded);rows=Array.isArray(parsed)?parsed:[]}catch(_){rows=[]}}}
   if(!Array.isArray(rows))rows=[];
-  const rawCount=Number(r.players_count??(typeof r.players==='number'?r.players:(root.players_count??payload.players_count??rows.length)));
-  let count=Math.max(rows.length,Number.isFinite(rawCount)?rawCount:0);
-  const mine=root.my_bet||payload.my_bet||window.crashMyBet||null;
-  if(!rows.length&&mine){
-    rows=[{
-      ...mine,user_id:mine.user_id||'me',name:'Вы',display_name:'Вы',
-      item_image:mine.item_image||mine.item_image_url||window.crashLastPlacedItemImage||'',
-      item_name:mine.item_name||window.crashLastPlacedItemName||'',
-      bet_kind:mine.bet_kind||(mine.item_name||mine.item_image?'item':'balance')
-    }];
-    count=Math.max(count,1);
-  }
+  const rawCount=r.players_count??(Array.isArray(r.players)?r.players.length:r.players)??root.players_count??payload.players_count??rows.length;
+  const count=Math.max(rows.length,Number(rawCount)||0);
   const counter=document.getElementById('crashPlayers');
   if(counter)counter.textContent=count+' '+(count===1?'игрок':count>=2&&count<=4?'игрока':'игроков');
+  if(!rows.length){list.innerHTML=count>0?'<div class="crash-empty-players crash-empty-players-v2">Ставки приняты · обновляем список игроков…</div>':'<div class="crash-empty-players crash-empty-players-v2">Пока никто не поставил</div>';return;}
   const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const money=v=>(Math.max(0,Number(v||0))/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2});
-  if(!rows.length){
-    list.innerHTML=count>0
-      ?'<div class="crash-empty-players crash-empty-players-v2">Ставка принята · обновляем список игроков раунда…</div>'
-      :'<div class="crash-empty-players crash-empty-players-v2">Пока никто не поставил</div>';
-    return;
-  }
+  const crashed=String(r.status||'').toLowerCase()==='crashed';
   list.innerHTML=rows.map((raw,i)=>{
     const x=(raw&&typeof raw==='object')?raw:{};
     const stake=Number(x.stake_cents??x.value_cents??x.amount_cents??0);
     const payout=Number(x.payout_cents??x.reward_cents??0);
     const mult=Number(x.cashout_multiplier??x.multiplier??0);
     const status=String(x.status||'active').toLowerCase();
-    const itemName=x.item_name||x.skin_name||'';
     const itemImg=x.item_image||x.item_image_url||x.skin_image||x.image_url||'';
-    const isItem=String(x.bet_kind||'').toLowerCase()==='item'||!!itemName||!!itemImg;
+    const itemName=x.item_name||x.skin_name||'';
+    const isItem=String(x.bet_kind||'').toLowerCase()==='item'||!!itemImg||!!itemName;
     const name=x.name||x.display_name||x.username||('Игрок '+(i+1));
-    const crashed=String(r.status||'')==='crashed';
     const lost=(status==='lost'&&payout<=0)||(status==='active'&&crashed);
     const won=status==='cashed'||(status==='lost'&&payout>0);
-    const avatar=x.photo_url
-      ?`<img class="crash-player-photo" src="${esc(x.photo_url)}" alt="" loading="lazy" onerror="this.outerHTML='<span class=&quot;crash-player-avatar&quot;>♟</span>'">`
-      :'<span class="crash-player-avatar">♟</span>';
-    const stakeView=isItem
-      ?`<span class="crash-player-item-stake">${itemImg?`<img class="crash-player-item-image" src="${esc(itemImg)}" alt="" loading="lazy" onerror="this.remove()">`:''}<b><img class="crash-inline-crystal" src="/static/assets/crystal.png" alt="">${money(stake)}</b></span>`
-      :`<span class="crash-player-item-stake"><b><img class="crash-inline-crystal" src="/static/assets/crystal.png" alt="">${money(stake)}</b></span>`;
-    const result=lost
-      ?'<b class="crash-result-lost">ПРОВАЛ</b>'
-      :won
-        ?`<b class="crash-result-win">${mult.toFixed(2)}x</b><small class="crash-player-payout">+${money(payout)} 🌑</small>`
-        :'<small class="crash-player-in-game">В ИГРЕ</small>';
-    return `<div class="crash-player-row crash-player-row-v2 ${won?'is-cashed':lost?'is-lost':'is-active'}" data-round-player="${esc(x.user_id??i)}">
-      ${avatar}
-      <span class="crash-player-name"><b>${esc(name)}</b><small>${isItem?esc(itemName||'СКИН'):'БАЛАНС'}</small></span>
-      <span class="crash-player-stake">${stakeView}</span>
-      <span class="crash-player-arrow" aria-hidden="true">➜</span>
-      <span class="crash-player-result">${result}</span>
-    </div>`;
+    const avatar=x.photo_url||x.avatar_url||'';
+    const avatarHtml=avatar?`<img class="crash-player-photo" src="${esc(avatar)}" alt="" loading="lazy" decoding="async" onerror="this.outerHTML='<span class=&quot;crash-player-avatar&quot;>♟</span>'">`:'<span class="crash-player-avatar">♟</span>';
+    const skinHtml=isItem&&itemImg?`<span class="crash-player-skin"><img src="${esc(itemImg)}" alt="" loading="lazy" decoding="async" onerror="this.parentElement.innerHTML='<span class=&quot;crash-player-skin-empty&quot;>◇</span>'"></span>`:'<span class="crash-player-skin"><span class="crash-player-skin-empty">—</span></span>';
+    const stakeHtml=`<span class="crash-player-item-stake"><b><img class="crash-inline-crystal" src="/static/assets/crystal.png" alt="">${money(stake)}</b></span>`;
+    const result=lost?'<b class="crash-result-lost">ПРОВАЛ</b>':won?`<b class="crash-result-win">${mult.toFixed(2)}x</b><small class="crash-player-payout">+${money(payout)} 🌑</small>`:'<small class="crash-player-in-game">В ИГРЕ</small>';
+    return `<div class="crash-player-row crash-player-row-v2 ${won?'is-cashed':lost?'is-lost':'is-active'}" data-round-player="${esc(x.user_id??i)}">${avatarHtml}<span class="crash-player-name"><b>${esc(name)}</b></span>${skinHtml}<span class="crash-player-stake">${stakeHtml}</span><span class="crash-player-arrow" aria-hidden="true">➜</span><span class="crash-player-result">${result}</span></div>`;
   }).join('');
 }
 </script>
+
+<style id="jakoni-v5-approved-home-and-crash-layout">
+/* HOME: hero banners retain full width; cases is deliberately shorter. */
+#page-home .home-hero-card{display:block!important;width:100%!important;box-sizing:border-box!important;padding:0!important;margin:0 0 12px!important;overflow:hidden!important;border:1px solid #783be0!important;border-radius:20px!important;background:#100923!important;box-shadow:0 8px 22px #0006!important}
+#page-home .home-crash-card{aspect-ratio:16/9!important;height:auto!important}
+#page-home .home-cases-card{aspect-ratio:1.95/1!important;height:auto!important;margin-bottom:14px!important}
+#page-home .home-hero-card .home-hero-image{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;display:block!important;max-width:none!important;max-height:none!important;object-fit:cover!important;object-position:center!important;border-radius:inherit!important}
+#page-home .home-card-grid.home-card-grid-compact{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:12px!important;width:100%!important;margin:0 0 16px!important;padding:0!important;align-items:stretch!important}
+#page-home .home-card-grid-compact .home-card-small{position:relative!important;display:block!important;width:100%!important;aspect-ratio:1.83/1!important;height:auto!important;min-height:0!important;max-height:none!important;margin:0!important;padding:0!important;box-sizing:border-box!important;overflow:hidden!important;border:1px solid rgba(173,91,255,.88)!important;border-radius:19px!important;background-color:#160b36!important;background-repeat:no-repeat!important;background-position:center!important;background-size:cover!important;box-shadow:0 7px 18px #0006,inset 0 0 18px #a84bff20!important;isolation:isolate!important}
+#page-home .home-card-grid-compact .home-tile-upgrade{background-image:url('/static/assets/home-upgrade-wide.webp?v=5')!important}
+#page-home .home-card-grid-compact .home-tile-contracts{background-image:url('/static/assets/home-contracts-wide.webp?v=5')!important}
+#page-home .home-card-grid-compact .home-tile-giveaways{background-image:url('/static/assets/home-giveaways-wide.webp?v=5')!important}
+#page-home .home-card-grid-compact .home-tile-referrals{background-image:url('/static/assets/home-referrals-wide.webp?v=5')!important}
+#page-home .home-card-grid-compact .home-tile-copy,#page-home .home-card-grid-compact .home-tile-art{display:none!important}
+#page-home .home-card-grid-compact .home-card-small:active{transform:scale(.99)!important}
+/* CRASH: deterministic six-column row; no legacy grid/flex rules can shift the arrow/result. */
+#page-crash #crashPlayersView{width:100%!important;min-width:0!important}
+#page-crash #crashPlayersList{display:flex!important;flex-direction:column!important;gap:7px!important;width:100%!important;min-width:0!important;min-height:58px!important;height:auto!important;max-height:340px!important;overflow-y:auto!important;overflow-x:hidden!important;padding:7px!important;box-sizing:border-box!important;visibility:visible!important;opacity:1!important}
+#page-crash #crashPlayersList .crash-player-row-v2{display:grid!important;grid-template-columns:36px minmax(64px,1fr) 56px minmax(66px,auto) 17px minmax(68px,auto)!important;grid-template-areas:'avatar name skin stake arrow result'!important;align-items:center!important;justify-items:stretch!important;gap:7px!important;width:100%!important;min-width:0!important;min-height:58px!important;height:auto!important;margin:0!important;padding:7px 9px!important;box-sizing:border-box!important;border:1px solid rgba(147,82,204,.52)!important;border-radius:14px!important;background:linear-gradient(105deg,rgba(37,22,57,.98),rgba(17,13,35,.98))!important;color:#f6edff!important;overflow:hidden!important;visibility:visible!important;opacity:1!important}
+#page-crash #crashPlayersList .crash-player-row-v2>*{position:static!important;display:flex!important;min-width:0!important;max-width:100%!important;visibility:visible!important;opacity:1!important}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-photo,#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-avatar{grid-area:avatar!important;align-self:center!important;justify-self:center!important;width:34px!important;height:34px!important;min-width:34px!important;min-height:34px!important;border-radius:50%!important;object-fit:cover!important;overflow:hidden!important}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-name{grid-area:name!important;display:flex!important;flex-direction:column!important;align-items:flex-start!important;justify-content:center!important;gap:0!important;overflow:hidden!important;text-align:left!important}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-name>b{display:block!important;width:100%!important;margin:0!important;font-size:12px!important;line-height:1.15!important;font-weight:950!important;color:#f6edff!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-name>small{display:none!important}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-skin{grid-area:skin!important;display:flex!important;align-items:center!important;justify-content:center!important;width:56px!important;height:38px!important;min-width:0!important;overflow:hidden!important}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-skin>img{display:block!important;width:100%!important;height:100%!important;object-fit:contain!important;filter:drop-shadow(0 2px 5px #0008)!important}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-skin-empty{color:#7d668f!important;font-size:15px!important}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-stake{grid-area:stake!important;display:flex!important;align-items:center!important;justify-content:center!important;min-width:0!important;text-align:center!important;white-space:nowrap!important}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-item-stake{display:flex!important;align-items:center!important;justify-content:center!important;gap:4px!important;min-width:0!important;white-space:nowrap!important}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-item-stake>b{display:flex!important;align-items:center!important;gap:3px!important;font-size:11px!important;font-weight:950!important;color:#f1e4ff!important;white-space:nowrap!important}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-inline-crystal{width:14px!important;height:14px!important;object-fit:contain!important}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-arrow{grid-area:arrow!important;display:flex!important;align-items:center!important;justify-content:center!important;color:#bd80ff!important;font-size:19px!important;font-weight:1000!important;text-align:center!important}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-result{grid-area:result!important;display:flex!important;flex-direction:column!important;align-items:flex-end!important;justify-content:center!important;gap:2px!important;min-width:0!important;text-align:right!important;white-space:nowrap!important}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-result-win{font-size:11px!important;font-weight:1000!important;color:#8df0bc!important}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-result-lost{font-size:11px!important;font-weight:1000!important;color:#ff7894!important}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-payout{font-size:9px!important;font-weight:900!important;color:#b7f5d0!important}
+#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-in-game{font-size:9px!important;color:#c6a5ff!important}
+#page-crash #crashPlayersList .crash-empty-players-v2{display:flex!important;align-items:center!important;justify-content:center!important;min-height:54px!important;width:100%!important;color:#bba6d8!important;font-size:12px!important;text-align:center!important}
+@media(max-width:430px){#page-home .home-card-grid.home-card-grid-compact{gap:10px!important}#page-home .home-card-grid-compact .home-card-small{border-radius:16px!important}#page-crash #crashPlayersList .crash-player-row-v2{grid-template-columns:30px minmax(48px,1fr) 43px minmax(58px,auto) 13px minmax(58px,auto)!important;gap:5px!important;padding:6px!important;min-height:52px!important}#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-photo,#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-avatar{width:29px!important;height:29px!important;min-width:29px!important;min-height:29px!important}#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-skin{width:43px!important;height:31px!important}#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-item-stake>b{font-size:10px!important}#page-crash #crashPlayersList .crash-player-row-v2 .crash-result-win,#page-crash #crashPlayersList .crash-player-row-v2 .crash-result-lost{font-size:10px!important}}
+@media(max-width:360px){#page-crash #crashPlayersList .crash-player-row-v2{grid-template-columns:26px minmax(42px,1fr) 35px minmax(50px,auto) 11px minmax(52px,auto)!important;gap:3px!important;padding:5px!important}#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-photo,#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-avatar{width:25px!important;height:25px!important;min-width:25px!important;min-height:25px!important}#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-skin{width:35px!important;height:27px!important}#page-crash #crashPlayersList .crash-player-row-v2 .crash-player-item-stake>b{font-size:9px!important}#page-crash #crashPlayersList .crash-player-row-v2 .crash-inline-crystal{width:11px!important;height:11px!important}}
+</style>
