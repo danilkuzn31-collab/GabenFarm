@@ -31,6 +31,7 @@ DEPOSIT_MIN_STARS = 10
 DEPOSIT_MAX_STARS = 5000
 WAITING_DEPOSIT_AMOUNT = set()
 WAITING_PROMO_CODE = set()
+WAITING_DATABASE_RESTORE = set()
 
 # ID владельца добавлен напрямую и также может быть указан в Railway Variables.
 ADMIN_IDS = {1001346082}
@@ -1452,6 +1453,165 @@ async def backup_database(message: Message):
                 logging.warning("Could not remove temporary SQLite backup: %s", backup_path)
 
 
+
+# -------------------------
+# Восстановление базы SQLite
+# -------------------------
+
+@dp.message(Command("restore"))
+async def restore_database_start(message: Message):
+    if not message.from_user or not is_admin(message.from_user.id):
+        return
+    WAITING_DATABASE_RESTORE.add(message.from_user.id)
+    await message.answer(
+        "⚠️ <b>Восстановление базы данных</b>\n\n"
+        "Отправь резервную копию SQLite файлом (.sqlite3, .sqlite или .db).\n"
+        "Перед заменой текущая база будет сохранена во временную резервную копию.\n"
+        "Файл будет проверен на целостность и совместимость.\n\n"
+        "Для отмены отправь /cancelrestore.",
+        parse_mode="HTML"
+    )
+
+
+@dp.message(Command("cancelrestore"))
+async def restore_database_cancel(message: Message):
+    if message.from_user:
+        WAITING_DATABASE_RESTORE.discard(message.from_user.id)
+    await message.answer("Восстановление отменено.")
+
+
+@dp.message(F.document)
+async def restore_database_document(message: Message):
+    if not message.from_user or not is_admin(message.from_user.id):
+        return
+    if message.from_user.id not in WAITING_DATABASE_RESTORE:
+        return
+
+    document = message.document
+    filename = (document.file_name or "").lower()
+    if not filename.endswith((".sqlite3", ".sqlite", ".db")):
+        await message.answer("❌ Нужен файл базы данных с расширением .sqlite3, .sqlite или .db.")
+        return
+    if document.file_size and document.file_size > 100 * 1024 * 1024:
+        await message.answer("❌ Файл слишком большой. Максимальный размер — 100 МБ.")
+        return
+
+    WAITING_DATABASE_RESTORE.discard(message.from_user.id)
+    incoming_path = None
+    candidate_path = None
+    safety_path = None
+    replaced = False
+    try:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(prefix="jakoni_restore_upload_", suffix=".sqlite3", delete=False) as tmp:
+            incoming_path = Path(tmp.name)
+        await message.bot.download(document, destination=incoming_path)
+
+        # SQLite file signature check before opening it.
+        with incoming_path.open("rb") as f:
+            if f.read(16) != b"SQLite format 3\x00":
+                raise ValueError("Файл не является корректной базой SQLite.")
+
+        with sqlite3.connect(f"file:{incoming_path.as_posix()}?mode=ro", uri=True, timeout=30) as candidate:
+            candidate.row_factory = sqlite3.Row
+            integrity = candidate.execute("PRAGMA integrity_check").fetchone()
+            if not integrity or integrity[0] != "ok":
+                raise ValueError("Проверка целостности SQLite не пройдена.")
+            candidate_tables = {
+                row[0] for row in candidate.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            required_tables = {"users", "ledger", "products", "user_inventory"}
+            missing = required_tables - candidate_tables
+            if missing:
+                raise ValueError(
+                    "База не совместима с этим проектом. Не найдены таблицы: "
+                    + ", ".join(sorted(missing))
+                )
+            # Ensure the essential user table has the expected identity field.
+            user_columns = {
+                row[1] for row in candidate.execute("PRAGMA table_info(users)").fetchall()
+            }
+            if "user_id" not in user_columns:
+                raise ValueError("В таблице users отсутствует обязательное поле user_id.")
+
+        # Make a standalone candidate copy and normalize its journal mode.
+        with tempfile.NamedTemporaryFile(prefix="jakoni_restore_ready_", suffix=".sqlite3", delete=False) as tmp:
+            candidate_path = Path(tmp.name)
+        with sqlite3.connect(str(incoming_path), timeout=30) as src:
+            with sqlite3.connect(str(candidate_path), timeout=30) as dst:
+                src.backup(dst)
+                dst.execute("PRAGMA journal_mode=DELETE")
+                dst.commit()
+                check = dst.execute("PRAGMA integrity_check").fetchone()
+                if not check or check[0] != "ok":
+                    raise RuntimeError("Повторная проверка восстановленной копии не пройдена.")
+
+        # Preserve the live database before replacing it.
+        if DB_PATH.exists():
+            with tempfile.NamedTemporaryFile(prefix="jakoni_before_restore_", suffix=".sqlite3", delete=False) as tmp:
+                safety_path = Path(tmp.name)
+            with sqlite3.connect(f"file:{DB_PATH.resolve().as_posix()}?mode=ro", uri=True, timeout=30) as src:
+                with sqlite3.connect(str(safety_path), timeout=30) as dst:
+                    src.backup(dst)
+                    check = dst.execute("PRAGMA integrity_check").fetchone()
+                    if not check or check[0] != "ok":
+                        raise RuntimeError("Не удалось создать контрольную копию текущей базы.")
+
+        # Flush WAL for the current DB, then replace the main database atomically.
+        if DB_PATH.exists():
+            with sqlite3.connect(str(DB_PATH), timeout=30) as live:
+                live.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        os.replace(candidate_path, DB_PATH)
+        candidate_path = None
+        replaced = True
+        # The restored file is a self-contained DELETE-journal database.
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(str(DB_PATH) + suffix)
+            try:
+                sidecar.unlink(missing_ok=True)
+            except OSError:
+                logging.warning("Could not remove SQLite sidecar %s", sidecar)
+
+        await message.answer(
+            "✅ <b>База данных успешно восстановлена</b>\n\n"
+            "Проверка целостности: OK\n"
+            "Совместимость с проектом: OK\n"
+            "Текущая база перед заменой сохранена во временную копию.\n\n"
+            "Если Mini App или бот уже держат открытые соединения, перезапусти сервис Railway, "
+            "чтобы все процессы гарантированно подключились к восстановленной базе.",
+            parse_mode="HTML"
+        )
+    except Exception as exc:
+        logging.exception("SQLite restore failed")
+        if replaced and safety_path and safety_path.exists():
+            try:
+                os.replace(safety_path, DB_PATH)
+                safety_path = None
+            except Exception:
+                logging.exception("Could not roll back database after restore failure")
+        await message.answer(
+            "❌ <b>Не удалось восстановить базу данных.</b>\n"
+            "Текущая база не должна быть затронута; если замена уже началась, выполнена попытка отката.\n"
+            f"Причина: <code>{html.escape(type(exc).__name__ + ': ' + str(exc))}</code>",
+            parse_mode="HTML"
+        )
+    finally:
+        for path in (incoming_path, candidate_path):
+            if path:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        # Keep the safety snapshot only if a restore failed and rollback was not possible.
+        if safety_path:
+            try:
+                safety_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 # -------------------------
 # Админ-панель
 # -------------------------
@@ -1472,7 +1632,7 @@ async def admin_panel(message: Message):
         "Заблокировать: <code>/block USER_ID причина</code>\n"
         "Разблокировать: <code>/unblock USER_ID</code>\n"
         "Статистика: <code>/stats</code>\n"
-        "Резервная копия базы: <code>/backup</code> (файл придёт только администратору)\n\n"
+        "Резервная копия базы: <code>/backup</code> (файл придёт только администратору)\nВосстановить базу: <code>/restore</code> (затем отправь файл SQLite)\n\n"
         "Промокод: <code>/createpromo КОД СУММА_ЗА_АКТИВАЦИЮ КОЛИЧЕСТВО</code>\n"
         "Чек: <code>/createcheck ОБЩАЯ_СУММА КОЛИЧЕСТВО [КОД]</code>\n"
         "Список: <code>/promos</code> · Отключить: <code>/disablepromo КОД</code>",
