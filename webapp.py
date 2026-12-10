@@ -2531,28 +2531,60 @@ async def cancel_market_listing(listing_id:int,user=Depends(authorized_user)):
 
 @app.get('/api/skin-image')
 async def skin_image_proxy(name: str):
-    """Serve skin artwork through our own host for Telegram WebView."""
+    """Serve the exact catalogue artwork through our own host for Telegram WebView."""
     requested_name = str(name or '').strip()
-    resolved_name = requested_name
     if not requested_name:
         raise HTTPException(400, 'Не указано название предмета')
+
+    # IMPORTANT: free-case rewards come from upgrade_catalog. Use its image_url
+    # first; the old proxy skipped this column and searched a separate feed map,
+    # which is why these items alone showed "Изображение недоступно".
+    stored_image = ''
+    resolved_name = requested_name
     try:
         async with aiosqlite.connect(DB_PATH) as con:
             cur = await con.execute("""
-                SELECT market_hash_name FROM upgrade_catalog
+                SELECT market_hash_name, image_url
+                FROM upgrade_catalog
                 WHERE market_hash_name=? OR display_name=?
                 ORDER BY CASE WHEN market_hash_name=? THEN 0 ELSE 1 END
                 LIMIT 1
             """, (requested_name, requested_name, requested_name))
             row = await cur.fetchone()
-        if row and row[0]:
-            resolved_name = str(row[0])
-    except Exception:
-        pass
+        if row:
+            resolved_name = str(row[0] or requested_name)
+            stored_image = str(row[1] or '').strip()
+    except Exception as exc:
+        print(f'[JAKONI] skin image DB lookup failed for {requested_name}: {type(exc).__name__}')
 
-    image_url = await get_catalog_image(resolved_name)
-    if image_url.startswith('/static/'):
-        return RedirectResponse(url=image_url, headers={'Cache-Control': 'public, max-age=86400'})
+    # A cached local asset is the fastest and most reliable path.
+    if stored_image.startswith('/static/'):
+        local_path = WEB_DIR / stored_image.removeprefix('/static/')
+        if local_path.is_file() and local_path.stat().st_size > 256:
+            return RedirectResponse(url=stored_image, headers={'Cache-Control': 'public, max-age=604800'})
+
+    # Cache the image_url saved with the actual catalogue row.
+    image_url = stored_image if stored_image.startswith(('https://', 'http://')) else ''
+    if image_url:
+        local = await cache_skin_image(image_url, resolved_name)
+        if local.startswith('/static/'):
+            try:
+                async with aiosqlite.connect(DB_PATH) as con:
+                    await con.execute(
+                        'UPDATE upgrade_catalog SET image_url=? WHERE market_hash_name=?',
+                        (local, resolved_name)
+                    )
+                    await con.commit()
+            except Exception:
+                pass
+            return RedirectResponse(url=local, headers={'Cache-Control': 'public, max-age=604800'})
+    else:
+        image_url = await get_catalog_image(resolved_name)
+        if image_url.startswith('/static/'):
+            return RedirectResponse(url=image_url, headers={'Cache-Control': 'public, max-age=604800'})
+
+    # If local caching failed, stream the original image bytes from the server.
+    # This avoids sending Telegram WebView to a CDN that may reject hotlinking.
     if not image_url:
         timeout = aiohttp.ClientTimeout(total=18, connect=6, sock_read=12)
         async with aiohttp.ClientSession(timeout=timeout, headers={
@@ -2562,11 +2594,8 @@ async def skin_image_proxy(name: str):
         }) as session:
             image_url = await fetch_steam_image(session, resolved_name)
     if not image_url:
-        raise HTTPException(404, 'Изображение предмета пока не найдено')
+        raise HTTPException(404, 'Для этого скина не найден URL изображения в каталоге')
 
-    local = await cache_skin_image(image_url, resolved_name)
-    if local.startswith('/static/'):
-        return RedirectResponse(url=local, headers={'Cache-Control': 'public, max-age=86400'})
     timeout = aiohttp.ClientTimeout(total=18, connect=6, sock_read=12)
     try:
         async with aiohttp.ClientSession(timeout=timeout, headers={
@@ -2578,13 +2607,14 @@ async def skin_image_proxy(name: str):
                 content_type = (resp.headers.get('Content-Type') or '').split(';')[0].strip().lower()
                 body = await resp.read()
                 if resp.status != 200 or not content_type.startswith('image/') or not (256 <= len(body) <= 5*1024*1024):
-                    raise HTTPException(404, 'Изображение предмета пока недоступно')
+                    raise HTTPException(404, 'Сервер источника не вернул изображение скина')
                 return Response(content=body, media_type=content_type,
                     headers={'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff'})
     except HTTPException:
         raise
-    except Exception:
-        raise HTTPException(404, 'Не удалось загрузить изображение предмета')
+    except Exception as exc:
+        print(f'[JAKONI] skin image proxy failed for {resolved_name}: {type(exc).__name__}')
+        raise HTTPException(404, 'Не удалось получить изображение скина')
 
 
 @app.get('/api/cases')
@@ -8243,8 +8273,8 @@ async def process_star_pre_checkout(query):
 
 
 async def _premium_daily_case_pool(kind: str):
-    """Eight real CS2 skins for a subscription case, with fixed catalogue prices."""
-    lo, hi = (1000, 1400) if kind == 'premium' else (1500, 2500)
+    """Real CS2 skins for a subscription random drop: exactly 10 or 20 crystals."""
+    lo, hi = (1000, 1000) if kind == 'premium' else (2000, 2000)
     async with aiosqlite.connect(DB_PATH) as con:
         cur = await con.execute("""
             SELECT market_hash_name,display_name,image_url,price_cents
@@ -8260,7 +8290,7 @@ async def _premium_daily_case_pool(kind: str):
         """, (lo, hi))
         rows = await cur.fetchall()
     if not rows:
-        raise HTTPException(503, f'В каталоге пока нет скинов в диапазоне {lo/100:.0f}–{hi/100:.0f} 🌑')
+        raise HTTPException(503, f'В каталоге пока нет скинов стоимостью {lo/100:.0f} кристаллов')
     result = []
     for market_name, display_name, image_url, price in rows:
         # Use the same-origin proxy for every item in Telegram WebView.
@@ -8273,12 +8303,12 @@ async def _premium_daily_case_pool(kind: str):
 @app.get('/api/features/daily-case/catalog')
 async def premium_daily_case_catalog(kind: str='premium', user=Depends(authorized_user)):
     uid=int(user['id']); now=time.time()
-    if kind not in ('premium','premium_plus'): raise HTTPException(400,'Неизвестный ежедневный кейс')
+    if kind not in ('premium','premium_plus'): raise HTTPException(400,'Неизвестный ежедневный дроп')
     async with aiosqlite.connect(DB_PATH) as con:
         await ensure_feature_schema(con)
         cur=await con.execute('SELECT tier,expires_at FROM app_subscriptions WHERE user_id=?',(uid,)); sub=await cur.fetchone()
         if not sub or float(sub[1])<=now or (kind=='premium_plus' and sub[0]!='premium_plus'):
-            raise HTTPException(403,'Для этого кейса нужна активная подписка')
+            raise HTTPException(403,'Для этого дропа нужна активная подписка')
         cur=await con.execute('SELECT claimed_at FROM app_feature_daily_claims WHERE user_id=? AND claim_type=? ORDER BY claimed_at DESC LIMIT 1',(uid,kind)); old=await cur.fetchone()
         remaining=max(0,int(86400-(now-float(old[0])))) if old else 0
     rows = await _premium_daily_case_pool(kind)
@@ -8296,7 +8326,7 @@ async def premium_daily_case_catalog(kind: str='premium', user=Depends(authorize
 @app.post('/api/features/daily-case/claim')
 async def claim_premium_daily_case(payload: dict = None, user=Depends(authorized_user)):
     uid=int(user['id']); kind=str((payload or {}).get('kind','premium'))
-    if kind not in ('premium','premium_plus'): raise HTTPException(400,'Неизвестный ежедневный кейс')
+    if kind not in ('premium','premium_plus'): raise HTTPException(400,'Неизвестный ежедневный дроп')
     # Draw only from the same eight real items shown in the roulette.
     pool = await _premium_daily_case_pool(kind)
     item = random.choice(pool)
@@ -8305,13 +8335,13 @@ async def claim_premium_daily_case(payload: dict = None, user=Depends(authorized
         await ensure_feature_schema(con); await con.commit(); await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute('SELECT tier,expires_at FROM app_subscriptions WHERE user_id=?',(uid,)); sub=await cur.fetchone()
         if not sub or float(sub[1])<=now or (kind=='premium_plus' and sub[0]!='premium_plus'):
-            await con.rollback(); raise HTTPException(403,'Для этого кейса нужна активная подписка')
+            await con.rollback(); raise HTTPException(403,'Для этого дропа нужна активная подписка')
         cur=await con.execute('SELECT claimed_at FROM app_feature_daily_claims WHERE user_id=? AND claim_type=? ORDER BY claimed_at DESC LIMIT 1',(uid,kind))
         previous=await cur.fetchone()
         if previous and now-float(previous[0])<86400:
             remaining=max(1,int(86400-(now-float(previous[0]))))
             await con.rollback()
-            raise HTTPException(409, 'Следующий кейс будет доступен через '+str(remaining)+' секунд')
+            raise HTTPException(409, 'Следующий дроп будет доступен через '+str(remaining)+' секунд')
         market_name, display_name, image, value = item
         cur=await con.execute('INSERT INTO user_inventory(user_id,item_name,item_image,value_cents,status,source) VALUES(?,?,?,?,?,?)',(uid,market_name,image,value,'available','daily_'+kind+'_subscription'))
         item_id=cur.lastrowid
