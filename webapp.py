@@ -150,13 +150,18 @@ WITHDRAW_DAILY_LIMIT = 3
 
 # Stable free-case snapshots: populated once from the real CS2 upgrade catalogue.
 _FREE_CASE_SNAPSHOT = None
+_FREE_CASE_META = {}
 _FREE_CASE_SNAPSHOT_LOCK = asyncio.Lock()
 # Farm-case rare drop schedule is persisted per user in SQLite (not process memory).
 
 async def ensure_free_case_catalog():
-    # The free-case pools are built from real LIS-SKINS rows in the 10–18 crystal band.
-    # Require an image URL in the same row so names, rewards and artwork stay aligned.
-    global _FREE_CASE_SNAPSHOT
+    """Build fresh free-case pools from real LIS-SKINS rows and resolve artwork.
+
+    The previous implementation always took the first ten rows ordered by price
+    and relied on a later image proxy lookup. That made the catalogue look frozen
+    and left cards without artwork when a database URL was stale or empty.
+    """
+    global _FREE_CASE_SNAPSHOT, _FREE_CASE_META
     if _FREE_CASE_SNAPSHOT is not None:
         PROMO_FREE_CASE['items'], DAILY_FREE_CASE['items'] = _FREE_CASE_SNAPSHOT
         return
@@ -164,39 +169,73 @@ async def ensure_free_case_catalog():
         if _FREE_CASE_SNAPSHOT is not None:
             PROMO_FREE_CASE['items'], DAILY_FREE_CASE['items'] = _FREE_CASE_SNAPSHOT
             return
+
         async with aiosqlite.connect(DB_PATH) as con:
             cur = await con.execute("""
                 SELECT market_hash_name, display_name, image_url, price_cents
                 FROM upgrade_catalog
                 WHERE price_cents BETWEEN 1000 AND 1800
-                  AND TRIM(COALESCE(image_url,''))<>''
                   AND market_hash_name LIKE '% | %'
                   AND market_hash_name NOT LIKE 'DOTA2::%'
                   AND market_hash_name NOT LIKE 'Sticker |%'
                   AND market_hash_name NOT LIKE 'Graffiti |%'
                   AND market_hash_name NOT LIKE 'Patch |%'
-                ORDER BY price_cents DESC, market_hash_name COLLATE NOCASE ASC
+                  AND market_hash_name NOT LIKE 'StatTrak%'
+                  AND market_hash_name NOT LIKE 'Souvenir%'
+                ORDER BY RANDOM()
             """)
             rows = await cur.fetchall()
-        clean=[]; seen=set()
+
+        clean = []
+        seen = set()
+        meta = {}
+        wear_suffix = re.compile(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', re.I)
+        # Resolve only as many rows as needed. Successful images are cached under
+        # /static/skins, so normal page loads never repeat external requests.
         for row in rows:
-            name=str(row[0] or '').strip(); display=str(row[1] or name).strip()
-            image=str(row[2] or '').strip(); price=int(row[3] or 0)
-            if not name or name in seen or not image or not 1000 <= price <= 1800:
+            market_name = str(row[0] or '').strip()
+            if not market_name or market_name in seen:
                 continue
-            seen.add(name); clean.append((name,display,image,price))
-        if len(clean)<10:
-            raise HTTPException(503,'Для бесплатных кейсов пока загружено меньше 10 реальных скинов с картинками в диапазоне 10–18 кристаллов')
-        def make_items(excluded):
-            candidates=[r for r in clean if r[0] not in excluded]
-            if len(candidates)<10: candidates=list(clean)
-            return [(name,'Skin',price,price) for name,_display,_image,price in candidates[:10]]
-        daily=make_items(set())
-        promo=make_items({x[0] for x in daily})
-        if len(daily)!=10 or len(promo)!=10:
-            raise HTTPException(503,'Не удалось собрать каталог бесплатных кейсов')
-        _FREE_CASE_SNAPSHOT=(promo,daily)
-        PROMO_FREE_CASE['items'],DAILY_FREE_CASE['items']=_FREE_CASE_SNAPSHOT
+            price = int(row[3] or 0)
+            if not 1000 <= price <= 1800:
+                continue
+            display = str(row[1] or market_name).strip()
+            display = wear_suffix.sub('', display)
+            image = str(row[2] or '').strip()
+            if image.startswith('/static/'):
+                local_path = WEB_DIR / image.removeprefix('/static/')
+                if not local_path.is_file() or local_path.stat().st_size <= 256:
+                    image = ''
+            if image.startswith(('https://', 'http://')):
+                image = await cache_skin_image(image, market_name) or image
+            if not image:
+                try:
+                    image = await get_catalog_image(market_name)
+                except Exception as exc:
+                    print(f'[JAKONI] free-case image resolve failed for {market_name}: {type(exc).__name__}')
+                    image = ''
+            if not image or not image.startswith(('https://', 'http://', '/static/')):
+                continue
+            seen.add(market_name)
+            clean.append((market_name, display, image, price))
+            meta[market_name] = {'display_name': display, 'image_url': image, 'price_cents': price}
+            if len(clean) >= 20:
+                break
+
+        if len(clean) < 10:
+            raise HTTPException(503, 'В LIS-SKINS каталоге не найдено 10 скинов 10–18 кристаллов с рабочими изображениями')
+
+        def make_items(pool):
+            return [(name, 'Skin', price, price) for name, _display, _image, price in pool]
+
+        # Prefer separate sets for the two free cases; if the catalogue only has
+        # ten usable records, both cases safely share the same verified pool.
+        daily_rows = clean[:10]
+        promo_rows = clean[10:20] if len(clean) >= 20 else clean[:10]
+        _FREE_CASE_META = meta
+        _FREE_CASE_SNAPSHOT = (make_items(promo_rows), make_items(daily_rows))
+        PROMO_FREE_CASE['items'], DAILY_FREE_CASE['items'] = _FREE_CASE_SNAPSHOT
+        print(f'[JAKONI] Free-case catalogue refreshed: {len(clean)} unique skins with resolved images (10–18 crystals).')
 
 
 def case_item_weights(case):
@@ -2710,13 +2749,15 @@ async def case_detail(
     # external market is slow or unavailable.
     records = []
     free_display_names = {}
+    free_images = {}
     if case['id'] in ('promo_free', 'daily_free'):
         names = [str(item[0]) for item in case['items']]
-        if names:
-            placeholders = ','.join('?' for _ in names)
-            async with aiosqlite.connect(DB_PATH) as con:
-                cur = await con.execute(f'SELECT market_hash_name,display_name FROM upgrade_catalog WHERE market_hash_name IN ({placeholders})', names)
-                free_display_names = {str(r[0]):str(r[1] or r[0]) for r in await cur.fetchall()}
+        for market_name in names:
+            cached = _FREE_CASE_META.get(market_name) or {}
+            if cached.get('display_name'):
+                free_display_names[market_name] = cached['display_name']
+            if cached.get('image_url'):
+                free_images[market_name] = cached['image_url']
     for item in case['items']:
         name = str(item[0])
         records.append({
@@ -2724,7 +2765,7 @@ async def case_detail(
             # The actual catalogue display name is used; the exact market hash stays attached for image lookup.
             'display_name': (free_display_names.get(name) or re.sub(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', name, flags=re.IGNORECASE)
                              if case['id'] in ('promo_free', 'daily_free') else name),
-            'image_url': ('/api/skin-image?name=' + quote(name, safe='')),
+            'image_url': (free_images.get(name) or '/api/skin-image?name=' + quote(name, safe='')),
             'price_cents': fallback_value(item),
             'price_text': 'LIS-SKINS fixed RUB v6',
             'price_source': 'lis_skins_fixed_rub'
