@@ -3211,7 +3211,7 @@ async function selectCase(id) {
         if (isPromo) {
             openBtn.insertAdjacentHTML('beforebegin', `<div class="promo-open-box"><input id="promoCodeInput" class="trade-input" placeholder="ВВЕДИ ПРОМОКОД" maxlength="64"><div class="muted" style="font-size:10px;margin-top:6px">Промокод выдаёт случайный предмет из этого кейса.</div></div>`);
         }
-        document.getElementById('caseItems').innerHTML = caseItems.map(x => `<div class="item-card">${imageHtml('/api/skin-image?name='+encodeURIComponent(x.name), x.name)}<b>${escapeHtml(x.display_name || x.name)}</b><small>${crystalAmount(x.price_cents)}</small></div>`).join('');
+        document.getElementById('caseItems').innerHTML = caseItems.map(x => `<div class="item-card">${imageHtml(x.image_url || (API_BASE + '/api/skin-image?name='+encodeURIComponent(x.name)), x.name)}<b>${escapeHtml(x.display_name || x.name)}</b><small>${crystalAmount(x.price_cents)}</small></div>`).join('');
         setOpenCount(1);
         showPage('case');
         requestAnimationFrame(() => createRoulette(caseItems));
