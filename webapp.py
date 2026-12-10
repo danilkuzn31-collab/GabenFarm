@@ -81,7 +81,7 @@ PROMO_FREE_CASE = {'id': 'promo_free',
  'emoji': '🎁',
  'price': 0,
  'lo': 1000,
- 'hi': 1500,
+ 'hi': 1800,
  'color': '#b12cff',
  'case_market_name': 'Operation Broken Fang Case',
  'items': []}
@@ -92,7 +92,7 @@ DAILY_FREE_CASE = {'id': 'daily_free',
  'emoji': '🎉',
  'price': 0,
  'lo': 1000,
- 'hi': 1500,
+ 'hi': 1800,
  'color': '#35d6a2',
  'case_market_name': 'Snakebite Case',
  'items': []}
@@ -154,76 +154,49 @@ _FREE_CASE_SNAPSHOT_LOCK = asyncio.Lock()
 # Farm-case rare drop schedule is persisted per user in SQLite (not process memory).
 
 async def ensure_free_case_catalog():
-    """Build two independent pools of ten real CS2 skins priced 10–15 🌑.
-
-    Low-price case rewards remain in upgrade_catalog but are excluded from the
-    upgrade target selector, which continues to start at 25 🌑.
-    """
+    # The free-case pools are built from real LIS-SKINS rows in the 10–18 crystal band.
+    # Require an image URL in the same row so names, rewards and artwork stay aligned.
     global _FREE_CASE_SNAPSHOT
     if _FREE_CASE_SNAPSHOT is not None:
         PROMO_FREE_CASE['items'], DAILY_FREE_CASE['items'] = _FREE_CASE_SNAPSHOT
         return
-
     async with _FREE_CASE_SNAPSHOT_LOCK:
         if _FREE_CASE_SNAPSHOT is not None:
             PROMO_FREE_CASE['items'], DAILY_FREE_CASE['items'] = _FREE_CASE_SNAPSHOT
             return
-
         async with aiosqlite.connect(DB_PATH) as con:
             cur = await con.execute("""
-                SELECT market_hash_name, display_name, price_cents
+                SELECT market_hash_name, display_name, image_url, price_cents
                 FROM upgrade_catalog
-                WHERE price_cents BETWEEN 1000 AND 1500
+                WHERE price_cents BETWEEN 1000 AND 1800
+                  AND TRIM(COALESCE(image_url,''))<>''
                   AND market_hash_name LIKE '% | %'
                   AND market_hash_name NOT LIKE 'DOTA2::%'
                   AND market_hash_name NOT LIKE 'Sticker |%'
                   AND market_hash_name NOT LIKE 'Graffiti |%'
                   AND market_hash_name NOT LIKE 'Patch |%'
-                ORDER BY price_cents ASC, market_hash_name COLLATE NOCASE ASC
+                ORDER BY price_cents DESC, market_hash_name COLLATE NOCASE ASC
             """)
             rows = await cur.fetchall()
-
-        clean_rows = []
-        seen_names = set()
+        clean=[]; seen=set()
         for row in rows:
-            market_name = str(row[0] or '').strip()
-            price = int(row[2] or 0)
-            if not market_name or market_name in seen_names or not 1000 <= price <= 1500:
+            name=str(row[0] or '').strip(); display=str(row[1] or name).strip()
+            image=str(row[2] or '').strip(); price=int(row[3] or 0)
+            if not name or name in seen or not image or not 1000 <= price <= 1800:
                 continue
-            seen_names.add(market_name)
-            clean_rows.append((market_name, str(row[1] or market_name), price))
-
-        # A fallback from the existing case snapshot is allowed only when it
-        # contains real skins already priced inside the requested 10–15 band.
-        if len(clean_rows) < 10:
-            for source_case in CASES:
-                for source_item in source_case.get('items', []):
-                    market_name, category, low_value, high_value = source_item[:4]
-                    market_name = str(market_name).strip()
-                    price = int(low_value or 0)
-                    if (1000 <= price <= 1500 and ' | ' in market_name
-                            and category not in ('Sticker', 'Graffiti')
-                            and market_name not in seen_names):
-                        seen_names.add(market_name)
-                        clean_rows.append((market_name, market_name, price))
-
-        if len(clean_rows) < 10:
-            raise HTTPException(503, 'Для бесплатных кейсов пока загружено меньше 10 реальных скинов в диапазоне 10–15 🌑')
-
+            seen.add(name); clean.append((name,display,image,price))
+        if len(clean)<10:
+            raise HTTPException(503,'Для бесплатных кейсов пока загружено меньше 10 реальных скинов с картинками в диапазоне 10–18 кристаллов')
         def make_items(excluded):
-            candidates = [r for r in clean_rows if r[0] not in excluded]
-            if len(candidates) < 10:
-                # The two cases may share rewards if fewer than twenty
-                # qualifying skins exist; each case still has ten unique items.
-                candidates = list(clean_rows)
-            return [(name, 'Skin', price, price) for name, _display, price in candidates[:10]]
-
-        daily = make_items(set())
-        promo = make_items({x[0] for x in daily})
-        if len(daily) != 10 or len(promo) != 10:
-            raise HTTPException(503, 'Не удалось собрать по 10 разных скинов для бесплатных кейсов')
-        _FREE_CASE_SNAPSHOT = (promo, daily)
-        PROMO_FREE_CASE['items'], DAILY_FREE_CASE['items'] = _FREE_CASE_SNAPSHOT
+            candidates=[r for r in clean if r[0] not in excluded]
+            if len(candidates)<10: candidates=list(clean)
+            return [(name,'Skin',price,price) for name,_display,_image,price in candidates[:10]]
+        daily=make_items(set())
+        promo=make_items({x[0] for x in daily})
+        if len(daily)!=10 or len(promo)!=10:
+            raise HTTPException(503,'Не удалось собрать каталог бесплатных кейсов')
+        _FREE_CASE_SNAPSHOT=(promo,daily)
+        PROMO_FREE_CASE['items'],DAILY_FREE_CASE['items']=_FREE_CASE_SNAPSHOT
 
 
 def case_item_weights(case):
@@ -691,6 +664,22 @@ async def get_catalog_image(hash_name):
     if not raw_name:
         return ''
 
+    try:
+        async with aiosqlite.connect(DB_PATH) as con:
+            cur = await con.execute('SELECT image_url FROM upgrade_catalog WHERE market_hash_name=? LIMIT 1', (raw_name,))
+            image_row = await cur.fetchone()
+        stored = str(image_row[0] or '').strip() if image_row else ''
+        if stored.startswith('/static/'):
+            local_path = WEB_DIR / stored.removeprefix('/static/')
+            if local_path.is_file() and local_path.stat().st_size > 256:
+                return stored
+        if stored.startswith(('https://','http://')):
+            local = await cache_skin_image(stored, raw_name)
+            if local:
+                return local
+    except Exception as exc:
+        print(f'[JAKONI] catalogue image lookup failed for {raw_name}: {type(exc).__name__}')
+
     images = await load_image_catalog()
     key = normalize_item_name(raw_name)
     image = images.get(key, '')
@@ -924,6 +913,7 @@ async def startup():
                 updated_by INTEGER NOT NULL DEFAULT 0
             )
         ''')
+        await con.execute("""CREATE TABLE IF NOT EXISTS app_withdrawal_blocks (user_id INTEGER PRIMARY KEY, reason TEXT NOT NULL DEFAULT '', blocked INTEGER NOT NULL DEFAULT 1, updated_at REAL NOT NULL, updated_by INTEGER NOT NULL DEFAULT 0)""")
 
         await con.execute('''
             CREATE TABLE IF NOT EXISTS app_broadcasts (
@@ -2634,14 +2624,14 @@ async def cases(user=Depends(authorized_user)):
     except HTTPException as exc:
         free_catalog_ready = False
         print(f'[JAKONI] Free case catalogue is not ready yet: {exc.detail}')
-        # Keep free-case values inside the agreed 4–15 🌑 range even when the
+        # Keep free-case values inside the requested 10–18 crystal range even when the
         # external catalogue is temporarily unavailable.
         for free_case in (PROMO_FREE_CASE, DAILY_FREE_CASE):
             safe_items = []
             for item in free_case.get('items', []):
                 name, category = item[0], item[1]
-                low = max(1000, min(1500, int(item[2])))
-                high = max(1000, min(1500, int(item[3])))
+                low = max(1000, min(1800, int(item[2])))
+                high = max(1000, min(1800, int(item[3])))
                 safe_items.append((name, category, low, max(low, high)))
             free_case['items'] = safe_items
     # The storefront uses real CS case artwork from Steam's public market pages.
@@ -2719,13 +2709,20 @@ async def case_detail(
     # call Steam/Market.CSGO here: the case page must render even when an
     # external market is slow or unavailable.
     records = []
+    free_display_names = {}
+    if case['id'] in ('promo_free', 'daily_free'):
+        names = [str(item[0]) for item in case['items']]
+        if names:
+            placeholders = ','.join('?' for _ in names)
+            async with aiosqlite.connect(DB_PATH) as con:
+                cur = await con.execute(f'SELECT market_hash_name,display_name FROM upgrade_catalog WHERE market_hash_name IN ({placeholders})', names)
+                free_display_names = {str(r[0]):str(r[1] or r[0]) for r in await cur.fetchall()}
     for item in case['items']:
         name = str(item[0])
         records.append({
             'name': name,
-            # Wear remains in the exact market hash used for image lookup,
-            # but is omitted from the label shown in free-case cards.
-            'display_name': (re.sub(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', name, flags=re.IGNORECASE)
+            # The actual catalogue display name is used; the exact market hash stays attached for image lookup.
+            'display_name': (free_display_names.get(name) or re.sub(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', name, flags=re.IGNORECASE)
                              if case['id'] in ('promo_free', 'daily_free') else name),
             'image_url': ('/api/skin-image?name=' + quote(name, safe='')),
             'price_cents': fallback_value(item),
@@ -2935,7 +2932,7 @@ async def inventory(user=Depends(authorized_user)):
                 status,
                 created_at
             FROM user_inventory
-            WHERE user_id=? AND status IN ('available','withdraw_requested','withdraw_processing','trade_accepted')
+            WHERE user_id=? AND status IN ('available','withdraw_requested','withdraw_processing','withdraw_review','trade_accepted')
             ORDER BY id DESC
             LIMIT 100
             ''',
@@ -4313,6 +4310,18 @@ async def ensure_market_withdrawals_schema(con):
         await con.execute("ALTER TABLE market_withdrawals ADD COLUMN delivered_hash_name TEXT NOT NULL DEFAULT ''")
     if 'api_key_slot' not in columns:
         await con.execute("ALTER TABLE market_withdrawals ADD COLUMN api_key_slot INTEGER NOT NULL DEFAULT 0")
+    for column, definition in (
+        ('review_reason', "TEXT NOT NULL DEFAULT ''"),
+        ('matched_accounts_json', "TEXT NOT NULL DEFAULT '[]'"),
+        ('reviewed_by', 'INTEGER NOT NULL DEFAULT 0'),
+        ('reviewed_at', 'REAL NOT NULL DEFAULT 0'),
+    ):
+        if column not in columns:
+            await con.execute(f'ALTER TABLE market_withdrawals ADD COLUMN {column} {definition}')
+    await con.execute("""CREATE TABLE IF NOT EXISTS app_withdrawal_blocks (
+        user_id INTEGER PRIMARY KEY, reason TEXT NOT NULL DEFAULT '', blocked INTEGER NOT NULL DEFAULT 1,
+        updated_at REAL NOT NULL, updated_by INTEGER NOT NULL DEFAULT 0
+    )""")
 
 
 async def find_market_offers(hash_name: str, api_key: str = ''):
@@ -4485,6 +4494,29 @@ async def refresh_market_withdrawal(con, row):
     return new_status
 
 
+async def assess_withdrawal_risk(con, user_id: int, trade_url: str):
+    linked=set(); reasons=[]; now=time.time()
+    cur=await con.execute('SELECT device_hash FROM app_device_sessions WHERE user_id=? ORDER BY last_seen_at DESC LIMIT 1',(user_id,))
+    device=await cur.fetchone()
+    if device and device[0]:
+        cur=await con.execute('SELECT DISTINCT user_id FROM app_device_sessions WHERE device_hash=? AND last_seen_at>=? AND user_id<>?',(device[0],now-30*86400,user_id))
+        ids={int(x[0]) for x in await cur.fetchall()}
+        if ids: linked.update(ids); reasons.append('Совпадает идентификатор устройства')
+    if trade_url:
+        cur=await con.execute('SELECT user_id FROM user_settings WHERE steam_trade_url=? AND user_id<>?',(trade_url,user_id))
+        ids={int(x[0]) for x in await cur.fetchall()}
+        if ids: linked.update(ids); reasons.append('Одинаковая Steam Trade URL у нескольких аккаунтов')
+    cur=await con.execute('SELECT COUNT(*) FROM market_withdrawals WHERE user_id=? AND created_at>=?',(user_id,now-60))
+    if int((await cur.fetchone())[0] or 0): reasons.append('Повторные заявки на вывод за короткий интервал')
+    cur=await con.execute("SELECT matched_accounts_json FROM app_security_flags WHERE user_id=? AND status='review'",(user_id,))
+    for row in await cur.fetchall():
+        try: linked.update(int(x) for x in json.loads(row[0] or '[]') if int(x)!=user_id)
+        except Exception: pass
+    cur=await con.execute('SELECT status FROM app_account_security WHERE user_id=?',(user_id,))
+    status=await cur.fetchone()
+    if status and status[0]=='review': reasons.append('Аккаунт уже находится на антифрод-проверке')
+    return sorted(linked),reasons
+
 @app.post('/api/withdraw')
 async def withdraw(payload: dict, user=Depends(authorized_user)):
     uid = int(user['id']); item_id = int(payload.get('item_id', 0)); now_ts = time.time()
@@ -4496,7 +4528,7 @@ async def withdraw(payload: dict, user=Depends(authorized_user)):
         await ensure_market_withdrawals_schema(con)
         # Лимит считаем по реально запущенным операциям за скользящие 24 часа.
         # Подтверждённые отказы (failed) не расходуют попытку; pending/processing/sent расходуют.
-        cur = await con.execute("SELECT COUNT(*), MIN(created_at) FROM market_withdrawals WHERE user_id=? AND created_at>=? AND status IN ('processing','pending','sent')", (uid, now_ts-WITHDRAW_COOLDOWN_SECONDS))
+        cur = await con.execute("SELECT COUNT(*), MIN(created_at) FROM market_withdrawals WHERE user_id=? AND created_at>=? AND status IN ('processing','pending','sent','review')", (uid, now_ts-WITHDRAW_COOLDOWN_SECONDS))
         daily_count, oldest_active = await cur.fetchone()
         if int(daily_count or 0) >= WITHDRAW_DAILY_LIMIT:
             remain = max(0, int(WITHDRAW_COOLDOWN_SECONDS - (now_ts - float(oldest_active or now_ts))))
@@ -4505,22 +4537,34 @@ async def withdraw(payload: dict, user=Depends(authorized_user)):
         cur = await con.execute('SELECT steam_trade_url FROM user_settings WHERE user_id=?', (uid,)); setting = await cur.fetchone()
         if not setting or not setting[0]:
             await con.rollback(); raise HTTPException(400, 'Сначала сохрани Steam Trade URL в инвентаре.')
-        partner, token = parse_steam_trade_url(setting[0])
+        trade_url=str(setting[0]); partner,token=parse_steam_trade_url(trade_url)
+        cur=await con.execute('SELECT blocked FROM app_withdrawal_blocks WHERE user_id=?',(uid,)); blocked=await cur.fetchone()
+        if blocked and int(blocked[0] or 0):
+            await con.rollback(); raise HTTPException(403,'Выводы этого аккаунта временно заблокированы администратором.')
         cur = await con.execute('SELECT item_name,status,value_cents FROM user_inventory WHERE id=? AND user_id=?', (item_id, uid)); item = await cur.fetchone()
         if not item or item[1] != 'available':
             await con.rollback(); raise HTTPException(404, 'Предмет недоступен для вывода.')
         if int(item[2] or 0) < WITHDRAW_MIN_VALUE_CENTS:
             await con.rollback(); raise HTTPException(400, 'Минимальная стоимость предмета для вывода — 30 🌑.')
-        custom_id = 'jakoni_' + secrets.token_hex(16)
-        cur = await con.execute("UPDATE user_inventory SET status='withdraw_processing' WHERE id=? AND user_id=? AND status='available'", (item_id, uid))
-        if cur.rowcount != 1:
-            await con.rollback(); raise HTTPException(409, 'Предмет уже обрабатывается.')
-        await con.execute("INSERT INTO market_withdrawals(custom_id,item_id,user_id,hash_name,status,created_at,updated_at,api_key_slot) VALUES(?,?,?,?,?,?,?,?)", (custom_id,item_id,uid,item[0],'processing',now_ts,now_ts,api_key_slot))
+        linked_ids,risk_reasons=await assess_withdrawal_risk(con,uid,trade_url)
+        needs_review=bool(linked_ids or risk_reasons)
+        custom_id='jakoni_'+secrets.token_hex(16)
+        inventory_status='withdraw_review' if needs_review else 'withdraw_processing'
+        market_status='review' if needs_review else 'processing'
+        cur=await con.execute("UPDATE user_inventory SET status=? WHERE id=? AND user_id=? AND status='available'",(inventory_status,item_id,uid))
+        if cur.rowcount!=1:
+            await con.rollback(); raise HTTPException(409,'Предмет уже обрабатывается.')
+        await con.execute("""INSERT INTO market_withdrawals(custom_id,item_id,user_id,hash_name,status,created_at,updated_at,api_key_slot,review_reason,matched_accounts_json)
+            VALUES(?,?,?,?,?,?,?,?,?,?)""",(custom_id,item_id,uid,item[0],market_status,now_ts,now_ts,api_key_slot,'; '.join(risk_reasons),json.dumps(linked_ids)))
         await con.execute('INSERT INTO withdraw_limits(user_id,last_requested_at) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET last_requested_at=excluded.last_requested_at',(uid,now_ts))
+        if needs_review:
+            await ensure_admin_audit_schema(con)
+            await con.execute('INSERT INTO app_admin_audit(admin_id,action,target_user_id,details,created_at) VALUES(?,?,?,?,?)',(0,'withdrawal_flagged',uid,f'item={item[0]}; linked_accounts={json.dumps(linked_ids)}; reasons={"; ".join(risk_reasons)}',now_ts))
         await con.commit()
 
-    # Queue: no more than two full withdrawal workflows use Market.CSGO at once.
-    # Other requests wait here; their item is already marked as processing in DB.
+    if needs_review:
+        return {'ok':True,'status':'review','message':'Заявка на вывод отправлена на дополнительную проверку. Предмет временно зарезервирован в инвентаре.'}
+
     try:
         async with _market_withdraw_semaphore:
             return await _process_market_withdrawal(
@@ -5021,13 +5065,16 @@ async def admin_search_users(q: str = '', limit: int = 10, offset: int = 0, user
 async def admin_user_detail(user_id:int,user=Depends(authorized_user)):
     require_admin(user)
     async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_market_withdrawals_schema(con)
         con.row_factory = aiosqlite.Row
         cur = await con.execute('''SELECT u.user_id,u.username,u.first_name,u.balance_cents,u.total_earned_cents,
             u.is_active,u.created_at,u.referrer_id,COALESCE(p.display_name,'') display_name,
             COALESCE(p.last_seen_at,0) last_seen_at,COALESCE(sec.status,'') security_status,
-            COALESCE(sec.reason,'') security_reason FROM users u
+            COALESCE(sec.reason,'') security_reason,COALESCE(wb.blocked,0) withdrawal_blocked,
+            COALESCE(wb.reason,'') withdrawal_block_reason FROM users u
             LEFT JOIN app_user_profiles p ON p.user_id=u.user_id
-            LEFT JOIN app_account_security sec ON sec.user_id=u.user_id WHERE u.user_id=?''',(user_id,))
+            LEFT JOIN app_account_security sec ON sec.user_id=u.user_id
+            LEFT JOIN app_withdrawal_blocks wb ON wb.user_id=u.user_id WHERE u.user_id=?''',(user_id,))
         row = await cur.fetchone()
         if not row: raise HTTPException(404,'Пользователь не найден')
         cur = await con.execute('SELECT amount_cents,reason,created_at FROM ledger WHERE user_id=? ORDER BY id DESC LIMIT 20',(user_id,))
@@ -5108,6 +5155,100 @@ async def ensure_app_star_promo_schema(con):
         amount_cents INTEGER NOT NULL, redeemed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY(promo_id,user_id))""")
     await con.commit()
+
+
+@app.get('/api/admin/withdrawal-reviews')
+async def admin_withdrawal_reviews(user=Depends(authorized_user)):
+    require_admin(user)
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_market_withdrawals_schema(con)
+        cur=await con.execute("""SELECT w.id,w.custom_id,w.item_id,w.user_id,w.hash_name,w.review_reason,w.matched_accounts_json,w.created_at,
+            COALESCE(NULLIF(p.display_name,''),NULLIF(u.first_name,''),'Игрок'),COALESCE(u.username,''),COALESCE(i.item_image,''),COALESCE(i.value_cents,0)
+            FROM market_withdrawals w LEFT JOIN users u ON u.user_id=w.user_id
+            LEFT JOIN app_user_profiles p ON p.user_id=w.user_id
+            LEFT JOIN user_inventory i ON i.id=w.item_id AND i.user_id=w.user_id
+            WHERE w.status='review' ORDER BY w.created_at ASC LIMIT 100""")
+        rows=await cur.fetchall()
+    out=[]
+    for r in rows:
+        try: linked=json.loads(r[6] or '[]')
+        except Exception: linked=[]
+        out.append({'id':r[0],'custom_id':r[1],'item_id':r[2],'user_id':r[3],'item_name':r[4],'reasons':r[5],
+            'linked_accounts':linked,'created_at':r[7],'display_name':r[8],'username':r[9],'image':r[10],'value_cents':r[11]})
+    return {'items':out,'total':len(out)}
+
+
+@app.post('/api/admin/withdrawal-reviews/{withdrawal_id}/approve')
+async def admin_approve_withdrawal_review(withdrawal_id:int,user=Depends(authorized_user)):
+    require_admin(user)
+    async with aiosqlite.connect(DB_PATH) as con:
+        await con.execute('BEGIN IMMEDIATE'); await ensure_market_withdrawals_schema(con)
+        cur=await con.execute("SELECT custom_id,item_id,user_id,hash_name,api_key_slot,status FROM market_withdrawals WHERE id=?",(withdrawal_id,)); row=await cur.fetchone()
+        if not row or row[5]!='review':
+            await con.rollback(); raise HTTPException(404,'Заявка уже обработана или не найдена')
+        custom_id,item_id,uid,hash_name,slot,_=row
+        cur=await con.execute('SELECT blocked FROM app_withdrawal_blocks WHERE user_id=?',(uid,)); block=await cur.fetchone()
+        if block and int(block[0] or 0):
+            await con.rollback(); raise HTTPException(403,'Выводы пользователя заблокированы. Разблокируй их в управлении пользователями.')
+        cur=await con.execute('SELECT steam_trade_url FROM user_settings WHERE user_id=?',(uid,)); setting=await cur.fetchone()
+        if not setting or not setting[0]:
+            await con.rollback(); raise HTTPException(400,'У пользователя отсутствует Steam Trade URL')
+        partner,token=parse_steam_trade_url(setting[0])
+        cur=await con.execute('SELECT item_name,status,value_cents FROM user_inventory WHERE id=? AND user_id=?',(item_id,uid)); item=await cur.fetchone()
+        if not item or item[1]!='withdraw_review':
+            await con.rollback(); raise HTTPException(409,'Предмет больше не находится на проверке')
+        now=time.time()
+        await con.execute("UPDATE market_withdrawals SET status='processing',reviewed_by=?,reviewed_at=?,updated_at=? WHERE id=? AND status='review'",(int(user['id']),now,now,withdrawal_id))
+        await con.execute("UPDATE user_inventory SET status='withdraw_processing' WHERE id=? AND user_id=? AND status='withdraw_review'",(item_id,uid))
+        await ensure_admin_audit_schema(con)
+        await con.execute('INSERT INTO app_admin_audit(admin_id,action,target_user_id,details,created_at) VALUES(?,?,?,?,?)',(int(user['id']),'withdrawal_approved',uid,f'withdrawal={custom_id}; item={hash_name}',now))
+        await con.commit()
+    async with _market_withdraw_semaphore:
+        result=await _process_market_withdrawal(int(uid),int(item_id),item,str(custom_id),partner,token,int(slot or 0))
+    return {'ok':True,'result':result}
+
+
+@app.post('/api/admin/withdrawal-reviews/{withdrawal_id}/block')
+async def admin_block_withdrawal_review(withdrawal_id:int,payload:dict,user=Depends(authorized_user)):
+    require_admin(user)
+    reason=str((payload or {}).get('reason') or 'Подозрительная активность при выводе')[:300]
+    async with aiosqlite.connect(DB_PATH) as con:
+        await con.execute('BEGIN IMMEDIATE'); await ensure_market_withdrawals_schema(con)
+        cur=await con.execute("SELECT item_id,user_id,status FROM market_withdrawals WHERE id=?",(withdrawal_id,)); row=await cur.fetchone()
+        if not row or row[2]!='review':
+            await con.rollback(); raise HTTPException(404,'Заявка уже обработана или не найдена')
+        item_id,uid,_=row
+        if int(uid) in ADMIN_IDS:
+            await con.rollback(); raise HTTPException(400,'Нельзя блокировать выводы администратора')
+        now=time.time()
+        await con.execute("""INSERT INTO app_withdrawal_blocks(user_id,reason,blocked,updated_at,updated_by) VALUES(?,?,1,?,?)
+            ON CONFLICT(user_id) DO UPDATE SET reason=excluded.reason,blocked=1,updated_at=excluded.updated_at,updated_by=excluded.updated_by""",(uid,reason,now,int(user['id'])))
+        await con.execute("UPDATE market_withdrawals SET status='blocked',reviewed_by=?,reviewed_at=?,updated_at=? WHERE user_id=? AND status='review'",(int(user['id']),now,now,uid))
+        await con.execute("UPDATE user_inventory SET status='available' WHERE user_id=? AND status='withdraw_review'",(uid,))
+        await ensure_admin_audit_schema(con)
+        await con.execute('INSERT INTO app_admin_audit(admin_id,action,target_user_id,details,created_at) VALUES(?,?,?,?,?)',(int(user['id']),'withdrawals_blocked',uid,reason,now))
+        await con.commit()
+    return {'ok':True,'user_id':uid,'blocked':True}
+
+
+@app.post('/api/admin/users/{user_id}/withdrawal-block')
+async def admin_set_withdrawal_block(user_id:int,payload:dict,user=Depends(authorized_user)):
+    require_admin(user)
+    blocked=bool((payload or {}).get('blocked'))
+    reason=str((payload or {}).get('reason') or ('Блокировка выводов администратором' if blocked else 'Разблокировка выводов администратором'))[:300]
+    if blocked and user_id in ADMIN_IDS: raise HTTPException(400,'Нельзя блокировать выводы администратора')
+    now=time.time()
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_market_withdrawals_schema(con)
+        await con.execute("""INSERT INTO app_withdrawal_blocks(user_id,reason,blocked,updated_at,updated_by) VALUES(?,?,?,?,?)
+            ON CONFLICT(user_id) DO UPDATE SET reason=excluded.reason,blocked=excluded.blocked,updated_at=excluded.updated_at,updated_by=excluded.updated_by""",(user_id,reason,1 if blocked else 0,now,int(user['id'])))
+        if blocked:
+            await con.execute("UPDATE market_withdrawals SET status='blocked',reviewed_by=?,reviewed_at=?,updated_at=? WHERE user_id=? AND status='review'",(int(user['id']),now,now,user_id))
+            await con.execute("UPDATE user_inventory SET status='available' WHERE user_id=? AND status='withdraw_review'",(user_id,))
+        await ensure_admin_audit_schema(con)
+        await con.execute('INSERT INTO app_admin_audit(admin_id,action,target_user_id,details,created_at) VALUES(?,?,?,?,?)',(int(user['id']),'withdrawals_blocked' if blocked else 'withdrawals_unblocked',user_id,reason,now))
+        await con.commit()
+    return {'ok':True,'user_id':user_id,'blocked':blocked}
 
 
 @app.get('/api/admin/withdrawals')
@@ -8361,7 +8502,7 @@ async def claim_extra_free_case(user=Depends(authorized_user)):
         cur=await con.execute('SELECT claimed_at FROM app_free_case_claims WHERE user_id=?',(uid,)); old=await cur.fetchone()
         if old and now-float(old[0])<86400:
             await con.rollback(); raise HTTPException(429,'Бесплатный кейс ещё на перезарядке')
-        # Use the same restored 10–15 🌑 pool as the visible daily free case.
+        # Use the same 10–18 crystal pool as the visible daily free case.
         # The pool contains ten distinct CS2 skins; one is awarded per claim.
         await ensure_free_case_catalog()
         free_pool = DAILY_FREE_CASE.get('items') or []
@@ -8372,7 +8513,7 @@ async def claim_extra_free_case(user=Depends(authorized_user)):
         market_name = str(chosen[0])
         cur = await con.execute('''
             SELECT market_hash_name, display_name, image_url, price_cents
-            FROM upgrade_catalog WHERE market_hash_name=? AND price_cents BETWEEN 1000 AND 1500
+            FROM upgrade_catalog WHERE market_hash_name=? AND price_cents BETWEEN 1000 AND 1800
             LIMIT 1
         ''', (market_name,))
         item = await cur.fetchone()
