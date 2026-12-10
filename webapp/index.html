@@ -1524,7 +1524,6 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
 <div class="crash-auto-row crash-auto-row-v5"><label><input id="crashAutoEnabled" type="checkbox"><span>Автовывод</span></label><span class="crash-auto-caption">При множителе:</span><div class="crash-auto-input-wrap"><input id="crashAutoMultiplier" type="number" min="1.10" max="100" step="0.01" placeholder="2.00"><b>x</b></div></div>
 <button type="button" class="crash-place-main-btn" id="crashBetButton" onclick="placeCrashBet()">ПОСТАВИТЬ</button>
 <div class="crash-cashout-row"><button type="button" id="crashCashoutHalfButton" onclick="cashoutCrash(true)" disabled>ЗАБРАТЬ ПОЛОВИНУ</button><button type="button" id="crashCashoutButton" onclick="cashoutCrash(false)" disabled>ЗАБРАТЬ ВЫИГРЫШ</button></div></div>
-<div id="crashPlayersView"><div class="crash-players-head"><b>ИГРОКИ РАУНДА</b><span id="crashPlayers">0 игроков</span></div><div id="crashPlayersList" class="crash-players-list">Пока никто не поставил</div></div>
 
   <p class="crash-fair-note">Общий серверный раунд для всех игроков. Результат фиксируется сервером до начала игры; хеш seed доступен для проверки.</p>
 </section>
@@ -1668,11 +1667,12 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
   <div class="upgrade-controls-top" id="classicUpgradeControls">
     <div class="upgrade-balance-slider panel"><div class="upgrade-slider-head"><label for="upgradeAddBalance">ДОБАВИТЬ К СТАВКЕ</label><b><span id="upgradeAddBalanceLabel">0</span> 🌑</b></div><input id="upgradeAddBalance" type="range" min="0" max="50000" step="100" value="0" oninput="handleUpgradeBalanceInput(this)" onchange="handleUpgradeBalanceInput(this)"><div class="upgrade-slider-scale"><span>0 🌑</span><span id="upgradeSliderMax">500 🌑</span></div></div>
     <div class="upgrade-quick-chances" aria-label="Быстрый выбор шанса">
-      <span>БЫСТРЫЙ ВЫБОР ШАНСА</span>
+      <div class="upgrade-chance-preset-head"><span>БЫСТРЫЙ ВЫБОР ШАНСА</span><button type="button" class="upgrade-chance-settings-btn" onclick="openUpgradeChanceSettings()" aria-label="Настроить мой процент" title="Настроить процент"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Z"/><path d="m19.4 13.5 1.1.9-1.6 2.8-1.4-.5a7.8 7.8 0 0 1-1.7 1l-.2 1.5h-3.2l-.2-1.5a7.8 7.8 0 0 1-1.7-1l-1.4.5-1.6-2.8 1.1-.9a7.2 7.2 0 0 1 0-2l-1.1-.9 1.6-2.8 1.4.5a7.8 7.8 0 0 1 1.7-1l.2-1.5h3.2l.2 1.5a7.8 7.8 0 0 1 1.7 1l1.4-.5 1.6 2.8-1.1.9a7.2 7.2 0 0 1 0 2Z"/></svg></button></div>
       <div>
         <button type="button" onclick="chooseUpgradeChance(10)">10%</button>
         <button type="button" onclick="chooseUpgradeChance(25)">25%</button>
         <button type="button" onclick="chooseUpgradeChance(50)">50%</button>
+        <button type="button" id="upgradeMyChanceBtn" onclick="chooseUpgradeChance(upgradePreferredChance)">МОЙ <b id="upgradeMyChanceLabel">25%</b></button>
       </div>
     </div>
     <button class="primary-btn upgrade-launch-btn" id="upgradeBtn" onclick="doUpgrade()">ЗАПУСТИТЬ АПГРЕЙД</button>
@@ -3688,10 +3688,11 @@ async function loadTargets() {
     try {
 
         const data = await api('/api/upgrade/targets');
+        if(!upgradeChanceSettingsLoaded) await loadUpgradeChanceSettings();
 
         targets = (data.targets || []).filter(x => {
             const price = Number(x.value_cents || 0);
-            return Number.isFinite(price) && price >= 1000 && price <= 1000000;
+            return Number.isFinite(price) && price >= 2500 && price <= 2000000;
         });
         const countEl = document.getElementById('upgradeCatalogCount');
         if (countEl) countEl.textContent = `${Number(data.catalog_count ?? targets.length)}/${Number(data.catalog_goal || 1000)}`;
@@ -3791,6 +3792,23 @@ function selectSource(id) {
 
 
 let pendingUpgradeChance = null;
+let upgradePreferredChance = 25;
+let upgradeChanceSettingsLoaded = false;
+async function loadUpgradeChanceSettings(){
+ try{const d=await api('/api/upgrade/settings');upgradePreferredChance=Math.max(1,Math.min(60,Number(d.preferred_chance||25)));upgradeChanceSettingsLoaded=true;const label=document.getElementById('upgradeMyChanceLabel');if(label)label.textContent=upgradePreferredChance+'%';}catch(_){upgradePreferredChance=25;}
+}
+function openUpgradeChanceSettings(){
+ const modal=document.getElementById('upgradeChanceSettingsModal');const range=document.getElementById('upgradeChanceModalRange');if(!modal||!range)return;range.value=String(upgradePreferredChance);previewUpgradeChanceSetting(upgradePreferredChance);modal.classList.add('show');modal.setAttribute('aria-hidden','false');
+}
+function closeUpgradeChanceSettings(){const modal=document.getElementById('upgradeChanceSettingsModal');if(modal){modal.classList.remove('show');modal.setAttribute('aria-hidden','true');}}
+function previewUpgradeChanceSetting(value){const n=Math.max(1,Math.min(60,Math.round(Number(value)||25)));const out=document.getElementById('upgradeChanceModalValue');if(out)out.textContent=String(n);}
+async function saveUpgradeChanceSettings(){
+ const btn=document.getElementById('upgradeChanceApplyBtn');const value=Math.max(1,Math.min(60,Math.round(Number(document.getElementById('upgradeChanceModalRange')?.value||25))));if(btn){btn.disabled=true;btn.textContent='СОХРАНЯЕМ...';}
+ try{const d=await api('/api/upgrade/settings','PUT',{preferred_chance:value});upgradePreferredChance=Math.max(1,Math.min(60,Number(d.preferred_chance||value)));const label=document.getElementById('upgradeMyChanceLabel');if(label)label.textContent=upgradePreferredChance+'%';closeUpgradeChanceSettings();notify('Твой процент сохранён');if(selectedSource)chooseUpgradeChance(upgradePreferredChance);}
+ catch(e){notify(e.message||'Не удалось сохранить процент');}
+ finally{if(btn){btn.disabled=false;btn.textContent='ПРИМЕНИТЬ';}}
+}
+
 
 function chooseUpgradeChance(percent){
   pendingUpgradeChance = Number(percent);
@@ -4067,6 +4085,8 @@ async function doUpgrade() {
             target_name:selectedTarget.name,
             add_balance_cents:Math.round(Math.max(0,Number(document.getElementById('upgradeAddBalance')?.value||0)))
         });
+        const balanceSliderAfterAttempt=document.getElementById('upgradeAddBalance');
+        if(balanceSliderAfterAttempt){balanceSliderAfterAttempt.value='0';handleUpgradeBalanceInput(balanceSliderAfterAttempt);}
         const chance=Number(result.chance||0);
         if(chanceValue)chanceValue.innerHTML=`<span class="chance-number">${chance.toFixed(2).replace(/\\.00$/,'')}</span><span class="chance-percent">%</span>`;
         if(dial){dial.style.setProperty('--chance-angle',(chance*3.6)+'deg');setUpgradeChanceArc(dial,chance);}
@@ -4129,6 +4149,8 @@ async function doUpgrade() {
 
         selectedSource = null;
         selectedTarget = null;
+        const addBalanceSlider=document.getElementById('upgradeAddBalance');
+        if(addBalanceSlider){addBalanceSlider.value='0';handleUpgradeBalanceInput(addBalanceSlider);}
 
         updateChance();
 
@@ -7123,7 +7145,7 @@ function downloadJaTrafficCsv(){
 #page-upgrade input[type=range]{accent-color:#a22bff!important}
 #page-upgrade .upgrade-quick-chances{margin:8px 0!important;padding:9px 10px!important;border:1px solid rgba(145,91,255,.22)!important;border-radius:13px!important;background:rgba(15,11,39,.86)!important}
 #page-upgrade .upgrade-quick-chances>span{color:#a99acb!important;font-size:8px!important;font-weight:900!important}
-#page-upgrade .upgrade-quick-chances>div{display:grid!important;grid-template-columns:repeat(3,1fr)!important;gap:7px!important;margin-top:7px!important}
+#page-upgrade .upgrade-quick-chances>div{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:7px!important;margin-top:7px!important}
 #page-upgrade .upgrade-quick-chances button{min-height:32px!important;border:1px solid rgba(142,87,255,.3)!important;border-radius:10px!important;background:linear-gradient(145deg,#211747,#11102a)!important;color:#eee5ff!important;font-size:11px!important;font-weight:900!important}
 #page-upgrade .upgrade-quick-chances button.selected{border-color:#b14cff!important;background:linear-gradient(110deg,#6418e8,#a326ff)!important;box-shadow:0 0 14px #942cff66!important}
 #page-upgrade .upgrade-launch-btn,#page-upgrade .mystery-launch-btn{width:100%!important;min-height:48px!important;margin:8px 0 10px!important;border:1px solid rgba(223,173,255,.35)!important;border-radius:14px!important;background:linear-gradient(100deg,#6818e8,#a11cff 55%,#7d20f2)!important;color:#fff!important;font-size:11px!important;font-weight:1000!important;letter-spacing:.5px!important;box-shadow:0 0 22px rgba(145,39,255,.38),inset 0 1px #ffffff36!important}
@@ -8005,68 +8027,8 @@ function showCrashFeedback(title,detail,kind='win'){
 }
 
 
-function renderCrashPlayers(data, round){
- const list=document.getElementById('crashPlayersList');
- if(!list)return;
- const payload=(data&&typeof data==='object')?data:{};
- const root=(payload.data&&typeof payload.data==='object')?payload.data:payload;
- const r=(round&&typeof round==='object')?round:(root.round||payload.round||{});
- const nestedResult=(payload.result&&typeof payload.result==='object')?payload.result:{};
- const candidates=[
-  r.players_list, root.round?.players_list, payload.round?.players_list,
-  root.players_list, root.players, payload.players_list, payload.players,
-  nestedResult.players_list, nestedResult.players,
-  Array.isArray(r.players)?r.players:null
- ];
- let rows=candidates.find(v=>Array.isArray(v)||typeof v==='string');
- if(typeof rows==='string'){
-  try{const parsed=JSON.parse(rows);rows=Array.isArray(parsed)?parsed:[];}catch(e){rows=[];}
- }
- if(!Array.isArray(rows))rows=[];
- const countValue=Array.isArray(r.players)?r.players.length:
-  Number(r.players??root.players_count??payload.players_count??rows.length)||0;
- const count=Math.max(countValue,rows.length);
- const counter=document.getElementById('crashPlayers');
- if(counter)counter.textContent=count+' '+(count===1?'игрок':count>=2&&count<=4?'игрока':'игроков');
- if(!rows.length&&count>0){
-  const mine=root.my_bet||payload.my_bet||window.crashMyBet;
-  if(mine){
-   rows=[{
-    ...mine,name:'Вы',display_name:'Вы',username:'Вы',photo_url:'',
-    item_image:mine.item_image||mine.item_image_url||window.crashLastPlacedItemImage||'',
-    item_name:mine.item_name||window.crashLastPlacedItemName||'',
-    bet_kind:mine.bet_kind||(mine.item_name||window.crashLastPlacedItemImage?'item':'balance')
-   }];
-  }
- }
- const money=v=>(Number(v||0)/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2});
- const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
- if(!rows.length){
-  list.innerHTML=count>0?'<div class="crash-empty-players crash-empty-players-v2">Ставка принята · загружаем игроков раунда…</div>':'<div class="crash-empty-players crash-empty-players-v2">Пока никто не поставил</div>';
-  return;
- }
- list.innerHTML=rows.map((raw,i)=>{
-  const x=(raw&&typeof raw==='object')?raw:{};
-  const stake=Number(x.stake_cents??x.value_cents??x.amount_cents??0);
-  const payout=Number(x.payout_cents??x.reward_cents??0);
-  const mult=Number(x.cashout_multiplier??x.multiplier??0);
-  const status=String(x.status||'active');
-  const failed=(status==='lost'&&payout<=0)||(status==='active'&&r.status==='crashed');
-  const finished=status==='cashed'||(status==='lost'&&payout>0);
-  const itemName=x.item_name||x.skin_name||'';
-  const itemImg=x.item_image||x.item_image_url||x.skin_image||x.image_url||'';
-  const item=x.bet_kind==='item'||!!itemName||!!itemImg;
-  const displayName=x.name||x.display_name||x.username||('Игрок '+(i+1));
-  const stakeVisual=item
-   ?`<span class="crash-player-item-stake"><img class="crash-player-item-image" src="${esc(itemImg)}" alt="" ${itemImg?'':'hidden'} onerror="this.hidden=true"><b><img class="crash-inline-crystal" src="/static/assets/crystal.png" alt="">${money(stake)}</b></span>`
-   :`<span class="crash-player-item-stake"><b><img class="crash-inline-crystal" src="/static/assets/crystal.png" alt="">${money(stake)}</b></span>`;
-  const result=failed?'<b class="crash-result-lost">ПРОВАЛ</b>':finished?`<b class="crash-result-win">${mult.toFixed(2)}x</b><small class="crash-player-payout">+${money(payout)} 🌑</small>`:'<small class="crash-player-in-game">В ИГРЕ</small>';
-  const avatar=x.photo_url?`<img class="crash-player-photo" src="${esc(x.photo_url)}" alt="" loading="lazy" onerror="this.outerHTML='<span class=&quot;crash-player-avatar&quot;>♟</span>'">`:'<span class="crash-player-avatar">♟</span>';
-  return `<div class="crash-player-row crash-player-row-v2 ${finished?'is-cashed':failed?'is-lost':'is-active'}" data-round-player="${esc(x.user_id??i)}">${avatar}<span class="crash-player-name"><b>${esc(displayName)}</b><small>${item?esc(itemName||'СКИН'):'БАЛАНС'}</small></span><span class="crash-player-stake">${stakeVisual}</span><span class="crash-player-arrow" aria-hidden="true">➜</span><span class="crash-player-result">${result}</span></div>`;
- }).join('');
-}
 
-async function loadCrashState(){try{const d=await api('/api/crash/state');const r=d.round||{};const priorStatus=crashPreviousServerStatus;crashPreviousServerStatus=String(r.status||'');if(priorStatus==='running'&&r.status==='crashed')triggerCrashImpact(r.crash_at);crashMyBet=d.my_bet||null;crashServerOffset=Date.now()/1000-Number(r.server_time||Date.now()/1000);window.crashStageState={status:r.status,started_at:Number(r.started_at||0),crash_at:Number(r.crash_at||1),crash_duration:Number(r.crash_duration||0),betting_until:Number(r.betting_until||0)};if(r.status!=='running'){const m=document.getElementById('crashMultiplier');if(m)m.textContent=(r.status==='crashed'?Number(r.crash_at||1).toFixed(2):'1.00')+'x';const rocket=document.getElementById('crashRocket');if(rocket)rocket.style.transform='rotate(42deg)';}const status=document.getElementById('crashRoundStatus'),caption=document.getElementById('crashStageCaption'),home=document.getElementById('homeCrashMultiplier');if(home)home.textContent=(r.status==='running'?'LIVE · ':'NEXT · ')+Number(r.multiplier||1).toFixed(2)+'x';if(status)status.textContent=r.status==='betting'?'ПРИЁМ СТАВОК':r.status==='running'?'РАУНД ИДЁТ':'КРАШ';if(caption)caption.textContent=r.status==='betting'?'Ставки закрываются через '+Number(r.betting_seconds||0)+' сек.':r.status==='running'?'Забирай выигрыш до краша!':'Раунд завершён · следующий скоро';document.getElementById('crashPlayers').textContent=(r.players||0)+' игроков';const livePlayers=document.getElementById('crashLivePlayers');if(livePlayers)livePlayers.textContent=String(r.players||0);const liveStake=document.getElementById('crashLiveStake');if(liveStake)liveStake.textContent=crashMoney(r.total_stake_cents||0);const liveRound=document.getElementById('crashLiveRound');if(liveRound)liveRound.textContent='#'+String(r.id||'—');const betBtn=document.getElementById('crashBetButton'),cashBtn=document.getElementById('crashCashoutButton'),halfBtn=document.getElementById('crashCashoutHalfButton');const active=!!crashMyBet&&crashMyBet.status==='active';if(betBtn)betBtn.disabled=crashBusy||r.status!=='betting'||!!crashMyBet;const skinBtn=document.getElementById('crashPlaceSkinButton');if(skinBtn)skinBtn.disabled=crashBusy||r.status!=='betting'||!!crashMyBet||!crashSelectedInventoryItem;if(cashBtn)cashBtn.disabled=crashBusy||r.status!=='running'||!active;if(halfBtn)halfBtn.disabled=crashBusy||r.status!=='running'||!active||Number(crashMyBet.remaining_stake_cents||0)<2;renderCrashPlayers(d,r);const hist=document.getElementById('crashHistoryList');if(hist)hist.innerHTML=(d.history||[]).map(x=>{const value=Number(x.multiplier||0);const tone=value<1.5?'low':value<2?'mid':value<5?'high':'rare';return `<span class=\"crash-history-chip crash-history-${tone}\">${value.toFixed(2)}x</span>`;}).join('')||'Пока нет завершённых раундов';if(Number(r.id)!==crashLastRound){crashLastRound=Number(r.id)||0;crashSelectedInventoryItem=null;}
+async function loadCrashState(){try{const d=await api('/api/crash/state');const r=d.round||{};const priorStatus=crashPreviousServerStatus;crashPreviousServerStatus=String(r.status||'');if(priorStatus==='running'&&r.status==='crashed')triggerCrashImpact(r.crash_at);crashMyBet=d.my_bet||null;crashServerOffset=Date.now()/1000-Number(r.server_time||Date.now()/1000);window.crashStageState={status:r.status,started_at:Number(r.started_at||0),crash_at:Number(r.crash_at||1),crash_duration:Number(r.crash_duration||0),betting_until:Number(r.betting_until||0)};if(r.status!=='running'){const m=document.getElementById('crashMultiplier');if(m)m.textContent=(r.status==='crashed'?Number(r.crash_at||1).toFixed(2):'1.00')+'x';const rocket=document.getElementById('crashRocket');if(rocket)rocket.style.transform='rotate(42deg)';}const status=document.getElementById('crashRoundStatus'),caption=document.getElementById('crashStageCaption'),home=document.getElementById('homeCrashMultiplier');if(home)home.textContent=(r.status==='running'?'LIVE · ':'NEXT · ')+Number(r.multiplier||1).toFixed(2)+'x';if(status)status.textContent=r.status==='betting'?'ПРИЁМ СТАВОК':r.status==='running'?'РАУНД ИДЁТ':'КРАШ';if(caption)caption.textContent=r.status==='betting'?'Ставки закрываются через '+Number(r.betting_seconds||0)+' сек.':r.status==='running'?'Забирай выигрыш до краша!':'Раунд завершён · следующий скоро';const livePlayers=document.getElementById('crashLivePlayers');if(livePlayers)livePlayers.textContent=String(r.players||0);const liveStake=document.getElementById('crashLiveStake');if(liveStake)liveStake.textContent=crashMoney(r.total_stake_cents||0);const liveRound=document.getElementById('crashLiveRound');if(liveRound)liveRound.textContent='#'+String(r.id||'—');const betBtn=document.getElementById('crashBetButton'),cashBtn=document.getElementById('crashCashoutButton'),halfBtn=document.getElementById('crashCashoutHalfButton');const active=!!crashMyBet&&crashMyBet.status==='active';if(betBtn)betBtn.disabled=crashBusy||r.status!=='betting'||!!crashMyBet;const skinBtn=document.getElementById('crashPlaceSkinButton');if(skinBtn)skinBtn.disabled=crashBusy||r.status!=='betting'||!!crashMyBet||!crashSelectedInventoryItem;if(cashBtn)cashBtn.disabled=crashBusy||r.status!=='running'||!active;if(halfBtn)halfBtn.disabled=crashBusy||r.status!=='running'||!active||!!crashMyBet.half_cashout_used||Number(crashMyBet.remaining_stake_cents||0)<2;const hist=document.getElementById('crashHistoryList');if(hist)hist.innerHTML=(d.history||[]).map(x=>{const value=Number(x.multiplier||0);const tone=value<1.5?'low':value<2?'mid':value<5?'high':'rare';return `<span class=\"crash-history-chip crash-history-${tone}\">${value.toFixed(2)}x</span>`;}).join('')||'Пока нет завершённых раундов';if(Number(r.id)!==crashLastRound){crashLastRound=Number(r.id)||0;crashSelectedInventoryItem=null;}
  const statusText=document.getElementById('crashStageStatusText');if(statusText)statusText.textContent=r.status==='betting'?'Приём ставок открыт':r.status==='running'?'Игра идет...':'Раунд завершён';
  const timer=document.getElementById('crashStageTimer');if(timer)timer.textContent=r.status==='betting'?'◷ 6,0s':r.status==='running'?'◷ LIVE':'◷ NEXT';
  }catch(e){const c=document.getElementById('crashStageCaption');if(c)c.textContent=e.message||'Не удалось подключиться к Crash';}}
@@ -8074,7 +8036,7 @@ function adjustCrashStake(direction){const input=document.getElementById('crashS
 function multiplyCrashStake(multiplier){const input=document.getElementById('crashStake');if(!input)return;const current=Math.max(1,Number(input.value||1));input.value=String(Math.min(10000,Math.max(1,Math.round(current*Number(multiplier)))));}
 function crashAutoValue(){const on=document.getElementById('crashAutoEnabled')?.checked;const value=Number(document.getElementById('crashAutoMultiplier')?.value||0);if(!on)return 0;if(!Number.isFinite(value)||value<1.10||value>100)throw new Error('Укажи автовывод от 1.10x до 100x');return value;}
 async function placeCrashBet(){if(crashBusy)return;crashBusy=true;try{const auto=crashAutoValue();let result;const amount=Number(document.getElementById('crashStake')?.value||0);if(!Number.isFinite(amount)||amount<1||amount>10000)throw new Error('Ставка должна быть от 1 до 10000 🌑');result=await api('/api/crash/bet','POST',{stake_cents:Math.round(amount*100),auto_cashout_multiplier:auto});notify('Ставка принята');crashSelectedInventoryItem=null;await loadCrashState();if(typeof loadMe==='function')loadMe();}catch(e){notify(e.message||'Не удалось поставить');}finally{crashBusy=false;await loadCrashState();}}
-async function cashoutCrash(half=false){if(crashBusy)return;crashBusy=true;try{const d=await api('/api/crash/cashout','POST',{half:!!half});const cashDetail=crashMoney(d.payout_cents)+' 🌑 · '+Number(d.multiplier).toFixed(2)+'x';notify((half?'Забрал половину: ':'Забрал ')+cashDetail);showCrashFeedback(half?'ПОЛОВИНА ВЫИГРЫША ЗАБРАНА':'ВЫИГРЫШ ЗАБРАН',cashDetail,'win');const stage=document.querySelector('#page-crash .crash-stage');if(stage){stage.classList.remove('crash-cashout-flash');void stage.offsetWidth;stage.classList.add('crash-cashout-flash');setTimeout(()=>stage.classList.remove('crash-cashout-flash'),850);}if(typeof loadMe==='function')loadMe();}catch(e){notify(e.message||'Не удалось забрать выигрыш');}finally{crashBusy=false;await loadCrashState();}}
+async function cashoutCrash(half=false){if(crashBusy)return;crashBusy=true;try{const d=await api('/api/crash/cashout','POST',{half:!!half});const cashDetail=crashMoney(d.payout_cents)+' 🌑 · '+Number(d.multiplier).toFixed(2)+'x';const rewardDetail=d.reward?.item_name?' · Скин: '+d.reward.item_name:'';notify((half?'Забрал половину: ':'Забрал ')+cashDetail+rewardDetail);showCrashFeedback(half?'ПОЛОВИНА ВЫИГРЫША ЗАБРАНА':'ВЫИГРЫШ ЗАБРАН',cashDetail,'win');const stage=document.querySelector('#page-crash .crash-stage');if(stage){stage.classList.remove('crash-cashout-flash');void stage.offsetWidth;stage.classList.add('crash-cashout-flash');setTimeout(()=>stage.classList.remove('crash-cashout-flash'),850);}if(typeof loadMe==='function')loadMe();}catch(e){notify(e.message||'Не удалось забрать выигрыш');}finally{crashBusy=false;await loadCrashState();}}
 </script>
 
 
@@ -8850,6 +8812,24 @@ async function cashoutCrash(half=false){if(crashBusy)return;crashBusy=true;try{c
 }
 </style>
 
+
+<div class="upgrade-chance-modal" id="upgradeChanceSettingsModal" aria-hidden="true">
+ <div class="upgrade-chance-modal-backdrop" onclick="closeUpgradeChanceSettings()"></div>
+ <section class="upgrade-chance-modal-card" role="dialog" aria-modal="true" aria-labelledby="upgradeChanceModalTitle">
+  <button type="button" class="upgrade-chance-modal-close" onclick="closeUpgradeChanceSettings()" aria-label="Закрыть">×</button>
+  <div class="upgrade-chance-modal-icon">⚙</div>
+  <h3 id="upgradeChanceModalTitle">МОЙ ПРОЦЕНТ АПГРЕЙДА</h3>
+  <p>Сохрани свой процент для быстрого подбора цели. Фактический шанс рассчитывается сервером по стоимости предметов.</p>
+  <div class="upgrade-chance-modal-value"><strong id="upgradeChanceModalValue">25</strong><span>%</span></div>
+  <input id="upgradeChanceModalRange" type="range" min="1" max="60" step="1" value="25" oninput="previewUpgradeChanceSetting(this.value)">
+  <div class="upgrade-chance-modal-scale"><span>1%</span><span>60%</span></div>
+  <button type="button" class="primary-btn" id="upgradeChanceApplyBtn" onclick="saveUpgradeChanceSettings()">ПРИМЕНИТЬ</button>
+ </section>
+</div>
+
+<style id="jakoni-upgrade-personal-chance">
+.upgrade-chance-preset-head{display:flex;align-items:center;justify-content:space-between;gap:8px}#page-upgrade .upgrade-quick-chances button{min-width:0!important;padding:5px 2px!important;font-size:9px!important}.upgrade-chance-settings-btn{width:29px;height:29px;display:grid;place-items:center;border:1px solid rgba(176,106,255,.55);border-radius:10px;background:linear-gradient(145deg,#2c1750,#130d2b);color:#d8b5ff;box-shadow:0 0 14px #9b42ff33}.upgrade-chance-settings-btn svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.upgrade-chance-modal{position:fixed;inset:0;z-index:10050;display:none;align-items:center;justify-content:center;padding:22px}.upgrade-chance-modal.show{display:flex}.upgrade-chance-modal-backdrop{position:absolute;inset:0;background:#05030bcc;backdrop-filter:blur(8px)}.upgrade-chance-modal-card{position:relative;width:min(100%,360px);padding:24px 20px 20px;border:1px solid #8e43d8;border-radius:23px;background:radial-gradient(ellipse at 50% 0%,#4a1b77 0,transparent 58%),linear-gradient(155deg,#1b1230,#0b0a1a 78%);box-shadow:0 18px 70px #000b,0 0 30px #9b3cff33;text-align:center}.upgrade-chance-modal-close{position:absolute;right:12px;top:10px;width:32px;height:32px;border:0;border-radius:50%;background:#ffffff10;color:#e8d6ff;font-size:24px}.upgrade-chance-modal-icon{width:48px;height:48px;display:grid;place-items:center;margin:0 auto 10px;border:1px solid #b66cff77;border-radius:15px;background:#8b35e833;color:#d9b2ff;font-size:25px;box-shadow:0 0 22px #8e32ff44}.upgrade-chance-modal-card h3{margin:0 0 8px;color:#f5eaff;font-size:15px;font-weight:1000}.upgrade-chance-modal-card p{margin:0 auto 15px;max-width:290px;color:#b8a8d1;font-size:10px;line-height:1.5}.upgrade-chance-modal-value{display:flex;justify-content:center;align-items:baseline;gap:3px;margin:6px 0 10px;color:#fff}.upgrade-chance-modal-value strong{font-size:38px;text-shadow:0 0 18px #b85bff}.upgrade-chance-modal-value span{font-size:20px;color:#d6a9ff}.upgrade-chance-modal-card input[type=range]{width:100%;accent-color:#a52bff}.upgrade-chance-modal-scale{display:flex;justify-content:space-between;margin:2px 2px 16px;color:#9e8ab9;font-size:10px}.upgrade-chance-modal-card .primary-btn{width:100%;min-height:45px;border-radius:13px;background:linear-gradient(110deg,#7022e8,#a32aff)!important}
+</style>
 </body>
 </html>
 
@@ -9599,64 +9579,6 @@ async function cashoutCrash(half=false){if(crashBusy)return;crashBusy=true;try{c
 
 <script id="jakoni-v6-crash-player-render">
 /* One canonical live renderer. Reads the actual API list; never renders phantom rows. */
-function renderCrashPlayers(data, round){
-  const list=document.getElementById('crashPlayersList');
-  if(!list)return;
-  const payload=(data&&typeof data==='object')?data:{};
-  const root=(payload.data&&typeof payload.data==='object')?payload.data:payload;
-  const r=(round&&typeof round==='object')?round:(root.round||payload.round||{});
-  const candidates=[
-    r.players_list, root.round&&root.round.players_list, payload.round&&payload.round.players_list,
-    root.players_list, payload.players_list, root.players, payload.players,
-    r.players
-  ];
-  let rows=null;
-  for(const candidate of candidates){
-    if(Array.isArray(candidate)){rows=candidate;break;}
-    if(typeof candidate==='string'&&candidate.trim()){
-      try{const parsed=JSON.parse(candidate);if(Array.isArray(parsed)){rows=parsed;break;}}catch(_){}
-    }
-  }
-  if(!Array.isArray(rows))rows=[];
-  // Filter malformed server records: a player row must have a positive stake and user id.
-  rows=rows.filter(x=>x&&typeof x==='object'&&Number(x.stake_cents??x.value_cents??x.amount_cents??0)>0);
-  const count=rows.length;
-  const counter=document.getElementById('crashPlayers');
-  if(counter)counter.textContent=count+' '+(count===1?'игрок':count>=2&&count<=4?'игрока':'игроков');
-  if(!count){
-    list.innerHTML='<div class="crash-empty-players crash-empty-players-v2">Пока никто не поставил</div>';
-    return;
-  }
-  const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const money=v=>(Math.max(0,Number(v||0))/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2});
-  const crashed=String(r.status||'').toLowerCase()==='crashed';
-  list.innerHTML=rows.map((x,i)=>{
-    const stake=Number(x.stake_cents??x.value_cents??x.amount_cents??0);
-    const payout=Number(x.payout_cents??x.reward_cents??0);
-    const mult=Number(x.cashout_multiplier??x.multiplier??0);
-    const status=String(x.status||'active').toLowerCase();
-    const lost=(status==='lost'&&payout<=0)||(status==='active'&&crashed);
-    const won=status==='cashed'||(status==='lost'&&payout>0);
-    const name=String(x.name||x.display_name||x.username||('Игрок '+(x.user_id??i+1))).trim();
-    const avatar=String(x.photo_url||x.avatar_url||'').trim();
-    const initials=esc((name.replace(/^@/,'').split(/[\s_]+/).filter(Boolean).slice(0,2).map(s=>s[0]).join('')||'J').toUpperCase());
-    const avatarHtml=avatar
-      ? `<img class="crash-player-photo" src="${esc(avatar)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.outerHTML='<span class=&quot;crash-player-avatar&quot;>${initials}</span>'">`
-      : `<span class="crash-player-avatar">${initials}</span>`;
-    const itemImg=String(x.item_image||x.item_image_url||x.skin_image||x.image_url||x.payout_item_image||'').trim();
-    const isItem=String(x.bet_kind||'').toLowerCase()==='item';
-    const skinHtml=(isItem&&itemImg)
-      ? `<span class="crash-player-skin"><img src="${esc(itemImg)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.outerHTML='<span class=&quot;crash-player-skin-empty&quot;>◇</span>'"></span>`
-      : '<span class="crash-player-skin"><span class="crash-player-skin-empty">—</span></span>';
-    const stakeHtml=`<span class="crash-player-item-stake"><b><img class="crash-inline-crystal" src="/static/assets/crystal.png" alt="">${money(stake)}</b></span>`;
-    const result=lost
-      ? '<b class="crash-result-lost">ПРОВАЛ</b>'
-      : won
-        ? `<b class="crash-result-win">${mult.toFixed(2)}x</b><small class="crash-player-payout">+${money(payout)} 🌑</small>`
-        : '<small class="crash-player-in-game">В ИГРЕ</small>';
-    return `<div class="crash-player-row crash-player-row-v2 ${won?'is-cashed':lost?'is-lost':'is-active'}" data-round-player="${esc(x.user_id??i)}">${avatarHtml}<span class="crash-player-name"><b>${esc(name)}</b></span>${skinHtml}<span class="crash-player-stake">${stakeHtml}</span><span class="crash-player-arrow" aria-hidden="true">➜</span><span class="crash-player-result">${result}</span></div>`;
-  }).join('');
-}
 </script>
 
 <style id="jakoni-v5-approved-home-and-crash-layout">
