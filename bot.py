@@ -1462,12 +1462,27 @@ async def backup_database(message: Message):
 async def restore_database_start(message: Message):
     if not message.from_user or not is_admin(message.from_user.id):
         return
+    volume_mount = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
+    default_restore_path = (
+        Path(volume_mount) / "restore.sqlite3"
+        if volume_mount else DB_PATH.parent / "restore.sqlite3"
+    )
+    volume_restore_path = Path(os.getenv(
+        "RESTORE_FILE_PATH", str(default_restore_path)
+    )).expanduser()
+    if volume_restore_path.is_file():
+        await message.answer(
+            "Найдена база в Railway Volume. Начинаю проверку и восстановление..."
+        )
+        await restore_database_from_path(message, volume_restore_path)
+        return
     WAITING_DATABASE_RESTORE.add(message.from_user.id)
     await message.answer(
         "⚠️ <b>Восстановление базы данных</b>\n\n"
-        "Отправь резервную копию SQLite файлом (.sqlite3, .sqlite или .db).\n"
-        "Перед заменой текущая база будет сохранена во временную резервную копию.\n"
-        "Файл будет проверен на целостность и совместимость.\n\n"
+        "Файл для восстановления не найден в Railway Volume.\n"
+        f"Путь: <code>{html.escape(str(volume_restore_path))}</code>\n\n"
+        "Загрузи файл SQLite в это место и повтори /restore. "
+        "Либо отправь файл сюда (до 20 МБ).\n"
         "Для отмены отправь /cancelrestore.",
         parse_mode="HTML"
     )
@@ -1480,32 +1495,14 @@ async def restore_database_cancel(message: Message):
     await message.answer("Восстановление отменено.")
 
 
-@dp.message(F.document)
-async def restore_database_document(message: Message):
-    if not message.from_user or not is_admin(message.from_user.id):
-        return
-    if message.from_user.id not in WAITING_DATABASE_RESTORE:
-        return
-
-    document = message.document
-    filename = (document.file_name or "").lower()
-    if not filename.endswith((".sqlite3", ".sqlite", ".db")):
-        await message.answer("❌ Нужен файл базы данных с расширением .sqlite3, .sqlite или .db.")
-        return
-    if document.file_size and document.file_size > 100 * 1024 * 1024:
-        await message.answer("❌ Файл слишком большой. Максимальный размер — 100 МБ.")
-        return
-
+async def restore_database_from_path(message: Message, source_path: Path):
     WAITING_DATABASE_RESTORE.discard(message.from_user.id)
-    incoming_path = None
+    incoming_path = Path(source_path)
     candidate_path = None
     safety_path = None
     replaced = False
     try:
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(prefix="jakoni_restore_upload_", suffix=".sqlite3", delete=False) as tmp:
-            incoming_path = Path(tmp.name)
-        await message.bot.download(document, destination=incoming_path)
 
         # SQLite file signature check before opening it.
         with incoming_path.open("rb") as f:
@@ -1607,7 +1604,7 @@ async def restore_database_document(message: Message):
             parse_mode="HTML"
         )
     finally:
-        for path in (incoming_path, candidate_path):
+        for path in (candidate_path,):
             if path:
                 try:
                     path.unlink(missing_ok=True)
@@ -1619,6 +1616,39 @@ async def restore_database_document(message: Message):
                 safety_path.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+@dp.message(F.document)
+async def restore_database_document(message: Message):
+    if not message.from_user or not is_admin(message.from_user.id):
+        return
+    if message.from_user.id not in WAITING_DATABASE_RESTORE:
+        return
+    document = message.document
+    filename = (document.file_name or "").lower()
+    if not filename.endswith((".sqlite3", ".sqlite", ".db")):
+        await message.answer("❌ Нужен файл базы данных с расширением .sqlite3, .sqlite или .db.")
+        return
+    if document.file_size and document.file_size > 20 * 1024 * 1024:
+        await message.answer(
+            "❌ Через Telegram Bot API можно скачать файл максимум 20 МБ. "
+            "Для большего файла загрузи его в Railway Volume и повтори /restore."
+        )
+        return
+    with tempfile.NamedTemporaryFile(
+        prefix="jakoni_restore_upload_", suffix=Path(filename).suffix, delete=False
+    ) as tmp:
+        temp_path = Path(tmp.name)
+    try:
+        await message.bot.download(document, destination=temp_path)
+        await restore_database_from_path(message, temp_path)
+    finally:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 
 
 # -------------------------
@@ -1641,7 +1671,7 @@ async def admin_panel(message: Message):
         "Заблокировать: <code>/block USER_ID причина</code>\n"
         "Разблокировать: <code>/unblock USER_ID</code>\n"
         "Статистика: <code>/stats</code>\n"
-        "Резервная копия базы: <code>/backup</code> (файл придёт только администратору)\nВосстановить базу: <code>/restore</code> (затем отправь файл SQLite)\n\n"
+        "Резервная копия базы: <code>/backup</code> (файл придёт только администратору)\nВосстановить базу: <code>/restore</code> (файл restore.sqlite3 в Railway Volume или отправка файла до 20 МБ)\n\n"
         "Промокод: <code>/createpromo КОД СУММА_ЗА_АКТИВАЦИЮ КОЛИЧЕСТВО</code>\n"
         "Чек: <code>/createcheck ОБЩАЯ_СУММА КОЛИЧЕСТВО [КОД]</code>\n"
         "Список: <code>/promos</code> · Отключить: <code>/disablepromo КОД</code>",
