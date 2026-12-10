@@ -5169,18 +5169,32 @@ async def admin_marketcsgo_status(user=Depends(authorized_user)):
                 ) as response:
                     data = await response.json(content_type=None)
                     ok = response.status == 200 and isinstance(data, dict) and data.get('success') is True
+                    currency = str(data.get('currency') or 'неизвестно') if isinstance(data, dict) else 'неизвестно'
+                    money = data.get('money') if isinstance(data, dict) and ok else None
+                    money_settlement = data.get('money_settlement') if isinstance(data, dict) and ok else None
                     results.append({
-                        'slot': index, 'connected': bool(ok),
-                        'currency': str(data.get('currency') or 'неизвестно') if isinstance(data, dict) else 'неизвестно',
-                        'money': data.get('money') if isinstance(data, dict) and ok else None
+                        'slot': index,
+                        'connected': bool(ok),
+                        'currency': currency,
+                        'money': money,
+                        'money_settlement': money_settlement,
+                        'error': (str(data.get('error') or data.get('message') or '')[:180]
+                                  if isinstance(data, dict) and not ok else '')
                     })
         except Exception:
             results.append({'slot': index, 'connected': False})
-    connected = sum(1 for item in results if item['connected'])
+    connected_items = [item for item in results if item['connected']]
+    connected = len(connected_items)
+    # Keep top-level balance fields for compatibility with older Mini App builds,
+    # while the current UI renders the balance of every configured API key.
+    primary = connected_items[0] if connected_items else {}
     return {
         'configured': True, 'connected': connected > 0,
         'keys_total': len(keys), 'keys_connected': connected,
         'keys': results,
+        'money': primary.get('money'),
+        'money_settlement': primary.get('money_settlement'),
+        'currency': primary.get('currency', 'неизвестно'),
         'message': f'Подключено ключей Market.CSGO: {connected} из {len(keys)}.'
     }
 
