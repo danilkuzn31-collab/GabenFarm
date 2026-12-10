@@ -2531,50 +2531,60 @@ async def cancel_market_listing(listing_id:int,user=Depends(authorized_user)):
 
 @app.get('/api/skin-image')
 async def skin_image_proxy(name: str):
+    """Serve skin artwork through our own host for Telegram WebView."""
     requested_name = str(name or '').strip()
     resolved_name = requested_name
+    if not requested_name:
+        raise HTTPException(400, 'Не указано название предмета')
     try:
         async with aiosqlite.connect(DB_PATH) as con:
-            cur = await con.execute('''
+            cur = await con.execute("""
                 SELECT market_hash_name FROM upgrade_catalog
                 WHERE market_hash_name=? OR display_name=?
                 ORDER BY CASE WHEN market_hash_name=? THEN 0 ELSE 1 END
                 LIMIT 1
-            ''', (requested_name, requested_name, requested_name))
+            """, (requested_name, requested_name, requested_name))
             row = await cur.fetchone()
         if row and row[0]:
             resolved_name = str(row[0])
     except Exception:
         pass
-    image = await get_catalog_image(resolved_name)
-    if not image:
-        try:
-            timeout = aiohttp.ClientTimeout(total=12)
-            async with aiohttp.ClientSession(timeout=timeout, headers={'User-Agent':'Mozilla/5.0 JAKONI-UP/5.0'}) as session:
-                image = await fetch_steam_image(session, resolved_name)
-            if image:
-                image = await cache_skin_image(image, resolved_name)
-                async with aiosqlite.connect(DB_PATH) as con:
-                    await con.execute('UPDATE upgrade_catalog SET image_url=? WHERE market_hash_name=? OR display_name=?', (image, resolved_name, requested_name))
-                    await con.commit()
-        except Exception:
-            image = ''
-    if not image:
-        raise HTTPException(404, 'Изображение не найдено')
-    if image.startswith('/static/'):
-        return RedirectResponse(url=image)
-    # Never hotlink external CDN images from Telegram WebView when we can avoid it.
-    # Cache the image on the bot server and return the local static file.
+
+    image_url = await get_catalog_image(resolved_name)
+    if image_url.startswith('/static/'):
+        return RedirectResponse(url=image_url, headers={'Cache-Control': 'public, max-age=86400'})
+    if not image_url:
+        timeout = aiohttp.ClientTimeout(total=18, connect=6, sock_read=12)
+        async with aiohttp.ClientSession(timeout=timeout, headers={
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
+            'Accept': 'image/avif,image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8',
+            'Referer': 'https://steamcommunity.com/'
+        }) as session:
+            image_url = await fetch_steam_image(session, resolved_name)
+    if not image_url:
+        raise HTTPException(404, 'Изображение предмета пока не найдено')
+
+    local = await cache_skin_image(image_url, resolved_name)
+    if local.startswith('/static/'):
+        return RedirectResponse(url=local, headers={'Cache-Control': 'public, max-age=86400'})
+    timeout = aiohttp.ClientTimeout(total=18, connect=6, sock_read=12)
     try:
-        local = await cache_skin_image(image, resolved_name)
-        if local and local.startswith('/static/'):
-            async with aiosqlite.connect(DB_PATH) as con:
-                await con.execute('UPDATE upgrade_catalog SET image_url=? WHERE market_hash_name=? OR display_name=?', (local, resolved_name, requested_name))
-                await con.commit()
-            return RedirectResponse(url=local)
+        async with aiohttp.ClientSession(timeout=timeout, headers={
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
+            'Accept': 'image/avif,image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8',
+            'Referer': 'https://steamcommunity.com/'
+        }) as session:
+            async with session.get(image_url, allow_redirects=True) as resp:
+                content_type = (resp.headers.get('Content-Type') or '').split(';')[0].strip().lower()
+                body = await resp.read()
+                if resp.status != 200 or not content_type.startswith('image/') or not (256 <= len(body) <= 5*1024*1024):
+                    raise HTTPException(404, 'Изображение предмета пока недоступно')
+                return Response(content=body, media_type=content_type,
+                    headers={'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff'})
+    except HTTPException:
+        raise
     except Exception:
-        pass
-    return RedirectResponse(url=image, status_code=307)
+        raise HTTPException(404, 'Не удалось загрузить изображение предмета')
 
 
 @app.get('/api/cases')
@@ -2687,7 +2697,7 @@ async def case_detail(
             # but is omitted from the label shown in free-case cards.
             'display_name': (re.sub(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', name, flags=re.IGNORECASE)
                              if case['id'] in ('promo_free', 'daily_free') else name),
-            'image_url': (await get_catalog_image(name)) or ('/api/skin-image?name=' + quote(name, safe='')),
+            'image_url': ('/api/skin-image?name=' + quote(name, safe='')),
             'price_cents': fallback_value(item),
             'price_text': 'LIS-SKINS fixed RUB v6',
             'price_source': 'lis_skins_fixed_rub'
@@ -8249,17 +8259,12 @@ async def _premium_daily_case_pool(kind: str):
             LIMIT 8
         """, (lo, hi))
         rows = await cur.fetchall()
-    if len(rows) < 8:
-        raise HTTPException(503, f'Для кейса {lo/100:.0f}–{hi/100:.0f} 🌑 пока загружено меньше 8 реальных скинов')
+    if not rows:
+        raise HTTPException(503, f'В каталоге пока нет скинов в диапазоне {lo/100:.0f}–{hi/100:.0f} 🌑')
     result = []
     for market_name, display_name, image_url, price in rows:
-        image = str(image_url or '').strip()
-        if not image:
-            image = await get_catalog_image(str(market_name))
-        if not image:
-            image = '/api/skin-image?name=' + quote(str(market_name), safe='')
-        elif image.startswith(('http://', 'https://')):
-            image = await cache_skin_image(image, str(market_name))
+        # Use the same-origin proxy for every item in Telegram WebView.
+        image = '/api/skin-image?name=' + quote(str(market_name), safe='')
         clean_display = re.sub(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', str(display_name or market_name), flags=re.IGNORECASE)
         result.append((str(market_name), clean_display, image, int(price)))
     return result
