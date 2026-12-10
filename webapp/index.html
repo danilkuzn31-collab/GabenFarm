@@ -2350,7 +2350,13 @@ function notify(text) {
 
 function itemImage(url) {
     if (!url) return '';
-    return escapeHtml(url);
+    // Avoid stale Telegram WebView cache after a Railway redeploy. Do not alter
+    // external URLs or URLs that already carry a version/query string.
+    const value = String(url);
+    if (value.startsWith('/static/') && !/[?&](?:v|ver|t)=/.test(value)) {
+        return escapeHtml(value + (value.includes('?') ? '&' : '?') + 'v=images-20261210');
+    }
+    return escapeHtml(value);
 }
 
 function resetResultImage() {
