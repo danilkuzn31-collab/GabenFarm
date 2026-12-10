@@ -53,11 +53,38 @@ SKIN_IMAGE_DIR = WEB_DIR / 'skins'
 SKIN_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
 _skin_image_locks = {}
 
-app.mount(
-    '/static',
-    StaticFiles(directory=WEB_DIR),
-    name='static'
-)
+# Serve static files through a small path resolver instead of relying on one
+# deployment layout. Railway/GitHub deployments may place the `webapp` folder
+# either beside this module or one level above it. Resolve both layouts safely.
+@app.get('/static/{asset_path:path}')
+async def serve_static_asset(asset_path: str):
+    relative = Path(str(asset_path or '').replace('\\', '/'))
+    if relative.is_absolute() or any(part in ('..', '') for part in relative.parts):
+        raise HTTPException(404, 'Файл не найден')
+
+    candidates = [WEB_DIR / relative, BASE_DIR / relative]
+    # Backward compatibility for old case image URLs saved in SQLite.
+    if relative.parts and relative.parts[0] == 'cases':
+        candidates.extend((WEB_DIR / 'assets' / relative, BASE_DIR / 'webapp' / 'assets' / relative))
+    # Some earlier deployments stored assets at the repository root.
+    if relative.parts and relative.parts[0] == 'assets':
+        candidates.extend((BASE_DIR / 'webapp' / relative, WEB_DIR / relative))
+
+    for candidate in candidates:
+        try:
+            resolved = candidate.resolve()
+            if not resolved.is_relative_to(BASE_DIR.resolve()) and not resolved.is_relative_to(WEB_DIR.resolve()):
+                continue
+            if resolved.is_file():
+                media_type = mimetypes.guess_type(str(resolved))[0] or 'application/octet-stream'
+                return FileResponse(
+                    resolved,
+                    media_type=media_type,
+                    headers={'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff'}
+                )
+        except (OSError, RuntimeError, ValueError):
+            continue
+    raise HTTPException(404, 'Статический файл не найден')
 
 
 # =========================================================
