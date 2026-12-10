@@ -1537,7 +1537,12 @@ async def restore_database_document(message: Message):
                 raise ValueError("В таблице users отсутствует обязательное поле user_id.")
 
         # Make a standalone candidate copy and normalize its journal mode.
-        with tempfile.NamedTemporaryFile(prefix="jakoni_restore_ready_", suffix=".sqlite3", delete=False) as tmp:
+        # Create the replacement file beside the live DB so os.replace stays
+        # on the same filesystem (important when DB_PATH is on a Railway Volume).
+        with tempfile.NamedTemporaryFile(
+            prefix="jakoni_restore_ready_", suffix=".sqlite3",
+            dir=str(DB_PATH.parent.resolve()), delete=False
+        ) as tmp:
             candidate_path = Path(tmp.name)
         with sqlite3.connect(str(incoming_path), timeout=30) as src:
             with sqlite3.connect(str(candidate_path), timeout=30) as dst:
@@ -1550,7 +1555,11 @@ async def restore_database_document(message: Message):
 
         # Preserve the live database before replacing it.
         if DB_PATH.exists():
-            with tempfile.NamedTemporaryFile(prefix="jakoni_before_restore_", suffix=".sqlite3", delete=False) as tmp:
+            # Keep rollback snapshot on the same mounted filesystem as DB_PATH.
+            with tempfile.NamedTemporaryFile(
+                prefix="jakoni_before_restore_", suffix=".sqlite3",
+                dir=str(DB_PATH.parent.resolve()), delete=False
+            ) as tmp:
                 safety_path = Path(tmp.name)
             with sqlite3.connect(f"file:{DB_PATH.resolve().as_posix()}?mode=ro", uri=True, timeout=30) as src:
                 with sqlite3.connect(str(safety_path), timeout=30) as dst:
