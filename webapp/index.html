@@ -1930,7 +1930,7 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
     <button class="primary-btn" onclick="adminCreateTopupPromo()">СОЗДАТЬ ПРОМОКОД ПОПОЛНЕНИЯ</button>
     <div id="adminTopupPromoList" class="admin-task-list"></div>
     <hr style="border:0;border-top:1px solid var(--border);margin:16px 0">
-    <h3>📦 ЗАЯВКИ НА ВЫВОД</h3><div id="adminWithdrawList" class="admin-task-list">Загрузка...</div>
+    <details class="admin-withdraw-details"><summary>📦 ЗАЯВКИ НА ВЫВОД <span class="muted" style="font-size:11px">· открыть список</span></summary><div id="adminWithdrawList" class="admin-task-list" style="margin-top:12px">Загрузка...</div></details>
     <hr style="border:0;border-top:1px solid var(--border);margin:18px 0">
     <h3 style="margin:0 0 8px">📢 ЦЕНТР РАССЫЛОК</h3>
     <p class="muted" style="font-size:10px">Создай сообщение, добавь фото, видео или GIF и URL-кнопки. Сначала отправь тест себе, затем запускай рассылку.</p>
@@ -4464,8 +4464,19 @@ async function startBroadcast(){if(!currentBroadcastId)return;if(!confirm('За�
 
 async function loadBroadcastHistory(){
     const el=document.getElementById('broadcastHistory');if(!el||!profile?.is_admin)return;
-    try{const d=await api('/api/admin/broadcasts');el.innerHTML=d.campaigns.map(c=>{const pct=c.total?Math.round((c.sent+c.failed)/c.total*100):0;return `<div class="admin-task-row" style="display:block"><div style="display:flex;justify-content:space-between;gap:8px"><b>#${c.id} · ${escapeHtml(c.title)}</b><b>${c.status==='completed'?'ГОТОВО':c.status==='sending'?'ОТПРАВКА':c.status==='paused'?'ПАУЗА':'ЧЕРНОВИК'}</b></div><small>${c.sent}/${c.total} доставлено · ошибок ${c.failed} · ${c.target==='active_7d'?'Активные 7 дней':'Все активные'}</small><div class="broadcast-progress"><span style="width:${pct}%"></span></div>${c.status==='draft'||c.status==='paused'?`<button class="secondary-btn" style="margin-top:7px" onclick="currentBroadcastId=${c.id};document.getElementById('broadcastDraftActions').style.display='flex';startBroadcast()">ЗАПУСТИТЬ / ПРОДОЛЖИТЬ</button>`:''}</div>`;}).join('')||'Рассылок пока нет';}
+    try{const d=await api('/api/admin/broadcasts');el.innerHTML=d.campaigns.map(c=>{const pct=c.total?Math.round((c.sent+c.failed)/c.total*100):0;return `<div class="admin-task-row" style="display:block"><div style="display:flex;justify-content:space-between;gap:8px"><b>#${c.id} · ${escapeHtml(c.title)}</b><b>${c.status==='completed'?'ГОТОВО':c.status==='sending'?'ОТПРАВКА':c.status==='paused'?'ПАУЗА':'ЧЕРНОВИК'}</b></div><small>${c.sent}/${c.total} доставлено · ошибок ${c.failed} · ${c.target==='active_7d'?'Активные 7 дней':'Все активные'}</small><div class="broadcast-progress"><span style="width:${pct}%"></span></div><button class="secondary-btn" style="margin-top:7px" onclick="loadBroadcastErrors(${c.id})">ПОЧЕМУ ОШИБКИ?</button><div id="broadcastErrors${c.id}" class="broadcast-error-box" style="display:none"></div>${c.status==='draft'||c.status==='paused'?`<button class="secondary-btn" style="margin-top:7px" onclick="currentBroadcastId=${c.id};document.getElementById('broadcastDraftActions').style.display='flex';startBroadcast()">ЗАПУСТИТЬ / ПРОДОЛЖИТЬ</button>`:''}</div>`;}).join('')||'Рассылок пока нет';}
     catch(e){el.textContent=e.message;}
+}
+
+async function loadBroadcastErrors(id){
+    const box=document.getElementById('broadcastErrors'+id);if(!box)return;
+    box.style.display='block';box.textContent='Загружаю причины ошибок...';
+    try{
+        const d=await api(`/api/admin/broadcasts/${id}/errors`);
+        const lines=(d.errors||[]).map(x=>`${x.amount}× ${x.reason}`);
+        const samples=(d.samples||[]).slice(0,5).map(x=>`ID ${x.user_id}: ${x.error||'причина не записана'}`);
+        box.textContent=lines.length?`Сводка ошибок:\n${lines.join('\n')}\n\nПримеры:\n${samples.join('\n')}`:'Ошибок пока нет. Обнови статистику через несколько секунд.';
+    }catch(e){box.textContent='Не удалось получить причины: '+(e.message||'ошибка');}
 }
 
 if (!window._broadcastHistoryTimer) window._broadcastHistoryTimer=setInterval(()=>{if(profile?.is_admin)loadBroadcastHistory();},30000);
@@ -9770,6 +9781,13 @@ html,body{max-width:100%;overflow-x:hidden}
 .subscription-roulette-window [data-case-open]{width:100%;min-height:52px;margin-top:16px;border:1px solid #bd8cff;border-radius:14px;background:linear-gradient(110deg,#5c20d8,#962fff);color:#fff;font-weight:900;letter-spacing:.3px}
 .subscription-roulette-window [data-case-open]:disabled{opacity:.68}
 .jfh-claim{font-size:clamp(9px,2.7vw,12px)!important;white-space:normal!important;line-height:1.2!important}
+
+.admin-withdraw-details{border:1px solid var(--border);border-radius:16px;padding:12px;margin:12px 0;background:rgba(20,15,45,.28)}
+.admin-withdraw-details>summary{cursor:pointer;list-style:none;font-weight:800;padding:5px 2px}
+.admin-withdraw-details>summary::-webkit-details-marker{display:none}
+.admin-withdraw-details>summary:after{content:'＋';float:right;color:var(--muted)}
+.admin-withdraw-details[open]>summary:after{content:'−'}
+.broadcast-error-box{margin-top:8px;padding:9px;border:1px solid var(--border);border-radius:10px;font-size:11px;color:var(--muted);white-space:pre-wrap}
 </style>
 </body>
 </html>
