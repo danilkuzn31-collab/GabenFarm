@@ -1780,6 +1780,7 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
     <button type="button" data-admin-tab="finance" onclick="switchAdminTab('finance')">💰 Финансы</button>
     <button type="button" data-admin-tab="traffic" onclick="switchAdminTab('traffic')">🚀 Трафик</button>
     <button type="button" data-admin-tab="users" onclick="switchAdminTab('users')">👥 Пользователи</button>
+    <button type="button" data-admin-tab="review" onclick="switchAdminTab('review')">🔎 Проверка</button>
     <button type="button" data-admin-tab="security" onclick="switchAdminTab('security')">🛡 Антифрод</button>
     <button type="button" data-admin-tab="manage" onclick="switchAdminTab('manage')">⚙️ Управление</button>
     <button type="button" data-admin-tab="rewards" onclick="switchAdminTab('rewards')">🎁 Награды</button>
@@ -1842,6 +1843,12 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
     <div class="admin-user-search"><input class="trade-input" id="adminUserSearch" placeholder="Telegram ID, username или имя" onkeydown="if(event.key==='Enter')searchAdminUsers()"><button class="secondary-btn" onclick="searchAdminUsers()">НАЙТИ</button></div>
     <div id="adminUserResults" class="admin-task-list"><div class="muted">Введи Telegram ID или никнейм либо нажми «Найти» для последних пользователей.</div></div>
     <div id="adminUserDetail" class="admin-user-detail" style="display:none"></div>
+  </div>
+  <div id="adminWithdrawalReviewPanel" class="panel" style="display:none;padding:14px;margin-top:16px">
+    <h3 style="margin:0 0 8px">🔎 ПРОВЕРКА ВЫВОДОВ</h3>
+    <p class="muted" style="font-size:10px;line-height:1.5;margin:0 0 10px">Заявки с совпадениями устройств или общей Steam Trade URL приостанавливаются до решения администратора. Эти сигналы требуют проверки и сами по себе не доказывают нарушение.</p>
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><button class="secondary-btn" onclick="loadWithdrawalReviews()">⟳ ОБНОВИТЬ</button><span id="withdrawalReviewCount" class="muted" style="font-size:11px">—</span></div>
+    <div id="withdrawalReviewList" class="admin-task-list"><div class="muted">Загрузка заявок...</div></div>
   </div>
   <div id="adminSecurityPanel" class="panel" style="display:none;padding:14px;margin-top:16px">
     <h3 style="margin:0 0 8px">🛡 ПРОВЕРКА АККАУНТОВ</h3>
@@ -3456,11 +3463,13 @@ function renderInventory() {
 
         const status = x.status === 'available'
             ? 'Доступен'
-            : (x.status === 'withdraw_processing'
+            : (x.status === 'withdraw_review'
+                ? 'Ожидает проверки администратора'
+                : (x.status === 'withdraw_processing'
                 ? 'Покупка / отправка...'
                 : (x.status === 'trade_accepted'
                     ? 'Обмен принят'
-                    : (x.status === 'withdrawn' ? 'Выведен' : 'Вывод обрабатывается')));
+                    : (x.status === 'withdrawn' ? 'Выведен' : 'Вывод обрабатывается'))));
 
         return `
             <div class="inventory-card">
@@ -3632,14 +3641,15 @@ async function withdraw(id) {
     }
 
     try {
-
+        // Make sure the device signal has reached the server before risk scoring this withdrawal.
+        await registerDeviceSignal();
         const result = await api('/api/withdraw', 'POST', {
             item_id:id
         });
 
         notify(result.message || 'Вывод запущен');
-
         await loadInventory();
+        if(result.status==='review') return;
 
         // Не ограничиваемся одной проверкой: Steam/Market.CSGO может
         // подтвердить принятие трейда не сразу. Проверяем статус до 10 минут.
@@ -4977,7 +4987,7 @@ async function searchAdminUsers(page=0){
 async function openAdminUser(id){
   const box=document.getElementById('adminUserDetail');if(!box)return;box.style.display='block';box.innerHTML='Загружаем профиль...';
   try{const d=await api('/api/admin/users/'+Number(id));const u=d.user;const ledger=(d.ledger||[]).map(x=>`<div class="admin-ledger-row"><span>${escapeHtml(x.reason||'Операция')}<small>${escapeHtml(x.created_at||'')}</small></span><b>${Number(x.amount_cents)>=0?'+':''}${money(x.amount_cents)} 🌑</b></div>`).join('')||'<small class="muted">Операций пока нет</small>';
-    box.innerHTML=`<div class="admin-user-detail-head"><div><b>${escapeHtml(u.display_name||u.first_name||u.username||'Игрок')}</b><small>Telegram ID: ${Number(u.user_id)} · @${escapeHtml(u.username||'—')}</small></div><button class="secondary-btn" onclick="document.getElementById('adminUserDetail').style.display='none'">ЗАКРЫТЬ</button></div><div class="admin-user-stats"><div><small>Баланс</small><b>${money(u.balance_cents)} 🌑</b></div><div><small>Всего заработано</small><b>${money(u.total_earned_cents)} 🌑</b></div><div><small>Рефералы</small><b>${Number(d.referrals||0)}</b></div></div><p class="muted" style="font-size:10px">Регистрация: ${escapeHtml(u.created_at||'—')} · Последняя активность: ${u.last_seen_at?new Date(Number(u.last_seen_at)*1000).toLocaleString('ru-RU'):'нет данных'}<br>Статус: ${escapeHtml(u.security_status||'обычный')}</p><div class="admin-user-actions"><button class="secondary-btn" onclick="adminUserSecurity(${Number(u.user_id)},'review')">НА ПРОВЕРКУ</button>${u.security_status==='blocked'?`<button class="secondary-btn" onclick="adminUserSecurity(${Number(u.user_id)},'unblock')">РАЗБЛОКИРОВАТЬ</button>`:`<button class="secondary-btn danger" onclick="adminUserSecurity(${Number(u.user_id)},'block')">ЗАБЛОКИРОВАТЬ</button>`}</div><h4>ПОДПИСКА ПОЛЬЗОВАТЕЛЯ</h4><div class="admin-inv-form"><select class="trade-input" id="adminSubTier"><option value="premium">ПРЕМИУМ</option><option value="premium_plus">ПРЕМИУМ+</option><option value="none">СНЯТЬ ПОДПИСКУ</option></select><input class="trade-input" id="adminSubDays" type="number" min="1" max="3650" value="30" placeholder="Дней"><button class="secondary-btn" onclick="adminGrantSubscription(${Number(u.user_id)})">ВЫДАТЬ / ПРОДЛИТЬ ПОДПИСКУ</button></div><h4>УПРАВЛЕНИЕ БАЛАНСОМ</h4><div class="admin-inv-form"><input class="trade-input" id="adminBalanceAmount" type="number" min="0.01" step="0.01" placeholder="Сумма в 🌑"><input class="trade-input" id="adminBalanceReason" placeholder="Причина операции"><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><button class="secondary-btn" onclick="adminAdjustBalance(${Number(u.user_id)},'add')">＋ НАЧИСЛИТЬ</button><button class="secondary-btn" onclick="adminAdjustBalance(${Number(u.user_id)},'subtract')">− СПИСАТЬ</button></div></div><h4>УПРАВЛЕНИЕ ИНВЕНТАРЁМ</h4><div class="admin-inv-form"><input class="trade-input" id="adminInvName" placeholder="Название скина"><input class="trade-input" id="adminInvImage" placeholder="Ссылка на изображение (необязательно)"><input class="trade-input" id="adminInvValue" type="number" min="0.01" step="0.01" placeholder="Стоимость в 🌑"><input class="trade-input" id="adminInvReason" placeholder="Причина выдачи / удаления"><button class="secondary-btn" onclick="adminGrantInventory(${Number(u.user_id)})">＋ ВЫДАТЬ СКИН</button></div><div id="adminInventoryList" class="admin-task-list"><small class="muted">Загрузка инвентаря...</small></div><h4>ПОСЛЕДНИЕ ОПЕРАЦИИ</h4>${ledger}`;
+    box.innerHTML=`<div class="admin-user-detail-head"><div><b>${escapeHtml(u.display_name||u.first_name||u.username||'Игрок')}</b><small>Telegram ID: ${Number(u.user_id)} · @${escapeHtml(u.username||'—')}</small></div><button class="secondary-btn" onclick="document.getElementById('adminUserDetail').style.display='none'">ЗАКРЫТЬ</button></div><div class="admin-user-stats"><div><small>Баланс</small><b>${money(u.balance_cents)} 🌑</b></div><div><small>Всего заработано</small><b>${money(u.total_earned_cents)} 🌑</b></div><div><small>Рефералы</small><b>${Number(d.referrals||0)}</b></div></div><p class="muted" style="font-size:10px">Регистрация: ${escapeHtml(u.created_at||'—')} · Последняя активность: ${u.last_seen_at?new Date(Number(u.last_seen_at)*1000).toLocaleString('ru-RU'):'нет данных'}<br>Статус: ${escapeHtml(u.security_status||'обычный')}</p><div class="admin-user-actions"><button class="secondary-btn" onclick="adminUserSecurity(${Number(u.user_id)},'review')">НА ПРОВЕРКУ АККАУНТА</button>${u.security_status==='blocked'?`<button class="secondary-btn" onclick="adminUserSecurity(${Number(u.user_id)},'unblock')">РАЗБЛОКИРОВАТЬ АККАУНТ</button>`:`<button class="secondary-btn danger" onclick="adminUserSecurity(${Number(u.user_id)},'block')">БЛОКИРОВАТЬ АККАУНТ</button>`}${Number(u.withdrawal_blocked)?`<button class="secondary-btn" onclick="adminSetWithdrawalBlock(${Number(u.user_id)},false)">РАЗБЛОКИРОВАТЬ ВЫВОДЫ</button>`:`<button class="secondary-btn danger" onclick="adminSetWithdrawalBlock(${Number(u.user_id)},true)">ЗАБЛОКИРОВАТЬ ВЫВОДЫ</button>`}</div><p class="muted" style="font-size:10px">Выводы: ${Number(u.withdrawal_blocked)?'заблокированы':'разрешены'}${u.withdrawal_block_reason?' · '+escapeHtml(u.withdrawal_block_reason):''}</p><h4>ПОДПИСКА ПОЛЬЗОВАТЕЛЯ</h4><div class="admin-inv-form"><select class="trade-input" id="adminSubTier"><option value="premium">ПРЕМИУМ</option><option value="premium_plus">ПРЕМИУМ+</option><option value="none">СНЯТЬ ПОДПИСКУ</option></select><input class="trade-input" id="adminSubDays" type="number" min="1" max="3650" value="30" placeholder="Дней"><button class="secondary-btn" onclick="adminGrantSubscription(${Number(u.user_id)})">ВЫДАТЬ / ПРОДЛИТЬ ПОДПИСКУ</button></div><h4>УПРАВЛЕНИЕ БАЛАНСОМ</h4><div class="admin-inv-form"><input class="trade-input" id="adminBalanceAmount" type="number" min="0.01" step="0.01" placeholder="Сумма в 🌑"><input class="trade-input" id="adminBalanceReason" placeholder="Причина операции"><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><button class="secondary-btn" onclick="adminAdjustBalance(${Number(u.user_id)},'add')">＋ НАЧИСЛИТЬ</button><button class="secondary-btn" onclick="adminAdjustBalance(${Number(u.user_id)},'subtract')">− СПИСАТЬ</button></div></div><h4>УПРАВЛЕНИЕ ИНВЕНТАРЁМ</h4><div class="admin-inv-form"><input class="trade-input" id="adminInvName" placeholder="Название скина"><input class="trade-input" id="adminInvImage" placeholder="Ссылка на изображение (необязательно)"><input class="trade-input" id="adminInvValue" type="number" min="0.01" step="0.01" placeholder="Стоимость в 🌑"><input class="trade-input" id="adminInvReason" placeholder="Причина выдачи / удаления"><button class="secondary-btn" onclick="adminGrantInventory(${Number(u.user_id)})">＋ ВЫДАТЬ СКИН</button></div><div id="adminInventoryList" class="admin-task-list"><small class="muted">Загрузка инвентаря...</small></div><h4>ПОСЛЕДНИЕ ОПЕРАЦИИ</h4>${ledger}`;
     await loadAdminUserInventory(Number(u.user_id));
   }catch(e){box.textContent=e.message||'Не удалось открыть пользователя';}
 }
@@ -5048,6 +5058,17 @@ function getJakoniDeviceId(){
     return id;
   }catch(e){return 'jk-'+Math.random().toString(36).slice(2)+Date.now().toString(36);}
 }
+async function loadWithdrawalReviews(){
+ const box=document.getElementById('withdrawalReviewList');if(!box||!profile?.is_admin)return;box.innerHTML='Загрузка заявок...';
+ try{const d=await api('/api/admin/withdrawal-reviews');const rows=d.items||[];const count=document.getElementById('withdrawalReviewCount');if(count)count.textContent='На проверке: '+rows.length;
+  if(!rows.length){box.innerHTML='<div class="muted" style="padding:12px">Подозрительных заявок на вывод нет.</div>';return;}
+  box.innerHTML=rows.map(r=>`<div class="admin-task-row" style="align-items:flex-start;gap:10px"><div style="width:62px;flex:0 0 62px">${r.image?imageHtml(r.image,r.item_name):''}</div><div style="min-width:0;flex:1"><b>${escapeHtml(r.display_name||'Игрок')} ${r.username?'@'+escapeHtml(r.username):''}</b><small>Telegram ID: ${Number(r.user_id)}</small><small>Связанные ID: ${(r.linked_accounts||[]).map(Number).join(', ')||'—'}</small><small>Предмет: ${escapeHtml(r.item_name)} · ${money(r.value_cents)} 🌑</small><small>Причина: ${escapeHtml(r.reasons||'Совпадение аккаунтов')}</small><small>${new Date(Number(r.created_at)*1000).toLocaleString('ru-RU')}</small></div><div class="admin-task-actions" style="display:flex;flex-direction:column"><button onclick="approveWithdrawalReview(${Number(r.id)})">ПОДТВЕРДИТЬ ВЫВОД</button><button class="danger" onclick="blockWithdrawalReview(${Number(r.id)},${Number(r.user_id)})">БЛОКИРОВАТЬ ВЫВОДЫ</button></div></div>`).join('');
+ }catch(e){box.innerHTML=`<div class="muted">${escapeHtml(e.message||'Не удалось загрузить заявки')}</div>`;}
+}
+async function approveWithdrawalReview(id){if(!confirm('Подтвердить вывод и передать заявку в MarketCSGO?'))return;try{const d=await api(`/api/admin/withdrawal-reviews/${Number(id)}/approve`,'POST',{});notify(d.result?.message||'Вывод подтверждён и передан в MarketCSGO');await loadWithdrawalReviews();}catch(e){notify(e.message||'Не удалось подтвердить вывод');}}
+async function blockWithdrawalReview(id,userId){if(!confirm('Заблокировать дальнейшие выводы этого пользователя? Текущий предмет вернётся в его инвентарь.'))return;try{await api(`/api/admin/withdrawal-reviews/${Number(id)}/block`,'POST',{reason:'Подозрительная заявка на вывод'});notify('Выводы пользователя заблокированы');await loadWithdrawalReviews();await openAdminUser(Number(userId));}catch(e){notify(e.message||'Не удалось заблокировать выводы');}}
+async function adminSetWithdrawalBlock(userId,blocked){if(!confirm(blocked?'Заблокировать все будущие выводы этого пользователя?':'Разблокировать выводы этого пользователя?'))return;try{await api(`/api/admin/users/${Number(userId)}/withdrawal-block`,'POST',{blocked,reason:blocked?'Решение администратора':'Разблокировано администратором'});notify(blocked?'Выводы заблокированы':'Выводы разблокированы');await openAdminUser(Number(userId));}catch(e){notify(e.message||'Не удалось изменить блокировку выводов');}}
+
 async function registerDeviceSignal(){
   try{await api('/api/device/check','POST',{device_id:getJakoniDeviceId()});}catch(e){/* не блокируем загрузку приложения из-за необязательной проверки */}
 }
@@ -5865,13 +5886,14 @@ const JA_ADMIN_GROUPS={
  finance:['adminFinancePanel'],
  traffic:['jaAdminTrafficPanel'],
  users:['adminUsersPanel'],
+ review:['adminWithdrawalReviewPanel'],
  security:['adminSecurityPanel'],
  manage:['adminTasksPanel'],
  rewards:['adminGiveawaysPanel','adminRacePanel'],
  history:['adminAuditPanel','adminMarketPanel'],
  features:['adminFeaturesPanel']
 };
-const JA_ADMIN_HINTS={stats:'Основные показатели проекта',finance:'Пополнения, расходы и заявки на вывод',traffic:'Переходы, выполнения заданий и конверсия',users:'Поиск и управление аккаунтами',security:'Проверка подозрительной активности',manage:'Задания, кейсы за подписку, промокоды, выводы и рассылки',rewards:'Розыгрыши, реферальная гонка и призы',history:'Журнал действий и интеграции',features:'Цены, гарант, сейф и ручное обновление маркета'};
+const JA_ADMIN_HINTS={stats:'Основные показатели проекта',finance:'Пополнения, расходы и заявки на вывод',traffic:'Переходы, выполнения заданий и конверсия',users:'Поиск и управление аккаунтами',review:'Подозрительные заявки на вывод до отправки в MarketCSGO',security:'Проверка подозрительной активности',manage:'Задания, кейсы за подписку, промокоды, выводы и рассылки',rewards:'Розыгрыши, реферальная гонка и призы',history:'Журнал действий и интеграции',features:'Цены, гарант, сейф и ручное обновление маркета'};
 function switchAdminTab(tab){
  const root=document.getElementById('page-admin');if(!root||!profile?.is_admin)return;
  const allIds=[...new Set(Object.values(JA_ADMIN_GROUPS).flat())];
@@ -5883,6 +5905,7 @@ function switchAdminTab(tab){
  if(tab==='finance'&&typeof loadAdminFinance==='function')loadAdminFinance();
  if(tab==='traffic')loadJaAdminTraffic();
  if(tab==='users'&&typeof searchAdminUsers==='function')searchAdminUsers();
+ if(tab==='review'&&typeof loadWithdrawalReviews==='function')loadWithdrawalReviews();
  if(tab==='security'&&typeof loadSecurityReviews==='function')loadSecurityReviews();
  if(tab==='rewards'){if(typeof loadAdminGiveaways==='function')loadAdminGiveaways();if(typeof loadRace==='function')loadRace();}
  if(tab==='history'){if(typeof loadAdminAudit==='function')loadAdminAudit();if(typeof checkMarketCsgoApi==='function')checkMarketCsgoApi();}
