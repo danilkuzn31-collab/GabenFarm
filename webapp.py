@@ -26,6 +26,7 @@ from pydantic import BaseModel
 
 BOT_TOKEN = os.getenv('BOT_TOKEN', '').strip()
 MARKETCSGO_API_KEY = os.getenv('MARKETCSGO_API_KEY', '').strip()
+MARKETCSGO_API_KEY_2 = os.getenv('MARKETCSGO_API_KEY_2', '').strip()
 DB_PATH = os.getenv('DB_PATH', 'jakoni.sqlite3')
 BOT_USERNAME = os.getenv(
     'BOT_USERNAME',
@@ -2682,7 +2683,10 @@ async def case_detail(
         name = str(item[0])
         records.append({
             'name': name,
-            'display_name': name,
+            # Wear remains in the exact market hash used for image lookup,
+            # but is omitted from the label shown in free-case cards.
+            'display_name': (re.sub(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', name, flags=re.IGNORECASE)
+                             if case['id'] in ('promo_free', 'daily_free') else name),
             'image_url': (await get_catalog_image(name)) or ('/api/skin-image?name=' + quote(name, safe='')),
             'price_cents': fallback_value(item),
             'price_text': 'LIS-SKINS fixed RUB v6',
@@ -2835,7 +2839,10 @@ async def open_case(
         await con.commit()
 
     result_items = [{
-        'id': item_ids[i], 'name': d['name'], 'kind': d['kind'],
+        'id': item_ids[i], 'name': d['name'],
+        'display_name': (re.sub(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', d['name'], flags=re.IGNORECASE)
+                         if is_daily_free else d['name']),
+        'kind': d['kind'],
         'market_hash_name': d['market_hash_name'], 'value_cents': d['value_cents'],
         'image_url': d['image_url'], 'price_source': d['price_source'], 'price_text': d['price_text']
     } for i, d in enumerate(drops)]
@@ -2850,6 +2857,18 @@ async def open_case(
 @app.get('/api/inventory')
 async def inventory(user=Depends(authorized_user)):
     async with aiosqlite.connect(DB_PATH) as con:
+        # Refresh outstanding withdrawals whenever the inventory is opened.
+        # This prevents items from remaining in "Покупка / отправка" merely
+        # because the user did not open the separate status poll.
+        await ensure_market_withdrawals_schema(con)
+        cur_pending = await con.execute(
+            "SELECT custom_id,item_id,user_id,hash_name,status,api_key_slot FROM market_withdrawals "
+            "WHERE user_id=? AND status IN ('processing','pending') AND updated_at<=? "
+            "ORDER BY updated_at ASC LIMIT 5",
+            (int(user['id']), time.time() - 10)
+        )
+        for pending_row in await cur_pending.fetchall():
+            await refresh_market_withdrawal(con, pending_row)
         # После подтверждения Market.CSGO предмет сразу исчезает из инвентаря.
         await con.execute(
             '''
@@ -4153,41 +4172,70 @@ async def sell_all_inventory(user=Depends(authorized_user)):
 # WITHDRAW
 # =========================================================
 
-# Market.CSGO load protection.
-# At most two complete withdrawal workflows run simultaneously in this process.
-WITHDRAW_WORKFLOW_LIMIT = 2
-WITHDRAW_API_MIN_INTERVAL = 0.40  # minimum gap between outgoing Market.CSGO API calls
+# Market.CSGO load protection: each API key has its own pacing lock.
+# Workflows are queued instead of allowing bursts to overwhelm the upstream API.
+WITHDRAW_WORKFLOW_LIMIT = 4
+WITHDRAW_API_MIN_INTERVAL = 0.35
 _market_withdraw_semaphore = asyncio.Semaphore(WITHDRAW_WORKFLOW_LIMIT)
-_market_api_lock = asyncio.Lock()
-_market_api_last_call = 0.0
+_market_api_locks = {}
+_market_api_last_calls = {}
+_market_key_rr = 0
+_market_key_rr_lock = asyncio.Lock()
+_market_offer_cache = {}
+MARKET_OFFER_CACHE_TTL = 20
 
 
-async def market_request(method: str, params: dict):
-    """Rate-limited Market.CSGO request.
+def market_api_keys():
+    """Return configured keys without exposing them to the client or logs."""
+    return [key for key in (MARKETCSGO_API_KEY, MARKETCSGO_API_KEY_2) if key]
 
-    Safe read/search endpoints get a few bounded retries on temporary throttling
-    or server errors. buy-for is deliberately never retried automatically:
-    repeating a purchase after a timeout could create a duplicate order.
+
+def market_key_for_slot(slot: int = 0):
+    keys = market_api_keys()
+    if not keys:
+        return ''
+    return keys[max(0, min(int(slot or 0), len(keys) - 1))]
+
+
+async def choose_market_key_slot():
+    """Round-robin assignment spreads new withdrawals across configured keys."""
+    global _market_key_rr
+    keys = market_api_keys()
+    if not keys:
+        raise HTTPException(503, 'Автоматический вывод временно недоступен: не настроен MarketCSGO API.')
+    async with _market_key_rr_lock:
+        slot = _market_key_rr % len(keys)
+        _market_key_rr += 1
+    return slot
+
+
+async def market_request(method: str, params: dict, api_key: str = ''):
+    """Rate-limited Market.CSGO request bound to one selected API key.
+
+    Read endpoints retry transient errors. buy-for is never retried automatically
+    because repeating a purchase after a timeout could create a duplicate order.
     """
-    global _market_api_last_call
-    if not MARKETCSGO_API_KEY:
+    key = api_key or (market_api_keys()[0] if market_api_keys() else '')
+    if not key:
         raise HTTPException(503, 'Автоматический вывод временно недоступен: не настроен MarketCSGO API.')
     query = dict(params)
-    query['key'] = MARKETCSGO_API_KEY
-    timeout = aiohttp.ClientTimeout(total=18, connect=6)
+    query['key'] = key
+    timeout = aiohttp.ClientTimeout(total=22, connect=7)
     safe_to_retry = method in {
         'get-money', 'search-item-by-hash-name-specific',
         'get-buy-info-by-custom-id'
     }
     attempts = 3 if safe_to_retry else 1
     last_error = None
+    lock = _market_api_locks.setdefault(key, asyncio.Lock())
 
     for attempt in range(attempts):
-        async with _market_api_lock:
-            wait_for = WITHDRAW_API_MIN_INTERVAL - (time.monotonic() - _market_api_last_call)
+        async with lock:
+            last_call = _market_api_last_calls.get(key, 0.0)
+            wait_for = WITHDRAW_API_MIN_INTERVAL - (time.monotonic() - last_call)
             if wait_for > 0:
                 await asyncio.sleep(wait_for)
-            _market_api_last_call = time.monotonic()
+            _market_api_last_calls[key] = time.monotonic()
 
         try:
             async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -4205,7 +4253,7 @@ async def market_request(method: str, params: dict):
             if attempt + 1 >= attempts:
                 raise HTTPException(502, 'Нет ответа от MarketCSGO. Результат операции будет дополнительно проверен.')
         if attempt + 1 < attempts:
-            await asyncio.sleep(0.7 * (2 ** attempt))
+            await asyncio.sleep(0.8 * (2 ** attempt))
 
     raise HTTPException(502, f'MarketCSGO временно недоступен ({last_error or "ошибка запроса"}).')
 
@@ -4223,18 +4271,23 @@ async def ensure_market_withdrawals_schema(con):
     columns = {row[1] for row in await cur.fetchall()}
     if 'delivered_hash_name' not in columns:
         await con.execute("ALTER TABLE market_withdrawals ADD COLUMN delivered_hash_name TEXT NOT NULL DEFAULT ''")
+    if 'api_key_slot' not in columns:
+        await con.execute("ALTER TABLE market_withdrawals ADD COLUMN api_key_slot INTEGER NOT NULL DEFAULT 0")
 
 
-async def find_market_offers(hash_name: str):
+async def find_market_offers(hash_name: str, api_key: str = ''):
     """Получает реальные лоты с ID, пригодными для buy-for.
 
-    Важно: search-item-by-hash-name возвращает агрегированную информацию
-    о названии (например, цену/количество), но не гарантирует ID каждого
-    продаваемого лота. Для покупки нужен search-item-by-hash-name-specific.
+    Для покупки нужен search-item-by-hash-name-specific, так как агрегированный
+    поиск не гарантирует ID каждого конкретного лота.
     """
+    cache_key = (hashlib.sha256((api_key or 'default').encode()).hexdigest()[:12], normalize_item_name(hash_name))
+    cached = _market_offer_cache.get(cache_key)
+    if cached and time.monotonic() - cached[0] < MARKET_OFFER_CACHE_TTL:
+        return list(cached[1])
     data = await market_request(
         'search-item-by-hash-name-specific',
-        {'hash_name': hash_name, 'with_alfaskins': 1}
+        {'hash_name': hash_name, 'with_alfaskins': 1}, api_key=api_key
     )
     if data.get('success') is not True:
         print(
@@ -4285,16 +4338,17 @@ async def find_market_offers(hash_name: str):
         f'raw_type={type(raw).__name__}, raw_count={len(candidates)}, '
         f'valid_offers={len(offers)}'
     )
+    _market_offer_cache[cache_key] = (time.monotonic(), list(offers))
     return offers
 
 
-async def choose_market_withdraw_offer(original_hash: str, budget_cents: int):
+async def choose_market_withdraw_offer(original_hash: str, budget_cents: int, api_key: str = ''):
     """Find the exact skin first, then progressively widen substitute price bands.
 
     The stored upgrade catalogue is only a candidate-name source. Every candidate
     is checked against live MarketCSGO offers before it can be purchased.
     """
-    exact = await find_market_offers(original_hash)
+    exact = await find_market_offers(original_hash, api_key=api_key)
     exact = [x for x in exact if 0 < x['price'] <= budget_cents]
     if exact:
         return min(exact, key=lambda x: x['price']), False
@@ -4303,12 +4357,12 @@ async def choose_market_withdraw_offer(original_hash: str, budget_cents: int):
     # search gradually while never exceeding the user's original item value.
     bands = (0.90, 0.80, 0.70)
     checked_names = set()
-    semaphore = asyncio.Semaphore(5)
+    semaphore = asyncio.Semaphore(3)
 
     async def lookup_candidate(name):
         async with semaphore:
             try:
-                return await find_market_offers(name)
+                return await find_market_offers(name, api_key=api_key)
             except Exception as exc:
                 print(f'[Market.CSGO] substitute lookup failed for {name}: {type(exc).__name__}: {exc}')
                 return []
@@ -4325,7 +4379,7 @@ async def choose_market_withdraw_offer(original_hash: str, budget_cents: int):
             )
             names = [r[0] for r in await cur.fetchall() if r[0] not in checked_names]
             checked_names.update(names)
-            names = names[:60]
+            names = names[:12]
             if not names:
                 continue
             batches = await asyncio.gather(*(lookup_candidate(name) for name in names))
@@ -4342,11 +4396,11 @@ async def choose_market_withdraw_offer(original_hash: str, budget_cents: int):
 
 
 async def refresh_market_withdrawal(con, row):
-    custom_id, item_id, user_id, hash_name, status = row
+    custom_id, item_id, user_id, hash_name, status, api_key_slot = (*row, 0)[:6]
     if status not in ('processing', 'pending'):
         return status
     try:
-        info = await market_request('get-buy-info-by-custom-id', {'custom_id': custom_id})
+        info = await market_request('get-buy-info-by-custom-id', {'custom_id': custom_id}, api_key=market_key_for_slot(api_key_slot))
     except Exception:
         return status
     # Market.CSGO обычно возвращает поля покупки внутри объекта data.
@@ -4394,8 +4448,9 @@ async def refresh_market_withdrawal(con, row):
 @app.post('/api/withdraw')
 async def withdraw(payload: dict, user=Depends(authorized_user)):
     uid = int(user['id']); item_id = int(payload.get('item_id', 0)); now_ts = time.time()
-    if not MARKETCSGO_API_KEY:
+    if not market_api_keys():
         raise HTTPException(503, 'Автоматический вывод пока не настроен. Сообщи администратору.')
+    api_key_slot = await choose_market_key_slot()
     async with aiosqlite.connect(DB_PATH) as con:
         await con.execute('BEGIN IMMEDIATE')
         await ensure_market_withdrawals_schema(con)
@@ -4420,7 +4475,7 @@ async def withdraw(payload: dict, user=Depends(authorized_user)):
         cur = await con.execute("UPDATE user_inventory SET status='withdraw_processing' WHERE id=? AND user_id=? AND status='available'", (item_id, uid))
         if cur.rowcount != 1:
             await con.rollback(); raise HTTPException(409, 'Предмет уже обрабатывается.')
-        await con.execute("INSERT INTO market_withdrawals(custom_id,item_id,user_id,hash_name,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)", (custom_id,item_id,uid,item[0],'processing',now_ts,now_ts))
+        await con.execute("INSERT INTO market_withdrawals(custom_id,item_id,user_id,hash_name,status,created_at,updated_at,api_key_slot) VALUES(?,?,?,?,?,?,?,?)", (custom_id,item_id,uid,item[0],'processing',now_ts,now_ts,api_key_slot))
         await con.execute('INSERT INTO withdraw_limits(user_id,last_requested_at) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET last_requested_at=excluded.last_requested_at',(uid,now_ts))
         await con.commit()
 
@@ -4429,31 +4484,65 @@ async def withdraw(payload: dict, user=Depends(authorized_user)):
     try:
         async with _market_withdraw_semaphore:
             return await _process_market_withdrawal(
-                uid, item_id, item, custom_id, partner, token
+                uid, item_id, item, custom_id, partner, token, api_key_slot
             )
     except HTTPException:
         raise
 
 
-async def _process_market_withdrawal(uid, item_id, item, custom_id, partner, token):
+async def _process_market_withdrawal(uid, item_id, item, custom_id, partner, token, api_key_slot=0):
     # Проверяем баланс и доступные предложения до покупки. Цена из инвентаря не считается рыночной ценой.
     try:
-        balance = await market_request('get-money', {})
+        api_key = market_key_for_slot(api_key_slot)
+        balance = await market_request('get-money', {}, api_key=api_key)
+        keys = market_api_keys()
+        if (balance.get('success') is not True or str(balance.get('currency','')).upper() != 'RUB') and len(keys) > 1:
+            alternate_slot = 1 - int(api_key_slot)
+            alternate_key = market_key_for_slot(alternate_slot)
+            alternate_balance = await market_request('get-money', {}, api_key=alternate_key)
+            if (alternate_balance.get('success') is True
+                    and str(alternate_balance.get('currency', '')).upper() == 'RUB'):
+                api_key_slot, api_key, balance = alternate_slot, alternate_key, alternate_balance
+                async with aiosqlite.connect(DB_PATH) as con:
+                    await con.execute(
+                        'UPDATE market_withdrawals SET api_key_slot=?,updated_at=? WHERE custom_id=?',
+                        (api_key_slot, time.time(), custom_id)
+                    )
+                    await con.commit()
         if balance.get('success') is not True or str(balance.get('currency','')).upper() != 'RUB':
-            raise HTTPException(503, 'Не удалось подтвердить RUB-баланс MarketCSGO. Покупка не запускалась.')
-        selected, substituted = await choose_market_withdraw_offer(item[0], int(item[2] or 0))
+            raise HTTPException(503, 'Не удалось подтвердить RUB-баланс MarketCSGO по настроенным ключам. Покупка не запускалась.')
+        selected, substituted = await choose_market_withdraw_offer(item[0], int(item[2] or 0), api_key=api_key)
         if not selected:
             raise HTTPException(404, f'На MarketCSGO нет исходного скина или подходящей замены в пределах {int(item[2] or 0)/100:.2f} 🌑. Предмет остался в инвентаре.')
         price = selected['price']
+        # If the round-robin key has insufficient funds, try the other
+        # configured key before failing the user's withdrawal.
+        keys = market_api_keys()
+        if float(balance.get('money', 0)) * 100 < price and len(keys) > 1:
+            alternate_slot = 1 - int(api_key_slot)
+            alternate_key = market_key_for_slot(alternate_slot)
+            alternate_balance = await market_request('get-money', {}, api_key=alternate_key)
+            if (alternate_balance.get('success') is True
+                    and str(alternate_balance.get('currency', '')).upper() == 'RUB'
+                    and float(alternate_balance.get('money', 0)) * 100 >= price):
+                api_key_slot = alternate_slot
+                api_key = alternate_key
+                balance = alternate_balance
+                async with aiosqlite.connect(DB_PATH) as con:
+                    await con.execute(
+                        'UPDATE market_withdrawals SET api_key_slot=?,updated_at=? WHERE custom_id=?',
+                        (api_key_slot, time.time(), custom_id)
+                    )
+                    await con.commit()
         market_item_id = selected['id']
         source = selected['source']
         delivered_hash_name = selected['hash_name']
         if float(balance.get('money', 0)) * 100 < price:
             raise HTTPException(400, 'На балансе MarketCSGO недостаточно средств для покупки этого предмета.')
-        result = await market_request('buy-for', {'id':market_item_id, 'price':price, 'partner':partner, 'token':token, 'custom_id':custom_id, 'buy_alfaskin': 1 if source.upper() == 'ALFASKIN' else 0})
+        result = await market_request('buy-for', {'id':market_item_id, 'price':price, 'partner':partner, 'token':token, 'custom_id':custom_id, 'buy_alfaskin': 1 if source.upper() == 'ALFASKIN' else 0}, api_key=api_key)
         if result.get('success') is not True:
             # Не считаем отказ окончательным, пока не проверим custom_id: запрос мог пройти на стороне маркета.
-            check = await market_request('get-buy-info-by-custom-id', {'custom_id':custom_id})
+            check = await market_request('get-buy-info-by-custom-id', {'custom_id':custom_id}, api_key=api_key)
             if check.get('success') is not True and not check.get('stage'):
                 async with aiosqlite.connect(DB_PATH) as con:
                     await con.execute("UPDATE user_inventory SET status='available' WHERE id=? AND user_id=? AND status='withdraw_processing'", (item_id,uid))
@@ -4482,15 +4571,34 @@ async def _process_market_withdrawal(uid, item_id, item, custom_id, partner, tok
 
 
 @app.get('/api/withdraw/status')
-async def user_withdraw_status(user=Depends(authorized_user)):
-    uid=int(user['id']); results=[]
+async def user_withdraw_status(item_id: int = 0, user=Depends(authorized_user)):
+    uid = int(user['id'])
+    results = []
     async with aiosqlite.connect(DB_PATH) as con:
         await ensure_market_withdrawals_schema(con)
-        cur=await con.execute("SELECT custom_id,item_id,user_id,hash_name,status FROM market_withdrawals WHERE user_id=? ORDER BY id DESC LIMIT 10",(uid,)); rows=await cur.fetchall()
+        if item_id > 0:
+            cur = await con.execute(
+                "SELECT custom_id,item_id,user_id,hash_name,status,api_key_slot,updated_at "
+                "FROM market_withdrawals WHERE user_id=? AND item_id=? ORDER BY id DESC LIMIT 1",
+                (uid, int(item_id))
+            )
+        else:
+            cur = await con.execute(
+                "SELECT custom_id,item_id,user_id,hash_name,status,api_key_slot,updated_at "
+                "FROM market_withdrawals WHERE user_id=? ORDER BY id DESC LIMIT 5",
+                (uid,)
+            )
+        rows = await cur.fetchall()
+        now = time.time()
         for row in rows:
-            state=await refresh_market_withdrawal(con,row); results.append({'item_id':row[1],'name':row[3],'status':state})
+            state = row[4]
+            # Do not hammer MarketCSGO every 5 seconds from every browser.
+            # A status refresh is allowed at most once per 10 seconds per order.
+            if state in ('processing', 'pending') and now - float(row[6] or 0) >= 10:
+                state = await refresh_market_withdrawal(con, row[:6])
+            results.append({'item_id': row[1], 'name': row[3], 'status': state})
         await con.commit()
-    return {'items':results}
+    return {'items': results}
 
 # =========================================================
 # TASKS, REFERRAL RACE AND ADMIN
@@ -4916,39 +5024,37 @@ async def admin_set_user_security(user_id:int,payload:dict,user=Depends(authoriz
 
 @app.get('/api/admin/marketcsgo/status')
 async def admin_marketcsgo_status(user=Depends(authorized_user)):
-    """Безопасная проверка API Market.CSGO. Ключ никогда не возвращается клиенту."""
+    """Проверяет оба настроенных ключа, не возвращая их клиенту."""
     require_admin(user)
-    if not MARKETCSGO_API_KEY:
+    keys = market_api_keys()
+    if not keys:
         return {'configured': False, 'connected': False,
-                'message': 'Не задана переменная MARKETCSGO_API_KEY в Railway.'}
+                'message': 'Не заданы MARKETCSGO_API_KEY и MARKETCSGO_API_KEY_2 в Railway.'}
+    results = []
     timeout = aiohttp.ClientTimeout(total=12, connect=5)
-    try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(
-                'https://market.csgo.com/api/v2/get-money',
-                params={'key': MARKETCSGO_API_KEY},
-            ) as response:
-                if response.status != 200:
-                    return {'configured': True, 'connected': False,
-                            'message': f'Market.CSGO вернул HTTP {response.status}.'}
-                data = await response.json(content_type=None)
-        if not isinstance(data, dict) or data.get('success') is not True:
-            return {'configured': True, 'connected': False,
-                    'message': 'Market.CSGO отклонил запрос. Проверьте, включён ли API и верен ли ключ.'}
-        return {
-            'configured': True, 'connected': True,
-            'currency': str(data.get('currency') or 'неизвестно'),
-            'money': data.get('money'),
-            'money_settlement': data.get('money_settlement', 0),
-            'message': 'Подключение к Market.CSGO успешно.'
-        }
-    except asyncio.TimeoutError:
-        return {'configured': True, 'connected': False,
-                'message': 'Market.CSGO не ответил за 12 секунд. Попробуйте позже.'}
-    except Exception as exc:
-        print(f'[Market.CSGO] API status check failed: {type(exc).__name__}')
-        return {'configured': True, 'connected': False,
-                'message': 'Не удалось выполнить проверку API. Подробности доступны в логах сервера без раскрытия ключа.'}
+    for index, key in enumerate(keys, start=1):
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.get(
+                    'https://market.csgo.com/api/v2/get-money',
+                    params={'key': key},
+                ) as response:
+                    data = await response.json(content_type=None)
+                    ok = response.status == 200 and isinstance(data, dict) and data.get('success') is True
+                    results.append({
+                        'slot': index, 'connected': bool(ok),
+                        'currency': str(data.get('currency') or 'неизвестно') if isinstance(data, dict) else 'неизвестно',
+                        'money': data.get('money') if isinstance(data, dict) and ok else None
+                    })
+        except Exception:
+            results.append({'slot': index, 'connected': False})
+    connected = sum(1 for item in results if item['connected'])
+    return {
+        'configured': True, 'connected': connected > 0,
+        'keys_total': len(keys), 'keys_connected': connected,
+        'keys': results,
+        'message': f'Подключено ключей Market.CSGO: {connected} из {len(keys)}.'
+    }
 
 
 async def ensure_app_star_promo_schema(con):
@@ -8154,7 +8260,8 @@ async def _premium_daily_case_pool(kind: str):
             image = '/api/skin-image?name=' + quote(str(market_name), safe='')
         elif image.startswith(('http://', 'https://')):
             image = await cache_skin_image(image, str(market_name))
-        result.append((str(market_name), str(display_name or market_name), image, int(price)))
+        clean_display = re.sub(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', str(display_name or market_name), flags=re.IGNORECASE)
+        result.append((str(market_name), clean_display, image, int(price)))
     return result
 
 
@@ -8174,8 +8281,8 @@ async def premium_daily_case_catalog(kind: str='premium', user=Depends(authorize
         'kind': kind,
         'remaining_seconds': remaining,
         'items': [
-            {'name': display_name, 'market_hash_name': market_name,
-             'image_url': image, 'value_cents': price}
+            {'name': re.sub(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', display_name, flags=re.IGNORECASE),
+             'market_hash_name': market_name, 'image_url': image, 'value_cents': price}
             for market_name, display_name, image, price in rows
         ]
     }
