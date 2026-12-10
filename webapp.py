@@ -84,6 +84,73 @@ async def serve_static_asset(asset_path: str):
                 )
         except (OSError, RuntimeError, ValueError):
             continue
+
+    # Skin images are cached on Railway's local filesystem, while their paths
+    # are also stored in SQLite. A new deployment can erase webapp/skins but
+    # leave paths such as /static/skins/<sha256>.png in the database. Recover
+    # those stale URLs by finding the item name in the DB and routing it through
+    # the catalogue/Steam image resolver instead of returning a permanent 404.
+    if relative.parts and relative.parts[0] == 'skins':
+        stale_url = '/static/' + relative.as_posix()
+        item_name = ''
+        try:
+            async with aiosqlite.connect(DB_PATH) as con:
+                # The catalogue is the primary source for cached skin paths.
+                cur = await con.execute(
+                    'SELECT market_hash_name FROM upgrade_catalog WHERE image_url=? LIMIT 1',
+                    (stale_url,)
+                )
+                row = await cur.fetchone()
+                if row and row[0]:
+                    item_name = str(row[0])
+
+                # Older inventory records can contain the cached path even if
+                # their catalogue row has since been replaced.
+                if not item_name:
+                    cur = await con.execute(
+                        'SELECT item_name FROM user_inventory WHERE item_image=? AND item_name<>\'\' LIMIT 1',
+                        (stale_url,)
+                    )
+                    row = await cur.fetchone()
+                    if row and row[0]:
+                        item_name = str(row[0])
+
+                if not item_name:
+                    cur = await con.execute(
+                        'SELECT market_hash_name FROM race_skin_catalog WHERE image_url=? LIMIT 1',
+                        (stale_url,)
+                    )
+                    row = await cur.fetchone()
+                    if row and row[0]:
+                        item_name = str(row[0])
+
+                if not item_name:
+                    cur = await con.execute(
+                        'SELECT item_name FROM drop_feed WHERE item_image=? AND item_name<>\'\' LIMIT 1',
+                        (stale_url,)
+                    )
+                    row = await cur.fetchone()
+                    if row and row[0]:
+                        item_name = str(row[0])
+
+                if not item_name:
+                    cur = await con.execute(
+                        'SELECT prize_name FROM giveaways WHERE prize_image_url=? AND prize_name<>\'\' LIMIT 1',
+                        (stale_url,)
+                    )
+                    row = await cur.fetchone()
+                    if row and row[0]:
+                        item_name = str(row[0])
+        except Exception as exc:
+            print(f'[JAKONI] stale skin path lookup failed: {type(exc).__name__}')
+
+        if item_name:
+            return RedirectResponse(
+                url='/api/skin-image?name=' + quote(item_name, safe=''),
+                status_code=307,
+                headers={'Cache-Control': 'no-store'}
+            )
+
     raise HTTPException(404, 'Статический файл не найден')
 
 
