@@ -1470,6 +1470,54 @@ async def restore_database_start(message: Message):
     volume_restore_path = Path(os.getenv(
         "RESTORE_FILE_PATH", str(default_restore_path)
     )).expanduser()
+
+    # Optional one-time download from Google Drive (RESTORE_FILE_URL).
+    # The file is streamed directly to the Railway Volume; it is never kept in memory.
+    restore_url = os.getenv("RESTORE_FILE_URL", "").strip()
+    if restore_url and not volume_restore_path.is_file():
+        try:
+            volume_restore_path.parent.mkdir(parents=True, exist_ok=True)
+            await message.answer("Скачиваю резервную копию с Google Drive в Railway Volume...")
+            timeout = aiohttp.ClientTimeout(total=600, connect=30, sock_read=120)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.get(restore_url, allow_redirects=True) as response:
+                    response.raise_for_status()
+                    content_type = response.headers.get("Content-Type", "").lower()
+                    if "text/html" in content_type:
+                        html_page = await response.text()
+                        confirm = re.search(r'[?&]confirm=([0-9A-Za-z_-]+)', html_page)
+                        if confirm:
+                            from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+                            parts = urlsplit(restore_url)
+                            query = dict(parse_qsl(parts.query, keep_blank_values=True))
+                            query["confirm"] = confirm.group(1)
+                            retry_url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+                            async with session.get(retry_url, allow_redirects=True) as retry:
+                                retry.raise_for_status()
+                                if "text/html" in retry.headers.get("Content-Type", "").lower():
+                                    raise RuntimeError("Google Drive вернул страницу подтверждения вместо файла.")
+                                with volume_restore_path.open("wb") as out:
+                                    async for chunk in retry.content.iter_chunked(1024 * 1024):
+                                        out.write(chunk)
+                        else:
+                            raise RuntimeError("Google Drive не отдал файл напрямую. Проверь доступ «Все, у кого есть ссылка». ")
+                    else:
+                        with volume_restore_path.open("wb") as out:
+                            async for chunk in response.content.iter_chunked(1024 * 1024):
+                                out.write(chunk)
+            with volume_restore_path.open("rb") as downloaded:
+                if downloaded.read(16) != b"SQLite format 3\x00":
+                    volume_restore_path.unlink(missing_ok=True)
+                    raise RuntimeError("Скачанный файл не распознан как SQLite. Восстановление не выполнялось.")
+        except Exception as exc:
+            logging.exception("Google Drive restore download failed")
+            await message.answer(
+                "❌ Не удалось скачать резервную копию. База не изменялась.\n"
+                f"Причина: <code>{html.escape(type(exc).__name__ + ': ' + str(exc))}</code>",
+                parse_mode="HTML"
+            )
+            return
+
     if volume_restore_path.is_file():
         await message.answer(
             "Найдена база в Railway Volume. Начинаю проверку и восстановление..."
