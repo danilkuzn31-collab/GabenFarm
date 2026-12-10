@@ -79,7 +79,7 @@ PROMO_FREE_CASE = {'id': 'promo_free',
  'name': 'БЕСПЛАТНЫЙ ПРОМО-КЕЙС',
  'emoji': '🎁',
  'price': 0,
- 'lo': 400,
+ 'lo': 1000,
  'hi': 1500,
  'color': '#b12cff',
  'case_market_name': 'Operation Broken Fang Case',
@@ -90,7 +90,7 @@ DAILY_FREE_CASE = {'id': 'daily_free',
  'name': 'ЕЖЕДНЕВНЫЙ БЕСПЛАТНЫЙ КЕЙС',
  'emoji': '🎉',
  'price': 0,
- 'lo': 400,
+ 'lo': 1000,
  'hi': 1500,
  'color': '#35d6a2',
  'case_market_name': 'Snakebite Case',
@@ -153,11 +153,10 @@ _FREE_CASE_SNAPSHOT_LOCK = asyncio.Lock()
 # Farm-case rare drop schedule is persisted per user in SQLite (not process memory).
 
 async def ensure_free_case_catalog():
-    """Build free-case pools from real entries in the fixed LIS-SKINS snapshot.
+    """Build two independent pools of ten real CS2 skins priced 10–15 🌑.
 
-    Subscription and daily free cases use only real CS2 items priced 5–15 🌑.
-    Never silently substitute more expensive items: if the price band is empty,
-    report that the catalogue is still being populated.
+    Low-price case rewards remain in upgrade_catalog but are excluded from the
+    upgrade target selector, which continues to start at 25 🌑.
     """
     global _FREE_CASE_SNAPSHOT
     if _FREE_CASE_SNAPSHOT is not None:
@@ -173,56 +172,55 @@ async def ensure_free_case_catalog():
             cur = await con.execute("""
                 SELECT market_hash_name, display_name, price_cents
                 FROM upgrade_catalog
-                WHERE price_cents BETWEEN 500 AND 1500
+                WHERE price_cents BETWEEN 1000 AND 1500
+                  AND market_hash_name LIKE '% | %'
                   AND market_hash_name NOT LIKE 'DOTA2::%'
                   AND market_hash_name NOT LIKE 'Sticker |%'
                   AND market_hash_name NOT LIKE 'Graffiti |%'
+                  AND market_hash_name NOT LIKE 'Patch |%'
                 ORDER BY price_cents ASC, market_hash_name COLLATE NOCASE ASC
             """)
             rows = await cur.fetchall()
 
-        if not rows:
-            # Upgrade targets intentionally start at 25 🌑. Free cases must not
-            # depend on that filtered range, otherwise removing cheap upgrade
-            # targets also removes the daily and promo cases from the shop.
-            # Keep a small, real-skin fallback pool from the existing case
-            # snapshot (5–15 🌑) so the free cases remain visible and playable.
-            fallback_rows = []
-            seen_fallback = set()
+        clean_rows = []
+        seen_names = set()
+        for row in rows:
+            market_name = str(row[0] or '').strip()
+            price = int(row[2] or 0)
+            if not market_name or market_name in seen_names or not 1000 <= price <= 1500:
+                continue
+            seen_names.add(market_name)
+            clean_rows.append((market_name, str(row[1] or market_name), price))
+
+        # A fallback from the existing case snapshot is allowed only when it
+        # contains real skins already priced inside the requested 10–15 band.
+        if len(clean_rows) < 10:
             for source_case in CASES:
                 for source_item in source_case.get('items', []):
-                    item_name, category, low_value, high_value = source_item[:4]
-                    market_name = str(item_name).strip()
-                    price_value = int(low_value or 0)
-                    if (500 <= price_value <= 1500
+                    market_name, category, low_value, high_value = source_item[:4]
+                    market_name = str(market_name).strip()
+                    price = int(low_value or 0)
+                    if (1000 <= price <= 1500 and ' | ' in market_name
                             and category not in ('Sticker', 'Graffiti')
-                            and market_name not in seen_fallback):
-                        seen_fallback.add(market_name)
-                        fallback_rows.append((market_name, market_name, price_value))
-            rows = fallback_rows
-            if not rows:
-                # A final defensive fallback prevents an empty/hidden case card
-                # even if the remote market catalogue is unavailable.
-                rows = [('SSG 08 | Mainframe 001', 'SSG 08 | Mainframe 001', 1000)]
+                            and market_name not in seen_names):
+                        seen_names.add(market_name)
+                        clean_rows.append((market_name, market_name, price))
+
+        if len(clean_rows) < 10:
+            raise HTTPException(503, 'Для бесплатных кейсов пока загружено меньше 10 реальных скинов в диапазоне 10–15 🌑')
 
         def make_items(excluded):
-            candidates = [r for r in rows if str(r[0]) not in excluded]
-            if not candidates:
-                candidates = list(rows)
-            result = []
-            seen = set()
-            for row in candidates[:15]:
-                market_name = str(row[0])
-                if market_name in seen:
-                    continue
-                seen.add(market_name)
-                price = int(row[2])
-                if price > 0:
-                    result.append((market_name, 'Skin', price, price))
-            return result
+            candidates = [r for r in clean_rows if r[0] not in excluded]
+            if len(candidates) < 10:
+                # The two cases may share rewards if fewer than twenty
+                # qualifying skins exist; each case still has ten unique items.
+                candidates = list(clean_rows)
+            return [(name, 'Skin', price, price) for name, _display, price in candidates[:10]]
 
         daily = make_items(set())
-        promo = make_items({x[0] for x in daily}) or list(daily)
+        promo = make_items({x[0] for x in daily})
+        if len(daily) != 10 or len(promo) != 10:
+            raise HTTPException(503, 'Не удалось собрать по 10 разных скинов для бесплатных кейсов')
         _FREE_CASE_SNAPSHOT = (promo, daily)
         PROMO_FREE_CASE['items'], DAILY_FREE_CASE['items'] = _FREE_CASE_SNAPSHOT
 
@@ -2601,8 +2599,8 @@ async def cases(user=Depends(authorized_user)):
             safe_items = []
             for item in free_case.get('items', []):
                 name, category = item[0], item[1]
-                low = max(400, min(1500, int(item[2])))
-                high = max(400, min(1500, int(item[3])))
+                low = max(1000, min(1500, int(item[2])))
+                high = max(1000, min(1500, int(item[3])))
                 safe_items.append((name, category, low, max(low, high)))
             free_case['items'] = safe_items
     # The storefront uses real CS case artwork from Steam's public market pages.
@@ -3164,8 +3162,8 @@ async def presence(user=Depends(authorized_user)):
 
 # =========================================================
 # UPGRADE CATALOG: 1000 REAL CS2 SKINS
-# Prices are fixed JAKONI Moon snapshots in the 25..20000 range.
-# price_cents stores hundredths: 25.00 -> 2500, 20000.00 -> 2000000.
+# Upgrade targets remain 25..20000 🌑; case-only real skins from 10..24.99 🌑 are stored alongside them.
+# price_cents stores hundredths: 10.00 -> 1000, 25.00 -> 2500, 20000.00 -> 2000000.
 # =========================================================
 async def _fetch_usd_rub_rate(session):
     """Return a current USD/RUB rate; never silently invent a conversion rate."""
@@ -3189,7 +3187,7 @@ async def populate_upgrade_catalog():
     """Create the fixed 1000-item LIS-SKINS snapshot once.
 
     The JSON export is a price snapshot, so the database becomes the source of
-    truth after the first successful import. Version v11 stores RUB prices (1 Moon = 1 RUB) and only Field-Tested/Battle-Scarred wear in the 25–20,000 Moon range. The parser accepts both list-style
+    truth after the first successful import. Version v12 stores RUB prices (1 Moon = 1 RUB), 1000 upgrade targets in the 25–20,000 Moon range, plus real case-only skins in the 10–24.99 Moon range. The parser accepts both list-style
     rows and the keyed-object format used by LIS-SKINS price exports.
     """
     try:
@@ -3199,13 +3197,19 @@ async def populate_upgrade_catalog():
                 WHERE price_cents BETWEEN 2500 AND 2000000
                   AND market_hash_name NOT LIKE 'DOTA2::%'
                   AND TRIM(COALESCE(display_name,''))<>''
-                  AND price_text = 'LIS-SKINS fixed RUB v11'
+                  AND price_text = 'LIS-SKINS fixed RUB v12'
             """)
             existing = int((await cur.fetchone())[0] or 0)
+            low_cur = await con.execute("""
+                SELECT COUNT(*) FROM upgrade_catalog
+                WHERE price_cents BETWEEN 1000 AND 2499
+                  AND price_text = 'LIS-SKINS fixed RUB v12'
+            """)
+            low_count = int((await low_cur.fetchone())[0] or 0)
         # Old snapshots used USD values directly as JAKONI Moon. Rebuild that
         # snapshot once into RUB-based fixed prices; the v11 marker prevents
         # repeated rebuilds after the new 25–20,000 Moon snapshot is imported.
-        if existing == 1000:
+        if existing == 1000 and low_count >= 20:
             return
 
         url = 'https://lis-skins.com/market_export_json/csgo.json'
@@ -3314,7 +3318,7 @@ async def populate_upgrade_catalog():
                     break
             row_currency = row.get('currency') or row.get('price_currency') or row.get('currency_code') or 'USD'
             price = price_to_moon_cents(price_raw, row_currency)
-            if price is None or not 2500 <= price <= 2000000:
+            if price is None or not 1000 <= price <= 2000000:
                 continue
 
             image = str(row.get('image') or row.get('image_url') or row.get('icon_url') or row.get('icon') or row.get('thumbnail') or '').strip()
@@ -3334,17 +3338,29 @@ async def populate_upgrade_catalog():
                 f'LIS-SKINS export contains only {len(candidates)} valid unique Field-Tested/Battle-Scarred skins; 1000 required'
             )
 
-        # Keep exactly 1000 real CS2 items, sampled evenly by price rank so the
-        # entire 25–20,000 Moon interval remains represented, including rare
-        # high-value knives and gloves when present in the LIS-SKINS export.
-        ordered = sorted(candidates.values(), key=lambda x: (x[3], normalize_item_name(x[1])))
+        # Keep exactly 1000 real upgrade targets in the 25–20,000 range.
+        # Also retain all qualifying 10–24.99 skins as case-only catalogue rows.
+        ordered = sorted(
+            (x for x in candidates.values() if 2500 <= x[3] <= 2000000),
+            key=lambda x: (x[3], normalize_item_name(x[1]))
+        )
+        case_only = sorted(
+            (x for x in candidates.values() if 1000 <= x[3] < 2500),
+            key=lambda x: (x[3], normalize_item_name(x[1]))
+        )
         if len(ordered) < 1000:
-            raise RuntimeError(f'В экспорте найдено только {len(ordered)} подходящих предметов; нужно 1000')
+            raise RuntimeError(f'В экспорте найдено только {len(ordered)} подходящих апгрейд-скинов; нужно 1000')
+        if len(case_only) < 20:
+            raise RuntimeError(f'В экспорте найдено только {len(case_only)} реальных скинов 10–24.99 🌑 для кейсов; нужно минимум 20')
         last = len(ordered) - 1
         indexes = [round(i * last / 999) for i in range(1000)]
         selected = [ordered[i] for i in indexes]
         now = time.time()
-        entries = [(name, display, image, price, 'LIS-SKINS fixed RUB v11', now) for name, display, image, price in selected]
+        entries = [(name, display, image, price, 'LIS-SKINS fixed RUB v12', now) for name, display, image, price in selected]
+        entries.extend(
+            (name, display, image, price, 'LIS-SKINS fixed RUB v12', now)
+            for name, display, image, price in case_only
+        )
 
         async with aiosqlite.connect(DB_PATH) as con:
             await con.execute('BEGIN IMMEDIATE')
@@ -3355,7 +3371,7 @@ async def populate_upgrade_catalog():
             await con.commit()
         _catalog_images.clear()
         _catalog_loaded_at = 0
-        print(f'[JAKONI] Fixed LIS-SKINS catalog created: {len(entries)} unique skins (target 1000).')
+        print(f'[JAKONI] Fixed LIS-SKINS catalog created: {len(selected)} upgrade skins plus {len(case_only)} case-only skins.')
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -8110,6 +8126,38 @@ async def process_star_pre_checkout(query):
     await _original_process_star_pre_checkout(query)
 
 
+async def _premium_daily_case_pool(kind: str):
+    """Eight real CS2 skins for a subscription case, with fixed catalogue prices."""
+    lo, hi = (1000, 1400) if kind == 'premium' else (1500, 2500)
+    async with aiosqlite.connect(DB_PATH) as con:
+        cur = await con.execute("""
+            SELECT market_hash_name,display_name,image_url,price_cents
+            FROM upgrade_catalog
+            WHERE price_cents BETWEEN ? AND ?
+              AND market_hash_name LIKE '% | %'
+              AND market_hash_name NOT LIKE 'DOTA2::%'
+              AND market_hash_name NOT LIKE 'Sticker |%'
+              AND market_hash_name NOT LIKE 'Graffiti |%'
+              AND market_hash_name NOT LIKE 'Patch |%'
+            ORDER BY price_cents ASC, market_hash_name COLLATE NOCASE ASC
+            LIMIT 8
+        """, (lo, hi))
+        rows = await cur.fetchall()
+    if len(rows) < 8:
+        raise HTTPException(503, f'Для кейса {lo/100:.0f}–{hi/100:.0f} 🌑 пока загружено меньше 8 реальных скинов')
+    result = []
+    for market_name, display_name, image_url, price in rows:
+        image = str(image_url or '').strip()
+        if not image:
+            image = await get_catalog_image(str(market_name))
+        if not image:
+            image = '/api/skin-image?name=' + quote(str(market_name), safe='')
+        elif image.startswith(('http://', 'https://')):
+            image = await cache_skin_image(image, str(market_name))
+        result.append((str(market_name), str(display_name or market_name), image, int(price)))
+    return result
+
+
 @app.get('/api/features/daily-case/catalog')
 async def premium_daily_case_catalog(kind: str='premium', user=Depends(authorized_user)):
     uid=int(user['id']); now=time.time()
@@ -8121,18 +8169,26 @@ async def premium_daily_case_catalog(kind: str='premium', user=Depends(authorize
             raise HTTPException(403,'Для этого кейса нужна активная подписка')
         cur=await con.execute('SELECT claimed_at FROM app_feature_daily_claims WHERE user_id=? AND claim_type=? ORDER BY claimed_at DESC LIMIT 1',(uid,kind)); old=await cur.fetchone()
         remaining=max(0,int(86400-(now-float(old[0])))) if old else 0
-        lo,hi=(1000,1400) if kind=='premium' else (1500,2500)
-        cur=await con.execute('SELECT display_name,image_url,price_cents FROM upgrade_catalog WHERE price_cents BETWEEN ? AND ? ORDER BY price_cents DESC LIMIT 80',(lo,hi))
-        rows=await cur.fetchall()
-    return {'kind':kind,'remaining_seconds':remaining,'items':[{'name':str(r[0]),'image_url':str(r[1] or ''),'value_cents':int(r[2])} for r in rows]}
+    rows = await _premium_daily_case_pool(kind)
+    return {
+        'kind': kind,
+        'remaining_seconds': remaining,
+        'items': [
+            {'name': display_name, 'market_hash_name': market_name,
+             'image_url': image, 'value_cents': price}
+            for market_name, display_name, image, price in rows
+        ]
+    }
+
 
 @app.post('/api/features/daily-case/claim')
 async def claim_premium_daily_case(payload: dict = None, user=Depends(authorized_user)):
     uid=int(user['id']); kind=str((payload or {}).get('kind','premium'))
     if kind not in ('premium','premium_plus'): raise HTTPException(400,'Неизвестный ежедневный кейс')
+    # Draw only from the same eight real items shown in the roulette.
+    pool = await _premium_daily_case_pool(kind)
+    item = random.choice(pool)
     now=time.time()
-    # Rolling 24-hour cooldown starts at the exact moment the previous reward was claimed.
-    claim_key=str(int(now))
     async with aiosqlite.connect(DB_PATH) as con:
         await ensure_feature_schema(con); await con.commit(); await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute('SELECT tier,expires_at FROM app_subscriptions WHERE user_id=?',(uid,)); sub=await cur.fetchone()
@@ -8144,15 +8200,15 @@ async def claim_premium_daily_case(payload: dict = None, user=Depends(authorized
             remaining=max(1,int(86400-(now-float(previous[0]))))
             await con.rollback()
             raise HTTPException(409, 'Следующий кейс будет доступен через '+str(remaining)+' секунд')
-        # Premium: 10–14 internal units. Premium+: 15–25 internal units.
-        lo,hi=(1000,1400) if kind=='premium' else (1500,2500)
-        cur=await con.execute('SELECT market_hash_name,display_name,image_url,price_cents FROM upgrade_catalog WHERE price_cents BETWEEN ? AND ? ORDER BY RANDOM() LIMIT 1',(lo,hi)); item=await cur.fetchone()
-        if not item: await con.rollback(); raise HTTPException(503,'Каталог наград временно недоступен')
-        cur=await con.execute('INSERT INTO user_inventory(user_id,item_name,item_image,value_cents,status,source) VALUES(?,?,?,?,?,?)',(uid,str(item[0]),str(item[2] or ('/api/skin-image?name='+quote(str(item[0])))),int(item[3]),'available','daily_'+kind+'_subscription'))
+        market_name, display_name, image, value = item
+        cur=await con.execute('INSERT INTO user_inventory(user_id,item_name,item_image,value_cents,status,source) VALUES(?,?,?,?,?,?)',(uid,market_name,image,value,'available','daily_'+kind+'_subscription'))
         item_id=cur.lastrowid
-        await con.execute('INSERT INTO app_feature_daily_claims(user_id,claim_type,claim_date,claimed_at,item_id) VALUES(?,?,?,?,?)',(uid,kind,claim_key,now,item_id))
+        await con.execute('INSERT INTO app_feature_daily_claims(user_id,claim_type,claim_date,claimed_at,item_id) VALUES(?,?,?,?,?)',(uid,kind,str(int(now)),now,item_id))
         await con.commit()
-    return {'ok':True,'kind':kind,'remaining_seconds':86400,'item':{'id':item_id,'name':str(item[1] or item[0]),'image_url':str(item[2] or ('/api/skin-image?name='+quote(str(item[0])))),'value_cents':int(item[3])}}
+    return {'ok':True,'kind':kind,'remaining_seconds':86400,'item':{
+        'id':item_id,'name':display_name,'market_hash_name':market_name,
+        'image_url':image,'value_cents':value
+    }}
 
 
 @app.post('/api/features/free-case/claim')
@@ -8163,8 +8219,24 @@ async def claim_extra_free_case(user=Depends(authorized_user)):
         cur=await con.execute('SELECT claimed_at FROM app_free_case_claims WHERE user_id=?',(uid,)); old=await cur.fetchone()
         if old and now-float(old[0])<86400:
             await con.rollback(); raise HTTPException(429,'Бесплатный кейс ещё на перезарядке')
-        cur=await con.execute('SELECT market_hash_name,display_name,image_url,price_cents FROM upgrade_catalog WHERE price_cents BETWEEN 400 AND 1500 ORDER BY RANDOM() LIMIT 1'); item=await cur.fetchone()
-        if not item: await con.rollback(); raise HTTPException(503,'Каталог наград временно недоступен')
+        # Use the same restored 10–15 🌑 pool as the visible daily free case.
+        # The pool contains ten distinct CS2 skins; one is awarded per claim.
+        await ensure_free_case_catalog()
+        free_pool = DAILY_FREE_CASE.get('items') or []
+        if not free_pool:
+            await con.rollback()
+            raise HTTPException(503, 'Каталог бесплатного кейса временно недоступен')
+        chosen = random.choice(free_pool)
+        market_name = str(chosen[0])
+        cur = await con.execute('''
+            SELECT market_hash_name, display_name, image_url, price_cents
+            FROM upgrade_catalog WHERE market_hash_name=? AND price_cents BETWEEN 1000 AND 1500
+            LIMIT 1
+        ''', (market_name,))
+        item = await cur.fetchone()
+        if not item:
+            await con.rollback()
+            raise HTTPException(503, 'Предмет бесплатного кейса больше недоступен в каталоге')
         cur=await con.execute('INSERT INTO user_inventory(user_id,item_name,item_image,value_cents,status,source) VALUES(?,?,?,?,?,?)',(uid,str(item[0]),str(item[2] or ''),int(item[3]),'available','free_case'))
         item_id=cur.lastrowid
         await con.execute('INSERT INTO app_free_case_claims(user_id,claimed_at) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET claimed_at=excluded.claimed_at',(uid,now))
