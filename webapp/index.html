@@ -4677,9 +4677,22 @@ async function checkMarketCsgoApi(){
     const d=await api('/api/admin/marketcsgo/status');
     if(!d.configured){el.textContent='⚠️ '+d.message;return;}
     if(!d.connected){el.textContent='❌ '+d.message;return;}
-    const moneyValue=Number(d.money);
-    const frozenValue=Number(d.money_settlement||0);
-    el.textContent=`✅ ${d.message} Баланс Market.CSGO: ${Number.isFinite(moneyValue)?moneyValue.toFixed(2):'—'} ${d.currency}. Заморожено: ${Number.isFinite(frozenValue)?frozenValue.toFixed(2):'—'} ${d.currency}.`;
+    const fmt=(value)=>{
+      if(value===null||value===undefined||value==='')return '—';
+      const n=Number(value);
+      return Number.isFinite(n)?n.toFixed(2):'—';
+    };
+    const keyRows=Array.isArray(d.keys)?d.keys:[];
+    const details=keyRows.map((key)=>{
+      const slot=Number(key.slot)||0;
+      if(!key.connected)return `Ключ ${slot}: нет соединения${key.error?' ('+key.error+')':''}`;
+      const currency=key.currency||'валюта не указана';
+      return `Ключ ${slot}: баланс ${fmt(key.money)} ${currency}; заморожено ${fmt(key.money_settlement)} ${currency}`;
+    });
+    if(!details.length){
+      details.push(`Баланс: ${fmt(d.money)} ${d.currency||''}; заморожено: ${fmt(d.money_settlement)} ${d.currency||''}`);
+    }
+    el.textContent=`${d.connected?'✅':'⚠️'} ${d.message} ${details.join(' · ')}`;
   }catch(e){el.textContent='❌ Ошибка проверки: '+(e.message||'неизвестная ошибка');}
 }
 
