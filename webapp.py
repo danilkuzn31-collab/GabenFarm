@@ -139,7 +139,7 @@ _upgrade_image_retry_at = 0
 
 # JAKONI economy policy. Amounts are stored in cents (1 🌑 = 100 cents).
 PAID_CASE_TARGET_RTP = 0.70       # целевой средний возврат платных кейсов: 70%
-UPGRADE_TARGET_RTP = 0.90
+UPGRADE_TARGET_RTP = 0.70
 UPGRADE_COMMISSION = 0.0
 WITHDRAW_MIN_VALUE_CENTS = 3000
 WITHDRAW_COOLDOWN_SECONDS = 24 * 60 * 60
@@ -182,7 +182,28 @@ async def ensure_free_case_catalog():
             rows = await cur.fetchall()
 
         if not rows:
-            raise HTTPException(503, 'В каталоге пока нет доступных скинов стоимостью 5–15 🌑. Каталог обновляется — попробуй позже.')
+            # Upgrade targets intentionally start at 25 🌑. Free cases must not
+            # depend on that filtered range, otherwise removing cheap upgrade
+            # targets also removes the daily and promo cases from the shop.
+            # Keep a small, real-skin fallback pool from the existing case
+            # snapshot (5–15 🌑) so the free cases remain visible and playable.
+            fallback_rows = []
+            seen_fallback = set()
+            for source_case in CASES:
+                for source_item in source_case.get('items', []):
+                    item_name, category, low_value, high_value = source_item[:4]
+                    market_name = str(item_name).strip()
+                    price_value = int(low_value or 0)
+                    if (500 <= price_value <= 1500
+                            and category not in ('Sticker', 'Graffiti')
+                            and market_name not in seen_fallback):
+                        seen_fallback.add(market_name)
+                        fallback_rows.append((market_name, market_name, price_value))
+            rows = fallback_rows
+            if not rows:
+                # A final defensive fallback prevents an empty/hidden case card
+                # even if the remote market catalogue is unavailable.
+                rows = [('SSG 08 | Mainframe 001', 'SSG 08 | Mainframe 001', 1000)]
 
         def make_items(excluded):
             candidates = [r for r in rows if str(r[0]) not in excluded]
@@ -1028,9 +1049,17 @@ async def startup():
         await con.execute("""
             CREATE TABLE IF NOT EXISTS race_participants (
                 user_id INTEGER PRIMARY KEY,
-                joined_at REAL NOT NULL
+                joined_at REAL NOT NULL,
+                extra_referrals INTEGER NOT NULL DEFAULT 0,
+                extra_points INTEGER NOT NULL DEFAULT 0
             )
         """)
+        cur = await con.execute('PRAGMA table_info(race_participants)')
+        race_participant_columns = {row[1] for row in await cur.fetchall()}
+        if 'extra_referrals' not in race_participant_columns:
+            await con.execute('ALTER TABLE race_participants ADD COLUMN extra_referrals INTEGER NOT NULL DEFAULT 0')
+        if 'extra_points' not in race_participant_columns:
+            await con.execute('ALTER TABLE race_participants ADD COLUMN extra_points INTEGER NOT NULL DEFAULT 0')
         await con.execute("""CREATE TABLE IF NOT EXISTS race_settings (
             id INTEGER PRIMARY KEY CHECK(id=1),
             started_at REAL NOT NULL DEFAULT 0,
@@ -2337,7 +2366,11 @@ async def admin_create_event(payload:dict,user=Depends(authorized_user)):
     uid=int(user['id'])
     if uid not in {1001346082,5281303052}: raise HTTPException(403,'Нет доступа')
     title=str(payload.get('title','')).strip()[:100]; desc=str(payload.get('description','')).strip()[:500]
-    duration=int(payload.get('duration_hours',24)); reward=max(0,min(10000000,int(payload.get('reward_cents',0) or 0)))
+    try:
+        duration=int(payload.get('duration_hours',24) or 24)
+        reward=max(0,min(10000000,int(payload.get('reward_cents',0) or 0)))
+    except (TypeError,ValueError,OverflowError):
+        raise HTTPException(400,'Проверь длительность и размер награды')
     if not title or duration<1 or duration>720: raise HTTPException(400,'Укажи название и длительность от 1 до 720 часов')
     now=time.time()
     async with aiosqlite.connect(DB_PATH) as con:
@@ -2594,7 +2627,9 @@ async def cases(user=Depends(authorized_user)):
         except Exception:
             return ''
 
-    storefront_cases = CASES + ([PROMO_FREE_CASE, DAILY_FREE_CASE] if free_catalog_ready or (PROMO_FREE_CASE.get('items') and DAILY_FREE_CASE.get('items')) else [])
+    # Always render both free cases. Their item pool has an independent
+    # fallback and must not disappear when the upgrade catalogue is filtered.
+    storefront_cases = CASES + [PROMO_FREE_CASE, DAILY_FREE_CASE]
     images = await asyncio.gather(*(resolve_case_image(c) for c in storefront_cases))
     async with aiosqlite.connect(DB_PATH) as con:
         cur = await con.execute('SELECT claimed_at FROM daily_case_claims WHERE user_id=?', (int(user['id']),))
@@ -5728,13 +5763,16 @@ async def referral_race(mode: str = 'weekly', user=Depends(authorized_user)):
             date_params = ()
         cur = await con.execute(f"""SELECT rp.user_id,
                 COALESCE(NULLIF(p.display_name,''),NULLIF(p.username,''),'Участник') AS display_name,
-                COALESCE(p.username,''),COALESCE(p.photo_url,''),COUNT(r.user_id) AS refs
+                COALESCE(p.username,''),COALESCE(p.photo_url,''),COUNT(r.user_id) AS refs,
+                COALESCE(rp.extra_referrals,0),COALESCE(rp.extra_points,0)
             FROM race_participants rp
             JOIN users u ON u.user_id=rp.user_id AND u.is_active=1
             LEFT JOIN app_user_profiles p ON p.user_id=rp.user_id
             LEFT JOIN users r ON r.referrer_id=rp.user_id AND r.is_active=1 {date_filter}
-            GROUP BY rp.user_id,p.display_name,p.username,p.photo_url
-            ORDER BY refs DESC,rp.joined_at ASC LIMIT 50""", date_params)
+            GROUP BY rp.user_id,p.display_name,p.username,p.photo_url,rp.extra_referrals,rp.extra_points
+            ORDER BY (refs+COALESCE(rp.extra_referrals,0)) DESC,
+                     (refs*100+COALESCE(rp.extra_referrals,0)*100+COALESCE(rp.extra_points,0)) DESC,
+                     rp.joined_at ASC LIMIT 50""", date_params)
         rows = await cur.fetchall()
         cur = await con.execute('SELECT place,reward_cents,prize_type,skin_name,skin_image_url FROM race_prizes ORDER BY place LIMIT 10')
         prizes = await cur.fetchall()
@@ -5746,7 +5784,8 @@ async def referral_race(mode: str = 'weekly', user=Depends(authorized_user)):
         # Показываем только первое слово Telegram-имени, как в макете.
         display_name = raw_name if raw_name else (row[2] or 'Участник')
         prize = prize_map.get(place, (place, 0, 'coins', '', ''))
-        refs = int(row[4] or 0)
+        refs = int(row[4] or 0) + int(row[5] or 0)
+        extra_points = int(row[6] or 0)
         leaderboard.append({
             'place': place,
             'telegram_id': int(row[0]),
@@ -5754,7 +5793,7 @@ async def referral_race(mode: str = 'weekly', user=Depends(authorized_user)):
             'username': row[2] or '',
             'avatar': row[3] or '',
             'referrals': refs,
-            'points': refs * 100,
+            'points': refs * 100 + extra_points,
             'prize_cents': int(prize[1] or 0),
             'prize_type': prize[2] or 'coins',
             'skin_name': prize[3] or 'Скин',
@@ -6067,6 +6106,40 @@ async def admin_tasks(user=Depends(authorized_user)):
     return {'tasks':[{'id':r[0],'title':r[1],'description':r[2],'reward_cents':r[3],'active':bool(r[4]),'task_type':r[5],'channel_username':r[6],'task_link':r[7],'channel_photo_url':r[8],'participants':int(r[9] or 0)} for r in rows]}
 
 
+
+@app.post('/api/admin/tasks/{task_id}/participants')
+async def admin_add_task_giveaway_participant(task_id:int,payload:dict,user=Depends(authorized_user)):
+    require_admin(user)
+    try:
+        uid=int(payload.get('telegram_id',0) or 0)
+    except (TypeError,ValueError):
+        raise HTTPException(400,'Некорректный Telegram ID')
+    if uid<=0:
+        raise HTTPException(400,'Укажи Telegram ID участника')
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_task_schema(con)
+        await con.commit()
+        await con.execute('BEGIN IMMEDIATE')
+        cur=await con.execute('SELECT task_type,active FROM app_tasks WHERE id=?',(task_id,))
+        task=await cur.fetchone()
+        if not task or str(task[0] or '')!='giveaway':
+            await con.rollback()
+            raise HTTPException(404,'Розыгрыш-задание не найден')
+        if not int(task[1] or 0):
+            await con.rollback()
+            raise HTTPException(409,'Розыгрыш-задание уже завершено')
+        cur=await con.execute('SELECT 1 FROM users WHERE user_id=?',(uid,))
+        if not await cur.fetchone():
+            await con.rollback()
+            raise HTTPException(404,'Пользователь не найден')
+        cur=await con.execute('INSERT OR IGNORE INTO task_claims(user_id,task_id) VALUES(?,?)',(uid,task_id))
+        if cur.rowcount!=1:
+            await con.rollback()
+            raise HTTPException(409,'Пользователь уже участвует в этом розыгрыше')
+        await con.commit()
+    return {'ok':True,'task_id':task_id,'telegram_id':uid}
+
+
 @app.get('/api/admin/tasks/{task_id}/participants')
 async def admin_giveaway_participants(task_id:int,user=Depends(authorized_user)):
     require_admin(user)
@@ -6109,7 +6182,10 @@ async def admin_create_task(payload:dict,user=Depends(authorized_user)):
     require_admin(user)
     title=str(payload.get('title','')).strip()[:120]
     description=str(payload.get('description','')).strip()[:500]
-    reward=int(payload.get('reward_cents',0))
+    try:
+        reward=int(payload.get('reward_cents',0) or 0)
+    except (TypeError,ValueError,OverflowError):
+        raise HTTPException(400,'Укажи корректную награду')
     task_type=str(payload.get('task_type','manual'))
     channel=str(payload.get('channel_username','')).strip().lstrip('@')
     task_link=str(payload.get('task_link','')).strip()[:500]
@@ -6258,12 +6334,16 @@ async def admin_stop_race_timer(user=Depends(authorized_user)):
 async def admin_race_prizes(payload:dict,user=Depends(authorized_user)):
     require_admin(user)
     prizes=payload.get('prizes',[])
-    if len(prizes) != 10:
+    if not isinstance(prizes,list) or len(prizes) != 10 or any(not isinstance(row,dict) for row in prizes):
         raise HTTPException(400,'Нужно передать призы для всех 10 мест')
     async with aiosqlite.connect(DB_PATH) as con:
         await con.execute('BEGIN IMMEDIATE')
         for row in prizes:
-            place=int(row.get('place',0)); reward=int(row.get('reward_cents',0))
+            try:
+                place=int(row.get('place',0)); reward=int(row.get('reward_cents',0))
+            except (TypeError,ValueError,OverflowError):
+                await con.rollback()
+                raise HTTPException(400,'Некорректный номер места или размер приза')
             prize_type=str(row.get('prize_type','coins')).lower()
             skin_name=str(row.get('skin_name','')).strip()[:160]
             if not 1<=place<=10 or reward<0 or reward>100000000 or prize_type not in ('coins','skin'):
@@ -6543,6 +6623,313 @@ async def ensure_crash_schema(con):
         if name not in cols:
             await con.execute(f'ALTER TABLE crash_bets ADD COLUMN {name} {declaration}')
     await con.execute("UPDATE crash_bets SET remaining_stake_cents=stake_cents WHERE remaining_stake_cents=0 AND status='active'")
+
+
+
+async def _crash_advance(con, now=None):
+    """Advance the single shared Crash round using server time.
+
+    A round has an 8-second betting window, then runs until its committed
+    crash point. This function is called from every state-changing endpoint
+    inside the caller's SQLite transaction.
+    """
+    now = float(now or time.time())
+    cur = await con.execute("SELECT id,status,betting_until,started_at,crash_at,crash_duration,server_seed,seed_hash,created_at,crashed_at FROM crash_rounds ORDER BY id DESC LIMIT 1")
+    row = await cur.fetchone()
+
+    if not row or (str(row[1]) == 'crashed' and now - float(row[9] or 0) >= 4.0):
+        seed = secrets.token_hex(32)
+        point = _crash_point_from_seed(seed)
+        betting_until = now + 8.0
+        duration = max(0.0, __import__('math').log(max(1.0, point)) / 0.12)
+        seed_hash = hashlib.sha256(seed.encode('utf-8')).hexdigest()
+        cur = await con.execute(
+            """INSERT INTO crash_rounds(status,betting_until,started_at,crash_at,crash_duration,
+               server_seed,seed_hash,created_at) VALUES('betting',?,0,?,?,?, ?,?)""",
+            (betting_until, point, duration, seed, seed_hash, now)
+        )
+        round_id = int(cur.lastrowid)
+        row = (round_id, 'betting', betting_until, 0.0, point, duration, seed, seed_hash, now, 0.0)
+
+    round_id = int(row[0])
+    status = str(row[1])
+    betting_until = float(row[2] or 0)
+    started_at = float(row[3] or 0)
+    crash_at = float(row[4] or 1.0)
+    duration = float(row[5] or 0)
+
+    if status == 'betting' and now >= betting_until:
+        started_at = betting_until
+        status = 'running'
+        await con.execute(
+            "UPDATE crash_rounds SET status='running',started_at=? WHERE id=? AND status='betting'",
+            (started_at, round_id)
+        )
+
+    if status == 'running':
+        elapsed = max(0.0, now - started_at)
+        current_multiplier = min(crash_at, __import__('math').exp(0.12 * elapsed))
+
+        # Auto cashout is settled server-side. A threshold at/above the
+        # committed crash point cannot cash out before the crash.
+        cur = await con.execute(
+            """SELECT user_id,remaining_stake_cents,bet_kind,inventory_item_id,auto_cashout_multiplier
+               FROM crash_bets WHERE round_id=? AND status='active'
+               AND auto_cashout_multiplier>0 AND auto_cashout_multiplier< ?""",
+            (round_id, current_multiplier)
+        )
+        auto_rows = await cur.fetchall()
+        for bet in auto_rows:
+            uid, remaining, kind, inventory_id, auto_mult = bet
+            auto_mult = float(auto_mult or 0)
+            if auto_mult < 1.0 or auto_mult >= crash_at:
+                continue
+            payout = int(int(remaining or 0) * auto_mult)
+            cur2 = await con.execute(
+                """UPDATE crash_bets SET status='cashed',cashout_multiplier=?,
+                   payout_cents=payout_cents+?,remaining_stake_cents=0,cashed_at=?
+                   WHERE round_id=? AND user_id=? AND status='active'""",
+                (auto_mult, payout, now, round_id, int(uid))
+            )
+            if cur2.rowcount != 1:
+                continue
+            reward = await _crash_settle_payout(
+                con, int(uid), payout, str(kind or 'balance'), round_id, auto_mult, now
+            )
+            if str(kind or 'balance') == 'item' and int(inventory_id or 0):
+                await con.execute(
+                    "UPDATE user_inventory SET status='consumed' WHERE id=? AND user_id=? AND status='crash_bet'",
+                    (int(inventory_id), int(uid))
+                )
+            await con.execute(
+                "INSERT INTO economy_events(user_id,event_type,amount_cents,details_json,created_at) VALUES(?,?,?,?,?)",
+                (int(uid), 'crash_auto_cashout', payout,
+                 json.dumps({'round_id':round_id,'multiplier':auto_mult,'reward':reward}, ensure_ascii=False), now)
+            )
+
+        if now >= started_at + duration or current_multiplier >= crash_at:
+            status = 'crashed'
+            await con.execute(
+                "UPDATE crash_rounds SET status='crashed',crashed_at=? WHERE id=? AND status='running'",
+                (now, round_id)
+            )
+            # A losing skin stake is consumed; no refund or balance credit.
+            cur = await con.execute(
+                "SELECT user_id,inventory_item_id,bet_kind FROM crash_bets WHERE round_id=? AND status='active'",
+                (round_id,)
+            )
+            for uid, inventory_id, kind in await cur.fetchall():
+                if str(kind or 'balance') == 'item' and int(inventory_id or 0):
+                    await con.execute(
+                        "UPDATE user_inventory SET status='consumed' WHERE id=? AND user_id=? AND status='crash_bet'",
+                        (int(inventory_id), int(uid))
+                    )
+            await con.execute(
+                "UPDATE crash_bets SET status='lost',remaining_stake_cents=0 WHERE round_id=? AND status='active'",
+                (round_id,)
+            )
+
+    if status == 'betting':
+        multiplier = 1.0
+    elif status == 'running':
+        multiplier = min(crash_at, __import__('math').exp(0.12 * max(0.0, now - started_at)))
+    else:
+        multiplier = crash_at
+
+    return {
+        'id': round_id, 'status': status, 'betting_until': betting_until,
+        'started_at': started_at, 'crash_at': crash_at, 'duration': duration,
+        'seed_hash': str(row[7] or ''), 'created_at': float(row[8] or now),
+        'crashed_at': float(row[9] or 0), 'multiplier': round(multiplier, 2),
+        'server_time': now,
+    }
+
+
+@app.get('/api/crash/state')
+async def crash_state(user=Depends(authorized_user)):
+    uid = int(user['id'])
+    now = time.time()
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_crash_schema(con)
+        await con.commit()
+        await con.execute('BEGIN IMMEDIATE')
+        rd = await _crash_advance(con, now)
+        cur = await con.execute(
+            """SELECT stake_cents,status,remaining_stake_cents,partial_payout_cents,
+               bet_kind,inventory_item_id,item_name,item_image,half_cashout_used,
+               cashout_multiplier,payout_cents,payout_item_name,payout_item_image,
+               payout_item_value_cents,auto_cashout_multiplier
+               FROM crash_bets WHERE round_id=? AND user_id=?""",
+            (rd['id'], uid)
+        )
+        bet = await cur.fetchone()
+        cur = await con.execute(
+            "SELECT COUNT(*),COALESCE(SUM(stake_cents),0) FROM crash_bets WHERE round_id=?",
+            (rd['id'],)
+        )
+        count_row = await cur.fetchone()
+        cur = await con.execute(
+            "SELECT crash_at,crashed_at FROM crash_rounds WHERE status='crashed' ORDER BY id DESC LIMIT 10"
+        )
+        history = [{'multiplier':float(x[0] or 1)} for x in await cur.fetchall()]
+        await con.commit()
+
+    my_bet = None
+    if bet:
+        my_bet = {
+            'stake_cents':int(bet[0] or 0), 'status':str(bet[1] or ''),
+            'remaining_stake_cents':int(bet[2] or 0),
+            'partial_payout_cents':int(bet[3] or 0),
+            'bet_kind':str(bet[4] or 'balance'),
+            'inventory_item_id':int(bet[5] or 0),
+            'item_name':str(bet[6] or ''), 'item_image':str(bet[7] or ''),
+            'half_cashout_used':bool(bet[8]),
+            'cashout_multiplier':float(bet[9] or 0),
+            'payout_cents':int(bet[10] or 0),
+            'payout_item_name':str(bet[11] or ''),
+            'payout_item_image':str(bet[12] or ''),
+            'payout_item_value_cents':int(bet[13] or 0),
+            'auto_cashout_multiplier':float(bet[14] or 0),
+        }
+    return {
+        'round': {
+            'id':rd['id'], 'status':rd['status'], 'betting_until':rd['betting_until'],
+            'started_at':rd['started_at'], 'crash_at':rd['crash_at'],
+            'crash_duration':rd['duration'], 'multiplier':rd['multiplier'],
+            'server_time':rd['server_time'],
+            'betting_seconds':max(0, round(rd['betting_until']-now, 1)) if rd['status']=='betting' else 0,
+            'players':int(count_row[0] or 0), 'total_stake_cents':int(count_row[1] or 0),
+            'seed_hash':rd['seed_hash'],
+        },
+        'my_bet':my_bet, 'history':history,
+    }
+
+
+@app.get('/api/crash/inventory')
+async def crash_inventory(user=Depends(authorized_user)):
+    uid = int(user['id'])
+    async with aiosqlite.connect(DB_PATH) as con:
+        cur = await con.execute(
+            """SELECT id,item_name,item_image,value_cents FROM user_inventory
+               WHERE user_id=? AND status='available' AND value_cents>0
+               ORDER BY created_at DESC,id DESC LIMIT 200""",
+            (uid,)
+        )
+        rows = await cur.fetchall()
+    return {'items':[
+        {'id':int(r[0]),'name':str(r[1] or ''),'image':str(r[2] or ''),'value_cents':int(r[3] or 0)}
+        for r in rows
+    ]}
+
+
+@app.post('/api/crash/bet')
+async def crash_bet(payload:dict, user=Depends(authorized_user)):
+    uid = int(user['id'])
+    try:
+        stake = int(payload.get('stake_cents', 0) or 0)
+        auto = float(payload.get('auto_cashout_multiplier', 0) or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(400, 'Некорректная ставка')
+    if stake < 100 or stake > 1_000_000:
+        raise HTTPException(400, 'Ставка должна быть от 1 до 10000 🌑')
+    if auto and (not 1.10 <= auto <= 100):
+        raise HTTPException(400, 'Автовывод должен быть от 1.10x до 100x')
+    now = time.time()
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_crash_schema(con)
+        await con.commit()
+        await con.execute('BEGIN IMMEDIATE')
+        rd = await _crash_advance(con, now)
+        if rd['status'] != 'betting':
+            await con.rollback()
+            raise HTTPException(409, 'Приём ставок на этот раунд уже закрыт')
+        cur = await con.execute('SELECT balance_cents,is_active FROM users WHERE user_id=?', (uid,))
+        account = await cur.fetchone()
+        if not account or not int(account[1] or 0):
+            await con.rollback()
+            raise HTTPException(403, 'Аккаунт не активен или не найден')
+        if int(account[0] or 0) < stake:
+            await con.rollback()
+            raise HTTPException(400, 'Недостаточно JAKONI Moon для ставки')
+        cur = await con.execute('SELECT 1 FROM crash_bets WHERE round_id=? AND user_id=?', (rd['id'],uid))
+        if await cur.fetchone():
+            await con.rollback()
+            raise HTTPException(409, 'В этом раунде ставка уже сделана')
+        await con.execute('UPDATE users SET balance_cents=balance_cents-? WHERE user_id=?', (stake,uid))
+        await con.execute(
+            """INSERT INTO crash_bets(round_id,user_id,stake_cents,status,created_at,
+               remaining_stake_cents,bet_kind,auto_cashout_multiplier)
+               VALUES(?,?,?,'active',?,?,'balance',?)""",
+            (rd['id'],uid,stake,now,stake,auto)
+        )
+        await con.execute(
+            "INSERT INTO ledger(user_id,amount_cents,reason) VALUES(?,?,?)",
+            (uid,-stake,'Ставка Crash')
+        )
+        await con.execute(
+            "INSERT INTO economy_events(user_id,event_type,amount_cents,details_json,created_at) VALUES(?,?,?,?,?)",
+            (uid,'crash_bet',-stake,json.dumps({'round_id':rd['id'],'stake_cents':stake,'bet_kind':'balance'},ensure_ascii=False),now)
+        )
+        await con.commit()
+    return {'ok':True,'round_id':rd['id'],'stake_cents':stake,'status':'active'}
+
+
+@app.post('/api/crash/bet-item')
+async def crash_bet_item(payload:dict, user=Depends(authorized_user)):
+    uid = int(user['id'])
+    try:
+        item_id = int(payload.get('item_id', 0) or 0)
+        auto = float(payload.get('auto_cashout_multiplier', 0) or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(400, 'Некорректная ставка скином')
+    if item_id <= 0:
+        raise HTTPException(400, 'Выбери скин из инвентаря')
+    if auto and (not 1.10 <= auto <= 100):
+        raise HTTPException(400, 'Автовывод должен быть от 1.10x до 100x')
+    now = time.time()
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_crash_schema(con)
+        await con.commit()
+        await con.execute('BEGIN IMMEDIATE')
+        rd = await _crash_advance(con, now)
+        if rd['status'] != 'betting':
+            await con.rollback()
+            raise HTTPException(409, 'Приём ставок на этот раунд уже закрыт')
+        cur = await con.execute(
+            "SELECT item_name,item_image,value_cents FROM user_inventory WHERE id=? AND user_id=? AND status='available'",
+            (item_id,uid)
+        )
+        item = await cur.fetchone()
+        if not item:
+            await con.rollback()
+            raise HTTPException(404, 'Скин не найден или уже используется')
+        stake = int(item[2] or 0)
+        if stake < 100 or stake > 1_000_000:
+            await con.rollback()
+            raise HTTPException(400, 'Стоимость скина для ставки должна быть от 1 до 10000 🌑')
+        cur = await con.execute('SELECT 1 FROM crash_bets WHERE round_id=? AND user_id=?', (rd['id'],uid))
+        if await cur.fetchone():
+            await con.rollback()
+            raise HTTPException(409, 'В этом раунде ставка уже сделана')
+        cur = await con.execute(
+            "UPDATE user_inventory SET status='crash_bet' WHERE id=? AND user_id=? AND status='available'",
+            (item_id,uid)
+        )
+        if cur.rowcount != 1:
+            await con.rollback()
+            raise HTTPException(409, 'Скин уже используется')
+        await con.execute(
+            """INSERT INTO crash_bets(round_id,user_id,stake_cents,status,created_at,
+               remaining_stake_cents,bet_kind,inventory_item_id,item_name,item_image,auto_cashout_multiplier)
+               VALUES(?,?,?,'active',?,?,'item',?,?,?,?)""",
+            (rd['id'],uid,stake,now,stake,item_id,str(item[0] or ''),str(item[1] or ''),auto)
+        )
+        await con.execute(
+            "INSERT INTO economy_events(user_id,event_type,amount_cents,details_json,created_at) VALUES(?,?,?,?,?)",
+            (uid,'crash_bet_item',-stake,json.dumps({'round_id':rd['id'],'stake_cents':stake,'item_id':item_id,'item_name':str(item[0] or '')},ensure_ascii=False),now)
+        )
+        await con.commit()
+    return {'ok':True,'round_id':rd['id'],'stake_cents':stake,'item_name':str(item[0] or ''),'status':'active'}
 
 
 def _crash_point_from_seed(seed):
@@ -6839,15 +7226,26 @@ async def admin_create_giveaway(payload:dict,user=Depends(authorized_user)):
     require_admin(user)
     title=str(payload.get('title','')).strip()[:120];desc=str(payload.get('description','')).strip()[:500]
     ptype=str(payload.get('prize_type','catalog'));entry=str(payload.get('entry_type','free'))
-    ends=float(payload.get('ends_at') or 0);ticket_price=max(0,int(payload.get('ticket_price_cents') or 0))
-    winners=max(1,min(20,int(payload.get('winner_count') or 1)));max_tickets=max(0,min(100000,int(payload.get('max_tickets_per_user') or 0)));max_participants=max(0,min(1000000,int(payload.get('max_participants') or 0)))
+    try:
+        ends=float(payload.get('ends_at') or 0)
+        ticket_price=max(0,int(payload.get('ticket_price_cents') or 0))
+        winners=max(1,min(20,int(payload.get('winner_count') or 1)))
+        max_tickets=max(0,min(100000,int(payload.get('max_tickets_per_user') or 0)))
+        max_participants=max(0,min(1000000,int(payload.get('max_participants') or 0)))
+    except (TypeError,ValueError,OverflowError):
+        raise HTTPException(400,'Проверь дату завершения, цену билета и лимиты розыгрыша')
     raw_conditions=payload.get('conditions') or {}
+    if not isinstance(raw_conditions,dict):
+        raise HTTPException(400,'Некорректные условия участия')
     channel=str(raw_conditions.get('telegram_channel') or '').strip()
     if channel:
         channel=channel.replace('https://t.me/','').replace('http://t.me/','').replace('t.me/','').strip().strip('/').split('?',1)[0].lstrip('@')
         if not (re.fullmatch(r'[A-Za-z0-9_]{5,32}',channel) or re.fullmatch(r'-100\d{5,20}',channel)):
             raise HTTPException(400,'Укажи корректный @username канала или числовой ID канала')
-    min_deposit=max(0,min(100000000,int(raw_conditions.get('min_lifetime_deposit_cents') or 0)))
+    try:
+        min_deposit=max(0,min(100000000,int(raw_conditions.get('min_lifetime_deposit_cents') or 0)))
+    except (TypeError,ValueError,OverflowError):
+        raise HTTPException(400,'Некорректный минимальный депозит')
     sponsor_url=str(raw_conditions.get('telegram_join_url') or '').strip()[:500]
     if sponsor_url and not re.fullmatch(r'https://t\.me/(?:\+[A-Za-z0-9_-]+|[A-Za-z0-9_]{5,32}(?:\?[^\s]*)?)',sponsor_url):
         raise HTTPException(400,'Ссылка спонсора должна быть вида https://t.me/...')
@@ -6875,7 +7273,10 @@ async def admin_create_giveaway(payload:dict,user=Depends(authorized_user)):
                 pass
     elif ptype=='manual':
         prize_name=str(payload.get('prize_name','')).strip()[:120]
-        prize_value=max(0,min(100000000,int(payload.get('prize_value_cents') or 0)))
+        try:
+            prize_value=max(0,min(100000000,int(payload.get('prize_value_cents') or 0)))
+        except (TypeError,ValueError,OverflowError):
+            raise HTTPException(400,'Некорректная стоимость приза')
         prize_image=''
         if not prize_name:raise HTTPException(400,'Укажи название приза')
         image_data=str(payload.get('prize_image_base64') or '').strip()
@@ -6899,6 +7300,204 @@ async def admin_create_giveaway(payload:dict,user=Depends(authorized_user)):
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active',?)""",(title,desc,ptype,prize_name,prize_image,prize_value,catalog_name if ptype=='catalog' else '',entry,ticket_price,ends,winners,max_tickets,max_participants,json.dumps(conditions,ensure_ascii=False),now))
         gid=cur.lastrowid;await con.commit()
     return {'ok':True,'id':gid}
+
+
+
+@app.put('/api/admin/race/user')
+async def admin_set_race_user(payload:dict,user=Depends(authorized_user)):
+    require_admin(user)
+    try:
+        uid=int(payload.get('telegram_id',0) or 0)
+        extra_refs=int(payload.get('extra_referrals',0) or 0)
+        extra_points=int(payload.get('extra_points',0) or 0)
+    except (TypeError,ValueError):
+        raise HTTPException(400,'Проверь Telegram ID, рефералов и очки')
+    if uid<=0 or not 0<=extra_refs<=1_000_000 or not 0<=extra_points<=100_000_000:
+        raise HTTPException(400,'Значения участника вне допустимого диапазона')
+    now=time.time()
+    async with aiosqlite.connect(DB_PATH) as con:
+        await con.execute('BEGIN IMMEDIATE')
+        cur=await con.execute('SELECT 1 FROM users WHERE user_id=? AND is_active=1',(uid,))
+        if not await cur.fetchone():
+            await con.rollback()
+            raise HTTPException(404,'Активный пользователь не найден')
+        await con.execute(
+            """INSERT INTO race_participants(user_id,joined_at,extra_referrals,extra_points)
+               VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET
+               extra_referrals=excluded.extra_referrals,extra_points=excluded.extra_points""",
+            (uid,now,extra_refs,extra_points)
+        )
+        await con.commit()
+    return {'ok':True,'telegram_id':uid,'extra_referrals':extra_refs,'extra_points':extra_points}
+
+
+@app.post('/api/admin/giveaways/{giveaway_id}/participants')
+async def admin_add_giveaway_participant(giveaway_id:int,payload:dict,user=Depends(authorized_user)):
+    require_admin(user)
+    try:
+        uid=int(payload.get('telegram_id',0) or 0)
+        tickets=int(payload.get('tickets',1) or 1)
+    except (TypeError,ValueError):
+        raise HTTPException(400,'Проверь Telegram ID и количество билетов')
+    if uid<=0 or not 1<=tickets<=100000:
+        raise HTTPException(400,'Некорректный пользователь или количество билетов')
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_giveaway_schema(con)
+        await con.execute('BEGIN IMMEDIATE')
+        cur=await con.execute(
+            "SELECT entry_type,max_tickets_per_user,max_participants,status FROM giveaways WHERE id=?",
+            (giveaway_id,)
+        )
+        giveaway=await cur.fetchone()
+        if not giveaway or giveaway[3]!='active':
+            await con.rollback()
+            raise HTTPException(404,'Активный розыгрыш не найден')
+        cur=await con.execute('SELECT 1 FROM users WHERE user_id=?',(uid,))
+        if not await cur.fetchone():
+            await con.rollback()
+            raise HTTPException(404,'Пользователь не найден')
+        cur=await con.execute('SELECT ticket_count FROM giveaway_entries WHERE giveaway_id=? AND user_id=?',(giveaway_id,uid))
+        existing=await cur.fetchone()
+        add_count=1 if giveaway[0]=='free' else tickets
+        old_count=int(existing[0] or 0) if existing else 0
+        new_count=1 if giveaway[0]=='free' else old_count+add_count
+        max_per_user=int(giveaway[1] or 0)
+        if max_per_user and new_count>max_per_user:
+            await con.rollback()
+            raise HTTPException(400,'Превышен лимит билетов на пользователя')
+        if not existing and int(giveaway[2] or 0):
+            cur=await con.execute('SELECT COUNT(*) FROM giveaway_entries WHERE giveaway_id=?',(giveaway_id,))
+            if int((await cur.fetchone())[0] or 0)>=int(giveaway[2]):
+                await con.rollback()
+                raise HTTPException(409,'Достигнут лимит участников')
+        now=time.time()
+        await con.execute(
+            """INSERT INTO giveaway_entries(giveaway_id,user_id,ticket_count,paid_cents,created_at,updated_at)
+               VALUES(?,?,?,0,?,?) ON CONFLICT(giveaway_id,user_id) DO UPDATE SET
+               ticket_count=excluded.ticket_count,updated_at=excluded.updated_at""",
+            (giveaway_id,uid,new_count,now,now)
+        )
+        await con.commit()
+    return {'ok':True,'giveaway_id':giveaway_id,'telegram_id':uid,'tickets':new_count}
+
+
+@app.post('/api/admin/giveaways/{giveaway_id}/select-winners')
+async def admin_select_giveaway_winners(giveaway_id:int,payload:dict,user=Depends(authorized_user)):
+    require_admin(user)
+    raw_ids=payload.get('telegram_ids',[])
+    if not isinstance(raw_ids,list) or not raw_ids:
+        raise HTTPException(400,'Укажи Telegram ID победителя')
+    try:
+        ids=list(dict.fromkeys(int(x) for x in raw_ids))
+    except (TypeError,ValueError):
+        raise HTTPException(400,'Некорректный Telegram ID')
+    if any(x<=0 for x in ids):
+        raise HTTPException(400,'Некорректный Telegram ID')
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_giveaway_schema(con)
+        await con.execute('BEGIN IMMEDIATE')
+        cur=await con.execute(
+            """SELECT title,prize_type,prize_name,prize_image_url,prize_value_cents,winner_count,status
+               FROM giveaways WHERE id=?""",(giveaway_id,)
+        )
+        g=await cur.fetchone()
+        if not g or g[6]!='active':
+            await con.rollback()
+            raise HTTPException(404,'Активный розыгрыш не найден')
+        if len(ids)>int(g[5] or 1):
+            await con.rollback()
+            raise HTTPException(400,'Выбрано больше победителей, чем указано в настройках розыгрыша')
+        winners=[]
+        for place,uid in enumerate(ids,1):
+            cur=await con.execute(
+                "SELECT ticket_count FROM giveaway_entries WHERE giveaway_id=? AND user_id=? AND ticket_count>0",
+                (giveaway_id,uid)
+            )
+            if not await cur.fetchone():
+                await con.rollback()
+                raise HTTPException(400,f'Пользователь {uid} не участвует в розыгрыше')
+            cur=await con.execute("SELECT display_name FROM app_user_profiles WHERE user_id=?",(uid,))
+            profile=await cur.fetchone()
+            display=str(profile[0] if profile and profile[0] else f'Игрок {str(uid)[-4:]}')
+            await con.execute(
+                """INSERT INTO giveaway_winners(giveaway_id,user_id,ticket_number,display_name,prize_name,prize_type,awarded_at)
+                   VALUES(?,?,?,?,?,?,?)""",
+                (giveaway_id,uid,place,display,str(g[2]),str(g[1]),time.time())
+            )
+            if str(g[1])=='catalog':
+                await con.execute(
+                    """INSERT INTO user_inventory(user_id,item_name,item_image,value_cents,status,source)
+                       VALUES(?,?,?,?, 'available',?)""",
+                    (uid,str(g[2]),str(g[3] or ''),int(g[4] or 0),f'giveaway:{giveaway_id}')
+                )
+            winners.append({'user_id':uid,'display_name':display,'place':place})
+        cur=await con.execute('SELECT COUNT(*) FROM giveaway_entries WHERE giveaway_id=?',(giveaway_id,))
+        participants=int((await cur.fetchone())[0] or 0)
+        cur=await con.execute('SELECT COALESCE(SUM(ticket_count),0) FROM giveaway_entries WHERE giveaway_id=?',(giveaway_id,))
+        tickets=int((await cur.fetchone())[0] or 0)
+        result={'participants':participants,'total_tickets':tickets,'winners':winners,'prize_name':g[2],'prize_type':g[1],'manual':True}
+        await con.execute(
+            "UPDATE giveaways SET status='completed',finished_at=?,result_json=? WHERE id=? AND status='active'",
+            (time.time(),json.dumps(result,ensure_ascii=False),giveaway_id)
+        )
+        await con.commit()
+    return {'ok':True,'result':result}
+
+
+@app.post('/api/admin/tasks/{task_id}/winner')
+async def admin_choose_task_giveaway_winner(task_id:int,payload:dict,user=Depends(authorized_user)):
+    require_admin(user)
+    try:
+        uid=int(payload.get('telegram_id',0) or 0)
+    except (TypeError,ValueError):
+        raise HTTPException(400,'Некорректный Telegram ID')
+    if uid<=0:
+        raise HTTPException(400,'Укажи Telegram ID победителя')
+    async with aiosqlite.connect(DB_PATH) as con:
+        await ensure_task_schema(con)
+        await con.commit()
+        await con.execute('BEGIN IMMEDIATE')
+        cur=await con.execute("SELECT title,reward_cents,task_type,active FROM app_tasks WHERE id=?",(task_id,))
+        task=await cur.fetchone()
+        if not task or str(task[2] or '')!='giveaway':
+            await con.rollback()
+            raise HTTPException(404,'Розыгрыш-задание не найден')
+        if not int(task[3] or 0):
+            await con.rollback()
+            raise HTTPException(409,'Этот розыгрыш уже завершён')
+        cur=await con.execute('SELECT 1 FROM task_claims WHERE task_id=? AND user_id=?',(task_id,uid))
+        if not await cur.fetchone():
+            await con.rollback()
+            raise HTTPException(400,'Пользователь не участвует в этом розыгрыше')
+        cur=await con.execute('SELECT 1 FROM users WHERE user_id=?',(uid,))
+        if not await cur.fetchone():
+            await con.rollback()
+            raise HTTPException(404,'Пользователь не найден')
+        await con.execute("""CREATE TABLE IF NOT EXISTS app_task_winners(
+            task_id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,reward_cents INTEGER NOT NULL DEFAULT 0,
+            selected_at REAL NOT NULL)""")
+        cur=await con.execute('SELECT 1 FROM app_task_winners WHERE task_id=?',(task_id,))
+        if await cur.fetchone():
+            await con.rollback()
+            raise HTTPException(409,'Победитель уже выбран')
+        reward=int(task[1] or 0)
+        if reward>0:
+            await con.execute(
+                'UPDATE users SET balance_cents=balance_cents+?,total_earned_cents=total_earned_cents+? WHERE user_id=?',
+                (reward,reward,uid)
+            )
+            await con.execute(
+                'INSERT INTO ledger(user_id,amount_cents,reason) VALUES(?,?,?)',
+                (uid,reward,f'Приз за розыгрыш-задание #{task_id}')
+            )
+        await con.execute('INSERT INTO app_task_winners(task_id,user_id,reward_cents,selected_at) VALUES(?,?,?,?)',
+                          (task_id,uid,reward,time.time()))
+        await con.execute('UPDATE app_tasks SET active=0 WHERE id=?',(task_id,))
+        cur=await con.execute('SELECT display_name FROM app_user_profiles WHERE user_id=?',(uid,))
+        profile=await cur.fetchone()
+        winner_name=str(profile[0] if profile and profile[0] else f'Игрок {str(uid)[-4:]}')
+        await con.commit()
+    return {'ok':True,'winner':{'user_id':uid,'name':winner_name},'reward_cents':reward}
 
 
 @app.post('/api/admin/giveaways/{giveaway_id}/finish')
@@ -7606,11 +8205,17 @@ async def update_admin_feature_settings(payload: dict, user=Depends(authorized_u
             if value not in ('loss','opening'): raise HTTPException(400,'Недопустимый режим сейфа')
             clean[key]=value
         elif key in ('safe_price_factor',):
-            clean[key]=float(value)
+            try:
+                clean[key]=float(value)
+            except (TypeError,ValueError,OverflowError):
+                raise HTTPException(400,f'Некорректное значение {key}')
             if key=='safe_price_factor': clean[key]=max(0.1,min(0.9,clean[key]))
             else: clean[key]=max(0.1,min(1.0,clean[key]))
         else:
-            clean[key]=int(value)
+            try:
+                clean[key]=int(value)
+            except (TypeError,ValueError,OverflowError):
+                raise HTTPException(400,f'Некорректное значение {key}')
     for key in ('market_markup_min_pct','market_markup_max_pct','safe_cashback_percent'):
         if key in clean and not 0<=clean[key]<=100: raise HTTPException(400,f'Некорректное значение {key}')
     for key in ('premium_stars','premium_plus_stars','market_hunter_stars','free_reset_stars','daily_reset_stars'):
