@@ -6853,6 +6853,27 @@ async def admin_list_broadcasts(user=Depends(authorized_user)):
     return {'campaigns':rows}
 
 
+@app.get('/api/admin/broadcasts/{broadcast_id}/errors')
+async def admin_broadcast_errors(broadcast_id:int,user=Depends(authorized_user)):
+    """Return Telegram failure reasons so the admin can distinguish blocked bots from API/config errors."""
+    require_admin(user)
+    async with aiosqlite.connect(DB_PATH) as con:
+        con.row_factory = aiosqlite.Row
+        cur = await con.execute('SELECT id,title,status,total,sent,failed FROM app_broadcasts WHERE id=?',(broadcast_id,))
+        campaign = await cur.fetchone()
+        if not campaign:
+            raise HTTPException(404,'Рассылка не найдена')
+        cur = await con.execute("""SELECT COALESCE(NULLIF(error,''),'Причина не записана') AS reason, COUNT(*) AS amount
+            FROM app_broadcast_recipients
+            WHERE broadcast_id=? AND status='failed'
+            GROUP BY reason ORDER BY amount DESC LIMIT 10""",(broadcast_id,))
+        grouped = [dict(r) for r in await cur.fetchall()]
+        cur = await con.execute("""SELECT user_id,error FROM app_broadcast_recipients
+            WHERE broadcast_id=? AND status='failed' ORDER BY id DESC LIMIT 8""",(broadcast_id,))
+        samples = [dict(r) for r in await cur.fetchall()]
+    return {'campaign':dict(campaign),'errors':grouped,'samples':samples}
+
+
 @app.post('/api/admin/broadcasts')
 async def admin_create_broadcast(payload:dict,user=Depends(authorized_user)):
     require_admin(user)
