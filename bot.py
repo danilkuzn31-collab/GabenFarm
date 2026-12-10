@@ -1472,44 +1472,82 @@ async def restore_database_start(message: Message):
     )).expanduser()
 
     # Optional one-time download from Google Drive (RESTORE_FILE_URL).
-    # The file is streamed directly to the Railway Volume; it is never kept in memory.
+    # Supports the standard Drive share URL and the newer usercontent download endpoint.
     restore_url = os.getenv("RESTORE_FILE_URL", "").strip()
     if restore_url and not volume_restore_path.is_file():
         try:
+            from urllib.parse import urlsplit, parse_qs
             volume_restore_path.parent.mkdir(parents=True, exist_ok=True)
             await message.answer("Скачиваю резервную копию с Google Drive в Railway Volume...")
-            timeout = aiohttp.ClientTimeout(total=600, connect=30, sock_read=120)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(restore_url, allow_redirects=True) as response:
-                    response.raise_for_status()
-                    content_type = response.headers.get("Content-Type", "").lower()
-                    if "text/html" in content_type:
-                        html_page = await response.text()
-                        confirm = re.search(r'[?&]confirm=([0-9A-Za-z_-]+)', html_page)
-                        if confirm:
-                            from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
-                            parts = urlsplit(restore_url)
-                            query = dict(parse_qsl(parts.query, keep_blank_values=True))
-                            query["confirm"] = confirm.group(1)
-                            retry_url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+            timeout = aiohttp.ClientTimeout(total=900, connect=30, sock_read=180)
+            file_id_match = re.search(r"(?:/d/|[?&]id=)([A-Za-z0-9_-]{10,})", restore_url)
+            file_id = file_id_match.group(1) if file_id_match else ""
+            candidates = [restore_url]
+            if file_id:
+                candidates.insert(0, f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t")
+                candidates.append(f"https://drive.google.com/uc?export=download&id={file_id}&confirm=t")
+
+            downloaded_ok = False
+            async with aiohttp.ClientSession(timeout=timeout, cookie_jar=aiohttp.CookieJar()) as session:
+                last_reason = "Google Drive вернул страницу HTML вместо файла."
+                for candidate in candidates:
+                    # Try the direct endpoint, then honor Drive's confirmation cookie/token.
+                    async with session.get(candidate, allow_redirects=True) as response:
+                        response.raise_for_status()
+                        content_type = response.headers.get("Content-Type", "").lower()
+                        if "text/html" not in content_type:
+                            with volume_restore_path.open("wb") as out:
+                                async for chunk in response.content.iter_chunked(1024 * 1024):
+                                    out.write(chunk)
+                            downloaded_ok = True
+                            break
+                        page = await response.text()
+                        token = ""
+                        for cookie in session.cookie_jar:
+                            if cookie.key.startswith("download_warning"):
+                                token = cookie.value
+                                break
+                        if not token:
+                            patterns = [
+                                r'name="confirm"\s+value="([^"]+)"',
+                                r'[?&]confirm=([0-9A-Za-z_-]+)',
+                                r'confirm=([0-9A-Za-z_-]+)',
+                            ]
+                            for pattern in patterns:
+                                found = re.search(pattern, page)
+                                if found:
+                                    token = found.group(1)
+                                    break
+                        if token:
+                            parts = urlsplit(candidate)
+                            query = parse_qs(parts.query)
+                            query["confirm"] = [token]
+                            from urllib.parse import urlencode, urlunsplit
+                            retry_url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query, doseq=True), parts.fragment))
                             async with session.get(retry_url, allow_redirects=True) as retry:
                                 retry.raise_for_status()
-                                if "text/html" in retry.headers.get("Content-Type", "").lower():
-                                    raise RuntimeError("Google Drive вернул страницу подтверждения вместо файла.")
-                                with volume_restore_path.open("wb") as out:
-                                    async for chunk in retry.content.iter_chunked(1024 * 1024):
-                                        out.write(chunk)
+                                retry_type = retry.headers.get("Content-Type", "").lower()
+                                if "text/html" not in retry_type:
+                                    with volume_restore_path.open("wb") as out:
+                                        async for chunk in retry.content.iter_chunked(1024 * 1024):
+                                            out.write(chunk)
+                                    downloaded_ok = True
+                                    break
+                                last_reason = "Google Drive продолжает возвращать страницу подтверждения, а не файл."
                         else:
-                            raise RuntimeError("Google Drive не отдал файл напрямую. Проверь доступ «Все, у кого есть ссылка». ")
-                    else:
-                        with volume_restore_path.open("wb") as out:
-                            async for chunk in response.content.iter_chunked(1024 * 1024):
-                                out.write(chunk)
+                            last_reason = "Google Drive вернул HTML-страницу без токена подтверждения. Проверь доступ к файлу."
+            if not downloaded_ok:
+                raise RuntimeError(last_reason)
+
             with volume_restore_path.open("rb") as downloaded:
                 if downloaded.read(16) != b"SQLite format 3\x00":
                     volume_restore_path.unlink(missing_ok=True)
                     raise RuntimeError("Скачанный файл не распознан как SQLite. Восстановление не выполнялось.")
         except Exception as exc:
+            try:
+                volume_restore_path.unlink(missing_ok=True)
+            except Exception:
+                pass
             logging.exception("Google Drive restore download failed")
             await message.answer(
                 "❌ Не удалось скачать резервную копию. База не изменялась.\n"
