@@ -2407,15 +2407,16 @@ function skinImageFailed(img) {
 }
 
 function imageHtml(url, name='') {
-    // Do not expose stale Railway /static/skins paths or hotlink external CDN
-    // images in Telegram WebView. A named CS2 item always uses the same-origin
-    // durable proxy; the server resolves it from all feature tables and SQLite cache.
+    // Prefer the image URL already resolved by the backend (LIS-SKINS snapshot,
+    // drop record, giveaway or race catalogue). If that URL is stale or a CDN
+    // hotlink is blocked, skinImageFailed() retries through the durable proxy.
     const cleanName = String(name || '').trim();
-    const rawUrl = String(url || '');
+    const rawUrl = String(url || '').trim();
     const isCaseArtwork = rawUrl.includes('/assets/cases/') || rawUrl.includes('/cases/');
-    let src = (cleanName && !isCaseArtwork)
+    const usableUrl = rawUrl && /^(https?:\/\/|\/static\/|\/api\/)/i.test(rawUrl);
+    let src = usableUrl ? itemImage(rawUrl) : (cleanName && !isCaseArtwork
         ? API_BASE + '/api/skin-image?name=' + encodeURIComponent(cleanName)
-        : itemImage(url);
+        : itemImage(url));
     if (!src) {
         return `<div class="skin-visual"><div class="skin-image-fallback" role="img" aria-label="${escapeHtml(name)}"><span>✦</span><small>Изображение недоступно</small></div></div>`;
     }
