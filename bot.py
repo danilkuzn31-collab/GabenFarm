@@ -2,6 +2,8 @@ import asyncio
 import logging
 import os
 import html
+import json
+import time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import uuid
@@ -62,6 +64,9 @@ TASKS = [
 MIN_ORDER_CENTS = 40000  # 400 JAKONI Stars = 400 RUB при курсе 1 Star = 1 RUB
 
 logging.basicConfig(level=logging.INFO)
+# Aiogram emits one INFO record for every handled Telegram update. At high
+# traffic this can exceed Railway's log ingestion limit without adding value.
+logging.getLogger("aiogram.event").setLevel(logging.WARNING)
 dp = Dispatcher()
 
 # Состояние ожидания фото товара для команды /setphoto ID.
@@ -69,7 +74,8 @@ WAITING_PRODUCT_PHOTO = set()
 
 
 def db():
-    return aiosqlite.connect(DB_PATH)
+    # Give concurrent Mini App / bot transactions time to pass SQLite write locks.
+    return aiosqlite.connect(DB_PATH, timeout=30)
 
 
 def money(cents):
@@ -103,6 +109,10 @@ def admin_keyboard():
 
 async def init_db():
     async with db() as con:
+        # WAL allows bot polling and Mini App requests to read while writes occur.
+        await con.execute("PRAGMA journal_mode=WAL")
+        await con.execute("PRAGMA synchronous=NORMAL")
+        await con.execute("PRAGMA busy_timeout=30000")
         await con.execute("""
         CREATE TABLE IF NOT EXISTS users (
             user_id INTEGER PRIMARY KEY,
@@ -381,15 +391,24 @@ async def is_blocked(user_id):
 async def is_subscribed(bot, user_id):
     if len(CHANNELS) != 3:
         return False
-    for channel, _ in CHANNELS:
-        try:
-            member = await bot.get_chat_member(channel, user_id)
-            if member.status in ("left", "kicked"):
-                return False
-        except Exception:
-            logging.exception("Subscription check failed for %s", channel)
-            return False
-    return True
+
+    # The previous sequential loop waited for three Telegram API round trips.
+    # Check all required channels concurrently to reduce the user's wait time.
+    results = await asyncio.gather(
+        *(bot.get_chat_member(channel, user_id) for channel, _ in CHANNELS),
+        return_exceptions=True,
+    )
+    subscribed = True
+    for (channel, _), result in zip(CHANNELS, results):
+        if isinstance(result, Exception):
+            logging.warning(
+                "Subscription check failed for %s: %s",
+                channel, type(result).__name__,
+            )
+            subscribed = False
+        elif result.status in ("left", "kicked"):
+            subscribed = False
+    return subscribed
 
 
 async def ensure_user(user, referrer_id=None):

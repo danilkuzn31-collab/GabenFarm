@@ -94,7 +94,7 @@ async def serve_static_asset(asset_path: str):
         stale_url = '/static/' + relative.as_posix()
         item_name = ''
         try:
-            async with aiosqlite.connect(DB_PATH) as con:
+            async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                 # The catalogue is the primary source for cached skin paths.
                 cur = await con.execute(
                     'SELECT market_hash_name FROM upgrade_catalog WHERE image_url=? LIMIT 1',
@@ -264,7 +264,7 @@ async def ensure_free_case_catalog():
             PROMO_FREE_CASE['items'], DAILY_FREE_CASE['items'] = _FREE_CASE_SNAPSHOT
             return
 
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             cur = await con.execute("""
                 SELECT market_hash_name, display_name, image_url, price_cents
                 FROM upgrade_catalog
@@ -560,7 +560,7 @@ async def load_image_catalog(force=False):
         images = {}
         # Preserve local, previously cached image URLs as the preferred source.
         try:
-            async with aiosqlite.connect(DB_PATH) as con:
+            async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                 cur = await con.execute("""
                     SELECT market_hash_name, display_name, image_url
                     FROM upgrade_catalog
@@ -798,7 +798,7 @@ async def get_catalog_image(hash_name):
         return ''
 
     try:
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             cur = await con.execute('SELECT image_url FROM upgrade_catalog WHERE market_hash_name=? LIMIT 1', (raw_name,))
             image_row = await cur.fetchone()
         stored = str(image_row[0] or '').strip() if image_row else ''
@@ -841,7 +841,7 @@ async def get_catalog_image(hash_name):
         if local and local.startswith('/static/'):
             image = local
             try:
-                async with aiosqlite.connect(DB_PATH) as con:
+                async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                     await con.execute(
                         'UPDATE upgrade_catalog SET image_url=? WHERE market_hash_name=? OR display_name=?',
                         (image, raw_name, raw_name)
@@ -865,7 +865,7 @@ async def get_catalog_image(hash_name):
             local = await cache_skin_image(steam_image, raw_name)
             resolved = local or steam_image
             try:
-                async with aiosqlite.connect(DB_PATH) as con:
+                async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                     await con.execute(
                         'UPDATE upgrade_catalog SET image_url=? WHERE market_hash_name=? OR display_name=?',
                         (resolved, raw_name, raw_name)
@@ -969,7 +969,7 @@ async def authorized_user(
     # Администраторы всегда сохраняют доступ к панели проверки.
     if uid not in ADMIN_IDS:
         try:
-            async with aiosqlite.connect(DB_PATH) as con:
+            async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                 cur = await con.execute(
                     'SELECT status, reason FROM app_account_security WHERE user_id=?',
                     (uid,)
@@ -993,7 +993,7 @@ async def authorized_user(
 async def startup():
     WEB_DIR.mkdir(parents=True, exist_ok=True)
 
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
 
         # Не удаляем game_sessions при перезапуске: прогресс игроков должен сохраняться.
 
@@ -1630,7 +1630,7 @@ async def _settle_cashback_weeks(con, uid, now_epoch=None):
 @app.get('/api/cashback')
 async def get_weekly_cashback(user=Depends(authorized_user)):
     uid=int(user['id']); now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         await _settle_cashback_weeks(con,uid,now)
         rate,deposits,label=await _cashback_tier(con,uid)
@@ -1650,7 +1650,7 @@ async def get_weekly_cashback(user=Depends(authorized_user)):
 @app.post('/api/cashback/claim')
 async def claim_weekly_cashback(user=Depends(authorized_user)):
     uid=int(user['id']); now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         await _settle_cashback_weeks(con,uid,now)
         cur=await con.execute("SELECT COALESCE(SUM(cashback_cents),0) FROM app_cashback_weeks WHERE user_id=? AND status='available' AND expires_at>?",(uid,now))
@@ -1678,7 +1678,7 @@ async def cashback_settlement_worker():
             # and expiry sweep at Tuesday 00:00 (Moscow time).
             due = first_run or (local_now.weekday() == 6 and local_now.hour == 0 and local_now.minute < 2) or (local_now.weekday() == 1 and local_now.hour == 0 and local_now.minute < 2)
             if due:
-                async with aiosqlite.connect(DB_PATH) as con:
+                async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                     await ensure_cashback_schema(con)
                     cutoff_utc = (local_now - dt.timedelta(days=84)).astimezone(dt.timezone.utc).replace(tzinfo=None).strftime('%Y-%m-%d %H:%M:%S')
                     cur = await con.execute('SELECT DISTINCT user_id FROM ledger WHERE datetime(created_at)>=datetime(?)', (cutoff_utc,))
@@ -1709,7 +1709,7 @@ async def start_cashback_settlement_worker():
 async def me(user=Depends(authorized_user)):
     uid = int(user['id'])
 
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await touch_app_user_profile(con, user)
         await ensure_profile_progress_schema(con)
         medals = await get_profile_medals(con, uid)
@@ -1855,7 +1855,7 @@ async def star_payment_packages(user=Depends(authorized_user)):
 async def current_topup_promo(user=Depends(authorized_user)):
     """Returns the shared +11% deposit code, rotated automatically every 12 hours."""
     now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_profile_progress_schema(con)
         await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute("SELECT id,code,expires_at FROM app_topup_promos WHERE auto_generated=1 AND active=1 AND expires_at>? ORDER BY id DESC LIMIT 1",(now,))
@@ -1887,7 +1887,7 @@ async def preview_topup_promo(payload:dict, user=Depends(authorized_user)):
     if not re.fullmatch(r'[A-Z0-9_-]{3,64}',code):
         raise HTTPException(400,'Проверь промокод')
     base=stars * TELEGRAM_STAR_RATE_NUM * 10
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_profile_progress_schema(con)
         cur=await con.execute("SELECT id,percent,max_uses,uses FROM app_topup_promos WHERE code=? AND active=1 AND (auto_generated=0 OR expires_at=0 OR expires_at>?)",(code,time.time()))
         row=await cur.fetchone()
@@ -1905,7 +1905,7 @@ async def preview_topup_promo(payload:dict, user=Depends(authorized_user)):
 @app.get('/api/admin/topup-promocodes')
 async def admin_topup_promocodes(user=Depends(authorized_user)):
     require_admin(user)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_profile_progress_schema(con)
         cur=await con.execute("SELECT id,code,percent,max_uses,uses,active FROM app_topup_promos ORDER BY id DESC")
         rows=await cur.fetchall()
@@ -1924,7 +1924,7 @@ async def admin_create_topup_promocode(payload:dict,user=Depends(authorized_user
         raise HTTPException(400,'Код: A-Z, 0-9, _ или -, от 3 до 64 символов')
     if not 1 <= percent <= 100 or not 1 <= uses <= 1000000:
         raise HTTPException(400,'Процент должен быть 1–100%, лимит — 1–1 000 000')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_profile_progress_schema(con)
         try:
             await con.execute("INSERT INTO app_topup_promos(code,percent,max_uses) VALUES(?,?,?)",(code,percent,uses))
@@ -1939,7 +1939,7 @@ async def admin_create_topup_promocode(payload:dict,user=Depends(authorized_user
 async def admin_toggle_topup_promocode(promo_id:int,payload:dict,user=Depends(authorized_user)):
     require_admin(user)
     active=1 if payload.get('active',False) else 0
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_profile_progress_schema(con)
         cur=await con.execute("UPDATE app_topup_promos SET active=? WHERE id=?",(active,promo_id))
         await con.commit()
@@ -1967,7 +1967,7 @@ async def create_star_invoice(payload: dict, user=Depends(authorized_user)):
     promo_bonus_cents = 0
     credit_cents = base_credit_cents
     invoice_payload = f'jakoni-stars:{uid}:{stars}:{secrets.token_urlsafe(18)}'
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_profile_progress_schema(con)
         if promo_code:
             await con.execute('BEGIN IMMEDIATE')
@@ -1999,7 +1999,7 @@ async def create_star_invoice(payload: dict, user=Depends(authorized_user)):
             'prices': [{'label': f'{stars} Telegram Stars', 'amount': stars}],
         })
     except Exception:
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             await con.execute("UPDATE star_payments SET status='invoice_error' WHERE payload=? AND status='pending'", (invoice_payload,))
             await con.commit()
         raise
@@ -2020,7 +2020,7 @@ async def process_star_successful_payment(message):
         return
     if not uid or not charge_id or payment.get('currency') != 'XTR':
         return
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         cur = await con.execute('SELECT user_id,stars,credit_cents,status FROM star_payments WHERE payload=?', (payload,))
         row = await cur.fetchone()
@@ -2076,7 +2076,7 @@ async def process_star_pre_checkout(query):
     except (TypeError, ValueError):
         return
     valid = (query.get('currency') == 'XTR' and TELEGRAM_STAR_MIN_DEPOSIT <= stars <= TELEGRAM_STAR_MAX_DEPOSIT)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute("SELECT 1 FROM star_payments WHERE payload=? AND user_id=? AND stars=? AND status='pending'", (payload, uid, stars))
         valid = valid and bool(await cur.fetchone())
     answer = {'pre_checkout_query_id': qid, 'ok': bool(valid)}
@@ -2099,7 +2099,7 @@ async def telegram_payment_webhook(update: dict, x_telegram_bot_api_secret_token
     if refunded and refunded.get('currency') == 'XTR':
         charge_id = str(refunded.get('telegram_payment_charge_id') or '')
         refund_stars = int(refunded.get('total_amount') or 0)
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             await con.execute('BEGIN IMMEDIATE')
             cur = await con.execute("SELECT user_id,stars,credit_cents,status FROM star_payments WHERE telegram_charge_id=?", (charge_id,))
             row = await cur.fetchone()
@@ -2119,7 +2119,7 @@ async def battle_expiry_worker():
     while True:
         try:
             now=time.time()
-            async with aiosqlite.connect(DB_PATH) as con:
+            async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                 await con.execute('BEGIN IMMEDIATE')
                 cur=await con.execute("SELECT id FROM battles WHERE status='waiting' AND expires_at<=?",(now,))
                 ids=[int(row[0]) for row in await cur.fetchall()]
@@ -2222,7 +2222,7 @@ async def _finish_battle(con, battle_id):
 @app.get('/api/battles')
 async def list_battles(user=Depends(authorized_user)):
     uid=int(user['id']); now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         # Finalize reveals even if participants closed the room modal before the animation ended.
         await con.execute("UPDATE battles SET status='finished' WHERE status='revealing' AND reveal_started_at>0 AND reveal_started_at + 3.0 + rounds*3.0 + 1.0 <= ?", (now,))
         # Expired rooms are settled with a conditional status transition to prevent double refunds.
@@ -2270,7 +2270,7 @@ async def list_battles(user=Depends(authorized_user)):
 async def get_battle_room(battle_id:int,user=Depends(authorized_user)):
     """Return a single battle room for its waiting screen and result view."""
     uid=int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur=await con.execute("""SELECT id,creator_id,case_id,case_price_cents,max_players,rounds,status,
             created_at,expires_at,pot_cents,fee_cents,payout_cents,result_json,reveal_started_at
             FROM battles WHERE id=?""",(battle_id,))
@@ -2317,7 +2317,7 @@ async def create_battle(payload:dict,user=Depends(authorized_user)):
     if players not in (2,3,4): raise HTTPException(400,'В батле может быть 2, 3 или 4 игрока')
     if rounds not in (1,2,3): raise HTTPException(400,'Выбери от 1 до 3 раундов')
     stake=int(case['price'])*rounds; now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute('SELECT balance_cents FROM users WHERE user_id=? AND is_active=1',(uid,)); row=await cur.fetchone()
         if not row: await con.rollback(); raise HTTPException(404,'Пользователь не найден')
@@ -2336,7 +2336,7 @@ async def create_battle(payload:dict,user=Depends(authorized_user)):
 @app.post('/api/battles/{battle_id}/join')
 async def join_battle(battle_id:int,payload:dict,user=Depends(authorized_user)):
     uid=int(user['id']); now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute("SELECT case_id,case_price_cents,max_players,rounds,status,expires_at,pot_cents FROM battles WHERE id=?",(battle_id,)); b=await cur.fetchone()
         if not b: await con.rollback(); raise HTTPException(404,'Батл не найден')
@@ -2364,7 +2364,7 @@ async def add_bot_to_battle(battle_id: int, payload: dict = None, user=Depends(a
     """Creator fills a vacant paid-battle slot with a house bot; the bot adds no money to the pot."""
     uid = int(user['id'])
     now = time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         cur = await con.execute("""SELECT creator_id,case_price_cents,max_players,rounds,status,expires_at
             FROM battles WHERE id=?""", (battle_id,))
@@ -2414,7 +2414,7 @@ async def battle_bot_practice(payload:dict,user=Depends(authorized_user)):
 @app.get('/api/safe')
 async def safe_status(user=Depends(authorized_user)):
     uid=int(user['id']); now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur=await con.execute('SELECT last_attempt_at,attempts,wins FROM safe_attempts WHERE user_id=?',(uid,)); r=await cur.fetchone()
     last=float(r[0]) if r else 0
     return {'attempt_price_cents':SAFE_ATTEMPT_PRICE_CENTS,'reward_cents':SAFE_REWARD_CENTS,
@@ -2426,7 +2426,7 @@ async def safe_status(user=Depends(authorized_user)):
 @app.post('/api/safe/attempt')
 async def safe_attempt(payload:dict,user=Depends(authorized_user)):
     uid=int(user['id']); now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute('SELECT last_attempt_at,attempts,wins FROM safe_attempts WHERE user_id=?',(uid,)); r=await cur.fetchone()
         if r and now-float(r[0])<SAFE_COOLDOWN_SECONDS:
@@ -2449,7 +2449,7 @@ async def safe_attempt(payload:dict,user=Depends(authorized_user)):
 @app.get('/api/events')
 async def list_events(user=Depends(authorized_user)):
     uid=int(user['id']); now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur=await con.execute('SELECT id,title,description,starts_at,ends_at,reward_cents,max_winners FROM app_events WHERE active=1 AND ends_at>? ORDER BY starts_at',(now,))
         rows=await cur.fetchall(); out=[]
         for r in rows:
@@ -2463,7 +2463,7 @@ async def list_events(user=Depends(authorized_user)):
 @app.post('/api/events/{event_id}/join')
 async def join_event(event_id:int,user=Depends(authorized_user)):
     uid=int(user['id']); now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur=await con.execute('SELECT starts_at,ends_at,active FROM app_events WHERE id=?',(event_id,)); e=await cur.fetchone()
         if not e or not e[2] or now<float(e[0]) or now>=float(e[1]): raise HTTPException(404,'Событие сейчас недоступно')
         await con.execute('INSERT OR IGNORE INTO app_event_participants(event_id,user_id,joined_at) VALUES(?,?,?)',(event_id,uid,now))
@@ -2473,7 +2473,7 @@ async def join_event(event_id:int,user=Depends(authorized_user)):
 
 @app.get('/api/events/{event_id}/leaderboard')
 async def event_leaderboard(event_id:int,user=Depends(authorized_user)):
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur=await con.execute('''SELECT p.user_id,COALESCE(NULLIF(p.display_name,''),'Игрок'),
             COUNT(g.id) AS points FROM app_event_participants ep
             JOIN app_user_profiles p ON p.user_id=ep.user_id
@@ -2495,7 +2495,7 @@ async def admin_create_event(payload:dict,user=Depends(authorized_user)):
         raise HTTPException(400,'Проверь длительность и размер награды')
     if not title or duration<1 or duration>720: raise HTTPException(400,'Укажи название и длительность от 1 до 720 часов')
     now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur=await con.execute('INSERT INTO app_events(title,description,starts_at,ends_at,reward_cents,max_winners,active,created_at) VALUES(?,?,?,?,?,3,1,?)',
             (title,desc,now,now+duration*3600,reward,now)); eid=cur.lastrowid; await con.commit()
     return {'ok':True,'event_id':eid}
@@ -2508,7 +2508,7 @@ async def admin_create_event(payload:dict,user=Depends(authorized_user)):
 @app.get('/api/gifts')
 async def inventory_gifts(user=Depends(authorized_user)):
     uid=int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur=await con.execute('''SELECT g.id,g.item_id,g.sender_id,g.recipient_id,g.item_name,g.value_cents,g.created_at,
             COALESCE(s.display_name,'Игрок'),COALESCE(r.display_name,'Игрок')
             FROM inventory_gifts g LEFT JOIN app_user_profiles s ON s.user_id=g.sender_id
@@ -2524,7 +2524,7 @@ async def inventory_gifts(user=Depends(authorized_user)):
 async def gift_inventory_item(item_id:int,payload:dict,user=Depends(authorized_user)):
     uid=int(user['id']); username=str(payload.get('username','')).strip().lstrip('@')[:64]
     if not username: raise HTTPException(400,'Введи Telegram username получателя')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute('SELECT user_id FROM app_user_profiles WHERE LOWER(username)=LOWER(?) LIMIT 1',(username,))
         target=await cur.fetchone()
@@ -2552,7 +2552,7 @@ async def get_skin_catalog(q: str = '', min_price: int = 0, max_price: int = 100
     high = max(low, min(int(max_price or 1000000), 100000000))
     start = max(0, min(int(offset or 0), 1000000))
     limit = 40
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute('''
             SELECT market_hash_name, display_name, image_url, price_cents, price_text, fetched_at
             FROM upgrade_catalog
@@ -2585,7 +2585,7 @@ async def get_skin_catalog(q: str = '', min_price: int = 0, max_price: int = 100
 @app.get('/api/market')
 async def get_skin_market(q:str='',user=Depends(authorized_user)):
     uid=int(user['id']); term=f"%{str(q).strip()[:80]}%"
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur=await con.execute('''SELECT l.id,l.item_id,l.seller_id,l.price_cents,i.item_name,i.item_image,i.value_cents,
             COALESCE(p.display_name,'Игрок'),l.created_at FROM skin_market_listings l
             JOIN user_inventory i ON i.id=l.item_id LEFT JOIN app_user_profiles p ON p.user_id=l.seller_id
@@ -2599,7 +2599,7 @@ async def get_skin_market(q:str='',user=Depends(authorized_user)):
 async def create_market_listing(payload:dict,user=Depends(authorized_user)):
     uid=int(user['id']); item_id=int(payload.get('item_id',0)); price=int(payload.get('price_cents',0))
     if price<100 or price>100000000: raise HTTPException(400,'Цена должна быть от 1 до 1 000 000 🌑')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute("SELECT item_name,value_cents FROM user_inventory WHERE id=? AND user_id=? AND status='available'",(item_id,uid)); item=await cur.fetchone()
         if not item: await con.rollback(); raise HTTPException(404,'Предмет недоступен для продажи')
@@ -2618,7 +2618,7 @@ async def create_market_listing(payload:dict,user=Depends(authorized_user)):
 @app.post('/api/market/{listing_id}/buy')
 async def buy_market_listing(listing_id:int,user=Depends(authorized_user)):
     uid=int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute("SELECT item_id,seller_id,price_cents FROM skin_market_listings WHERE id=? AND status='active'",(listing_id,)); listing=await cur.fetchone()
         if not listing: await con.rollback(); raise HTTPException(404,'Лот уже недоступен')
@@ -2642,7 +2642,7 @@ async def buy_market_listing(listing_id:int,user=Depends(authorized_user)):
 @app.post('/api/market/{listing_id}/cancel')
 async def cancel_market_listing(listing_id:int,user=Depends(authorized_user)):
     uid=int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute("SELECT item_id FROM skin_market_listings WHERE id=? AND seller_id=? AND status='active'",(listing_id,uid)); row=await cur.fetchone()
         if not row: await con.rollback(); raise HTTPException(404,'Лот не найден')
@@ -2665,7 +2665,7 @@ async def skin_image_proxy(name: str):
     stored_image = ''
     resolved_name = requested_name
     try:
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             cur = await con.execute("""
                 SELECT market_hash_name, image_url
                 FROM upgrade_catalog
@@ -2692,7 +2692,7 @@ async def skin_image_proxy(name: str):
         local = await cache_skin_image(image_url, resolved_name)
         if local.startswith('/static/'):
             try:
-                async with aiosqlite.connect(DB_PATH) as con:
+                async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                     await con.execute(
                         'UPDATE upgrade_catalog SET image_url=? WHERE market_hash_name=?',
                         (local, resolved_name)
@@ -2793,7 +2793,7 @@ async def cases(user=Depends(authorized_user)):
     # fallback and must not disappear when the upgrade catalogue is filtered.
     storefront_cases = CASES + [PROMO_FREE_CASE, DAILY_FREE_CASE]
     images = await asyncio.gather(*(resolve_case_image(c) for c in storefront_cases))
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute('SELECT claimed_at FROM daily_case_claims WHERE user_id=?', (int(user['id']),))
         claim = await cur.fetchone()
     remaining = max(0, int(86400 - (time.time() - float(claim[0])))) if claim else 0
@@ -2921,7 +2921,7 @@ async def open_case(
         raise HTTPException(400, 'Бесплатный кейс можно открыть один раз')
 
     if is_daily_free:
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             await con.execute('BEGIN IMMEDIATE')
             cur = await con.execute('SELECT claimed_at FROM daily_case_claims WHERE user_id=?', (uid,))
             claim = await cur.fetchone()
@@ -2937,7 +2937,7 @@ async def open_case(
     farm_progress = 0
     farm_target = 0
     if cid == 'farm':
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             await con.execute("""CREATE TABLE IF NOT EXISTS farm_slate_pity (
                 user_id INTEGER PRIMARY KEY, opens_since INTEGER NOT NULL DEFAULT 0,
                 target_opens INTEGER NOT NULL DEFAULT 27)""")
@@ -2970,7 +2970,7 @@ async def open_case(
         })
 
     total_price = 0 if is_daily_free else int(case['price']) * count
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         if is_daily_free:
             cur = await con.execute('SELECT claimed_at FROM daily_case_claims WHERE user_id=?', (uid,))
@@ -3028,7 +3028,7 @@ async def open_case(
 
 @app.get('/api/inventory')
 async def inventory(user=Depends(authorized_user)):
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         # Refresh outstanding withdrawals whenever the inventory is opened.
         # This prevents items from remaining in "Покупка / отправка" merely
         # because the user did not open the separate status poll.
@@ -3086,7 +3086,7 @@ async def inventory(user=Depends(authorized_user)):
             img = await get_catalog_image(n) or await cache_skin_image(img, n)
 
             if img:
-                async with aiosqlite.connect(DB_PATH) as con:
+                async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                     await con.execute(
                         '''
                         UPDATE user_inventory
@@ -3106,7 +3106,7 @@ async def inventory(user=Depends(authorized_user)):
             'created_at': d
         })
 
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND game='case'", (int(user['id']),))
         opened_cases = int((await cur.fetchone())[0] or 0)
         cur = await con.execute("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND game='upgrade'", (int(user['id']),))
@@ -3131,7 +3131,7 @@ async def referral_list(page: int = 1, user=Depends(authorized_user)):
     page_size = 10
     now = time.time()
     cutoff = now - 3 * 86400
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await touch_app_user_profile(con, user)
         await con.commit()
         cur = await con.execute('SELECT COUNT(*) FROM users WHERE referrer_id=?', (uid,))
@@ -3173,7 +3173,7 @@ async def referral_list(page: int = 1, user=Depends(authorized_user)):
 @app.get('/api/referrals/earnings')
 async def referral_earnings(user=Depends(authorized_user)):
     uid=int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_feature_schema(con)
         cur=await con.execute('SELECT balance_cents,earned_cents,withdrawn_cents FROM app_referral_wallets WHERE user_id=?',(uid,))
         wallet=await cur.fetchone() or (0,0,0)
@@ -3188,7 +3188,7 @@ async def referral_earnings(user=Depends(authorized_user)):
 @app.post('/api/referrals/withdraw')
 async def withdraw_referral_earnings(user=Depends(authorized_user)):
     uid=int(user['id']); now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_feature_schema(con); await con.commit(); await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute('SELECT balance_cents FROM app_referral_wallets WHERE user_id=?',(uid,))
         row=await cur.fetchone(); amount=int(row[0] or 0) if row else 0
@@ -3210,7 +3210,7 @@ async def inventory_exchange_targets(item_id: int, page: int = 1, user=Depends(a
     uid = int(user['id'])
     page = max(1, int(page or 1))
     page_size = 10
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute("SELECT value_cents FROM user_inventory WHERE id=? AND user_id=? AND status='available'", (item_id, uid))
         source = await cur.fetchone()
         if not source:
@@ -3240,7 +3240,7 @@ async def exchange_inventory_item(payload: dict, user=Depends(authorized_user)):
     uid = int(user['id'])
     item_id = int(payload.get('item_id', 0) or 0)
     target_name = str(payload.get('target_name', '')).strip()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         cur = await con.execute("SELECT item_name,value_cents FROM user_inventory WHERE id=? AND user_id=? AND status='available'", (item_id, uid))
         source = await cur.fetchone()
@@ -3271,7 +3271,7 @@ async def exchange_inventory_item(payload: dict, user=Depends(authorized_user)):
 async def live(user=Depends(authorized_user)):
     now = time.time()
 
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
 
         cur = await con.execute(
             '''
@@ -3323,7 +3323,7 @@ async def live(user=Depends(authorized_user)):
 
 @app.post('/api/presence')
 async def presence(user=Depends(authorized_user)):
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await touch_app_user_profile(con, user)
 
         await con.execute(
@@ -3382,7 +3382,7 @@ async def populate_upgrade_catalog():
     rows and the keyed-object format used by LIS-SKINS price exports.
     """
     try:
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             cur = await con.execute("""
                 SELECT COUNT(*) FROM upgrade_catalog
                 WHERE price_cents BETWEEN 2500 AND 2000000
@@ -3553,7 +3553,7 @@ async def populate_upgrade_catalog():
             for name, display, image, price in case_only
         )
 
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             await con.execute('BEGIN IMMEDIATE')
             await con.execute('DELETE FROM upgrade_catalog')
             await con.executemany("""INSERT INTO upgrade_catalog
@@ -3578,7 +3578,7 @@ async def ensure_paid_case_catalog():
     global CASES
     if getattr(ensure_paid_case_catalog, '_ready', False):
         return
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute("""
             SELECT market_hash_name, display_name, image_url, price_cents
             FROM upgrade_catalog
@@ -3671,7 +3671,7 @@ async def ensure_paid_case_catalog():
 
 @app.get('/api/upgrade/targets')
 async def upgrade_targets(user=Depends(authorized_user)):
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute('''
             SELECT market_hash_name, display_name, price_cents, price_text, image_url
             FROM upgrade_catalog
@@ -3695,7 +3695,7 @@ async def upgrade_targets(user=Depends(authorized_user)):
             await asyncio.wait_for(asyncio.shield(_upgrade_population_task), timeout=12)
         except Exception:
             pass
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             cur = await con.execute('''
                 SELECT market_hash_name, display_name, price_cents, price_text, image_url
                 FROM upgrade_catalog
@@ -3740,7 +3740,7 @@ async def upgrade(
     if add_balance < 0 or add_balance > 10000000:
         raise HTTPException(400, 'Некорректная дополнительная ставка')
 
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute(
             'SELECT display_name, price_cents, image_url FROM upgrade_catalog WHERE market_hash_name=?',
             (target,)
@@ -3767,7 +3767,7 @@ async def upgrade(
             'Для апгрейда доступны цели стоимостью от 25 до 20000 JAKONI Moon'
         )
 
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
 
         await con.execute('BEGIN IMMEDIATE')
 
@@ -3973,7 +3973,7 @@ async def mystery_upgrade(payload: dict, user=Depends(authorized_user)):
     uid = int(user['id'])
     src = int(payload.get('item_id', 0) or 0)
 
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         cur = await con.execute(
             "SELECT id,item_name,item_image,value_cents FROM user_inventory "
@@ -4106,7 +4106,7 @@ async def mystery_upgrade(payload: dict, user=Depends(authorized_user)):
 @app.get('/api/contracts/catalog')
 async def contracts_catalog(user=Depends(authorized_user)):
     uid = int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute("""SELECT id,item_name,item_image,value_cents FROM user_inventory
             WHERE user_id=? AND status='available' ORDER BY value_cents ASC""", (uid,))
         rows = await cur.fetchall()
@@ -4126,7 +4126,7 @@ async def create_contract(payload: dict, user=Depends(authorized_user)):
     except Exception: raise HTTPException(400, 'Некорректный список предметов')
     if len(ids) != 5 or len(ids) != len(raw):
         raise HTTPException(400, 'Нужно выбрать 5 разных предметов без повторов')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         marks=','.join('?' for _ in ids)
         cur=await con.execute(f"SELECT id,item_name,item_image,value_cents FROM user_inventory WHERE user_id=? AND status='available' AND id IN ({marks})",[uid,*ids])
@@ -4181,7 +4181,7 @@ class TradeLink(BaseModel):
 async def set_telegram_notifications(payload:dict, user=Depends(authorized_user)):
     uid=int(user['id'])
     enabled=bool(payload.get('enabled', False))
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute("""INSERT OR IGNORE INTO user_settings(user_id,steam_trade_url)
             VALUES(?, '')""",(uid,))
         await con.execute("UPDATE user_settings SET telegram_notifications=? WHERE user_id=?",(1 if enabled else 0,uid))
@@ -4192,7 +4192,7 @@ async def set_telegram_notifications(payload:dict, user=Depends(authorized_user)
 @app.post('/api/settings/snow')
 async def save_snow_setting(payload: dict, user=Depends(authorized_user)):
     enabled = 1 if bool(payload.get('enabled', True)) else 0
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('INSERT INTO user_settings(user_id,steam_trade_url,snow_enabled) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET snow_enabled=excluded.snow_enabled', (int(user['id']), '', enabled))
         await con.commit()
     return {'ok': True, 'snow_enabled': bool(enabled)}
@@ -4201,7 +4201,7 @@ async def save_snow_setting(payload: dict, user=Depends(authorized_user)):
 @app.get('/api/settings/preferences')
 async def get_user_preferences(user=Depends(authorized_user)):
     uid=int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur=await con.execute('SELECT reminders_enabled,light_mode,sound_enabled,language FROM user_settings WHERE user_id=?',(uid,))
         row=await cur.fetchone()
     return {'reminders_enabled':bool(row[0]) if row else True,'light_mode':bool(row[1]) if row else False,
@@ -4214,7 +4214,7 @@ async def update_user_preferences(payload:dict,user=Depends(authorized_user)):
     reminders=1 if bool(payload.get('reminders_enabled',True)) else 0
     light=1 if bool(payload.get('light_mode',False)) else 0
     sound=1 if bool(payload.get('sound_enabled',True)) else 0
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('''INSERT INTO user_settings(user_id,steam_trade_url,reminders_enabled,light_mode,sound_enabled,language)
             VALUES(?, '', ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET reminders_enabled=excluded.reminders_enabled,
             light_mode=excluded.light_mode,sound_enabled=excluded.sound_enabled,language=excluded.language''',
@@ -4226,7 +4226,7 @@ async def update_user_preferences(payload:dict,user=Depends(authorized_user)):
 @app.get('/api/upgrade/settings')
 async def get_upgrade_settings(user=Depends(authorized_user)):
     uid=int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur=await con.execute('SELECT upgrade_preferred_chance FROM user_settings WHERE user_id=?',(uid,))
         row=await cur.fetchone()
     value=int(row[0] or 25) if row else 25
@@ -4238,7 +4238,7 @@ async def save_upgrade_settings(payload:dict,user=Depends(authorized_user)):
     try: value=int(payload.get('preferred_chance',25))
     except (TypeError,ValueError): raise HTTPException(400,'Укажи процент от 1 до 60')
     if value<1 or value>60: raise HTTPException(400,'Процент должен быть от 1 до 60')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('''INSERT INTO user_settings(user_id,steam_trade_url,upgrade_preferred_chance) VALUES(?,?,?)
             ON CONFLICT(user_id) DO UPDATE SET upgrade_preferred_chance=excluded.upgrade_preferred_chance''',(uid,'',value))
         await con.commit()
@@ -4265,7 +4265,7 @@ async def save_trade_url(
             'Вставь корректную Steam Trade URL'
         )
 
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
 
         await con.execute(
             '''
@@ -4300,7 +4300,7 @@ async def save_trade_url(
 async def sell_inventory_item(payload: dict, user=Depends(authorized_user)):
     uid = int(user['id'])
     item_id = int(payload.get('item_id', 0))
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         cur = await con.execute('''
             SELECT item_name, value_cents FROM user_inventory
@@ -4322,7 +4322,7 @@ async def sell_inventory_item(payload: dict, user=Depends(authorized_user)):
 @app.post('/api/inventory/sell-all')
 async def sell_all_inventory(user=Depends(authorized_user)):
     uid = int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         cur = await con.execute("SELECT id,item_name,value_cents FROM user_inventory WHERE user_id=? AND status='available'", (uid,))
         items = await cur.fetchall()
@@ -4551,7 +4551,7 @@ async def choose_market_withdraw_offer(original_hash: str, budget_cents: int, ap
                 print(f'[Market.CSGO] substitute lookup failed for {name}: {type(exc).__name__}: {exc}')
                 return []
 
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         for floor_ratio in bands:
             low = max(1, int(budget_cents * floor_ratio))
             cur = await con.execute(
@@ -4658,7 +4658,7 @@ async def withdraw(payload: dict, user=Depends(authorized_user)):
     if not market_api_keys():
         raise HTTPException(503, 'Автоматический вывод пока не настроен. Сообщи администратору.')
     api_key_slot = await choose_market_key_slot()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         await ensure_market_withdrawals_schema(con)
         # Лимит считаем по реально запущенным операциям за скользящие 24 часа.
@@ -4722,7 +4722,7 @@ async def _process_market_withdrawal(uid, item_id, item, custom_id, partner, tok
             if (alternate_balance.get('success') is True
                     and str(alternate_balance.get('currency', '')).upper() == 'RUB'):
                 api_key_slot, api_key, balance = alternate_slot, alternate_key, alternate_balance
-                async with aiosqlite.connect(DB_PATH) as con:
+                async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                     await con.execute(
                         'UPDATE market_withdrawals SET api_key_slot=?,updated_at=? WHERE custom_id=?',
                         (api_key_slot, time.time(), custom_id)
@@ -4747,7 +4747,7 @@ async def _process_market_withdrawal(uid, item_id, item, custom_id, partner, tok
                 api_key_slot = alternate_slot
                 api_key = alternate_key
                 balance = alternate_balance
-                async with aiosqlite.connect(DB_PATH) as con:
+                async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                     await con.execute(
                         'UPDATE market_withdrawals SET api_key_slot=?,updated_at=? WHERE custom_id=?',
                         (api_key_slot, time.time(), custom_id)
@@ -4763,12 +4763,12 @@ async def _process_market_withdrawal(uid, item_id, item, custom_id, partner, tok
             # Не считаем отказ окончательным, пока не проверим custom_id: запрос мог пройти на стороне маркета.
             check = await market_request('get-buy-info-by-custom-id', {'custom_id':custom_id}, api_key=api_key)
             if check.get('success') is not True and not check.get('stage'):
-                async with aiosqlite.connect(DB_PATH) as con:
+                async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                     await con.execute("UPDATE user_inventory SET status='available' WHERE id=? AND user_id=? AND status='withdraw_processing'", (item_id,uid))
                     await con.execute("UPDATE market_withdrawals SET status='failed',market_response=?,updated_at=? WHERE custom_id=?", (json.dumps({'buy':result,'check':check},ensure_ascii=False),time.time(),custom_id)); await con.commit()
                 raise HTTPException(502, 'MarketCSGO отклонил покупку. Предмет возвращён в инвентарь.')
             result = check
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             await ensure_market_withdrawals_schema(con)
             await con.execute('UPDATE market_withdrawals SET market_item_id=?,price=?,status=?,market_response=?,updated_at=?,delivered_hash_name=? WHERE custom_id=?', (market_item_id,price,'pending',json.dumps(result,ensure_ascii=False),time.time(),delivered_hash_name,custom_id)); await con.commit()
         message = 'Покупка оформлена. MarketCSGO отправляет предмет в Steam. Статус обновится автоматически; не создавай повторную заявку.'
@@ -4778,13 +4778,13 @@ async def _process_market_withdrawal(uid, item_id, item, custom_id, partner, tok
     except HTTPException as exc:
         # Для понятного отказа до фактической покупки возвращаем предмет; неоднозначные сетевые сбои оставляем на проверку.
         if exc.status_code in (400,404,503):
-            async with aiosqlite.connect(DB_PATH) as con:
+            async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                 await con.execute("UPDATE user_inventory SET status='available' WHERE id=? AND user_id=? AND status='withdraw_processing'", (item_id,uid))
                 await con.execute("UPDATE market_withdrawals SET status='failed',market_response=?,updated_at=? WHERE custom_id=?", (json.dumps({'error':str(exc.detail)},ensure_ascii=False),time.time(),custom_id)); await con.commit()
         raise
     except Exception as exc:
         print(f'[Market.CSGO] withdrawal uncertain: {type(exc).__name__}')
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             await con.execute("UPDATE market_withdrawals SET status='pending',market_response=?,updated_at=? WHERE custom_id=?", (json.dumps({'error':'uncertain_network_result'},ensure_ascii=False),time.time(),custom_id)); await con.commit()
         return {'ok':True,'status':'pending','message':'Запрос отправлен, подтверждаем результат у MarketCSGO. Не нажимай вывод повторно; статус появится после проверки.'}
 
@@ -4793,7 +4793,7 @@ async def _process_market_withdrawal(uid, item_id, item, custom_id, partner, tok
 async def user_withdraw_status(item_id: int = 0, user=Depends(authorized_user)):
     uid = int(user['id'])
     results = []
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_market_withdrawals_schema(con)
         if item_id > 0:
             cur = await con.execute(
@@ -4841,7 +4841,7 @@ async def register_device_signal(payload: dict, user=Depends(authorized_user)):
     # Сохраняем только хеш, исходный идентификатор не попадает в базу.
     device_hash = hashlib.sha256((BOT_TOKEN + ':' + raw_device).encode()).hexdigest()
     now = time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute('SELECT user_id FROM app_device_sessions WHERE device_hash=? AND last_seen_at>=? AND user_id<>?',
                                  (device_hash, now - 30*86400, uid))
         matches = [int(row[0]) for row in await cur.fetchall()]
@@ -4871,7 +4871,7 @@ async def admin_security_reviews(limit: int = 10, offset: int = 0, user=Depends(
     # Clamp paging inputs so malformed/large requests cannot break the admin view.
     limit = max(1, min(int(limit or 10), 10))
     offset = max(0, int(offset or 0))
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         con.row_factory = aiosqlite.Row
         cur = await con.execute("SELECT COUNT(*) FROM app_security_flags WHERE status='review'")
         total = int((await cur.fetchone())[0] or 0)
@@ -4903,7 +4903,7 @@ async def admin_security_decision(user_id:int,payload:dict,user=Depends(authoriz
     now=time.time()
     if user_id in ADMIN_IDS and decision=='block':
         raise HTTPException(400,'Нельзя заблокировать аккаунт администратора')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('''INSERT INTO app_account_security(user_id,status,reason,updated_at,updated_by)
             VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET status=excluded.status,reason=excluded.reason,
             updated_at=excluded.updated_at,updated_by=excluded.updated_by''',
@@ -4936,7 +4936,7 @@ async def admin_finance_analytics(limit: int = 6, offset: int = 0, user=Depends(
     require_admin(user)
     limit = max(1, min(int(limit or 6), 6))
     offset = max(0, int(offset or 0))
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         con.row_factory = aiosqlite.Row
         cur = await con.execute("""SELECT
             COALESCE(SUM(CASE WHEN amount_cents>0 THEN amount_cents ELSE 0 END),0) credits,
@@ -4964,7 +4964,7 @@ async def admin_finance_analytics(limit: int = 6, offset: int = 0, user=Depends(
 async def admin_audit_log(limit:int=60,user=Depends(authorized_user)):
     require_admin(user)
     limit=max(1,min(int(limit or 60),150))
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         con.row_factory=aiosqlite.Row
         await ensure_admin_audit_schema(con)
         cur=await con.execute("""SELECT a.*,COALESCE(p.display_name,'') admin_name
@@ -4996,7 +4996,7 @@ async def admin_adjust_user_balance(user_id:int,payload:dict,user=Depends(author
         raise HTTPException(400,'Сумма слишком мала')
     delta=amount_cents if direction=='add' else -amount_cents
     now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute('SELECT balance_cents FROM users WHERE user_id=?',(user_id,))
         row=await cur.fetchone()
@@ -5025,7 +5025,7 @@ async def admin_adjust_user_balance(user_id:int,payload:dict,user=Depends(author
 @app.get('/api/admin/users/{user_id}/inventory')
 async def admin_user_inventory(user_id:int,user=Depends(authorized_user)):
     require_admin(user)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         con.row_factory=aiosqlite.Row
         cur=await con.execute("""SELECT id,item_name,item_image,value_cents,status,source
             FROM user_inventory WHERE user_id=? ORDER BY id DESC LIMIT 100""",(user_id,))
@@ -5048,7 +5048,7 @@ async def admin_grant_inventory_item(user_id:int,payload:dict,user=Depends(autho
     if image and not (image.startswith('https://') or image.startswith('http://') or image.startswith('/')):
         raise HTTPException(400,'Некорректная ссылка на изображение')
     now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute('SELECT 1 FROM users WHERE user_id=?',(user_id,))
         if not await cur.fetchone():
@@ -5069,7 +5069,7 @@ async def admin_remove_inventory_item(user_id:int,item_id:int,payload:dict,user=
     reason=str(payload.get('reason') or '').strip()[:300]
     if not reason: raise HTTPException(400,'Укажи причину удаления предмета')
     now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute("""SELECT item_name,value_cents,status FROM user_inventory
             WHERE id=? AND user_id=?""",(item_id,user_id))
@@ -5094,7 +5094,7 @@ async def admin_analytics(user=Depends(authorized_user)):
     require_admin(user)
     now = time.time()
     today = time.strftime('%Y-%m-%d', time.gmtime())
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         async def scalar(sql, args=()):
             cur = await con.execute(sql, args)
             row = await cur.fetchone()
@@ -5126,7 +5126,7 @@ async def admin_traffic(task_id: int = 0, category: str = 'all', limit: int = 10
     require_admin(user)
     limit = max(1, min(int(limit or 100), 500))
     category = str(category or 'all').lower()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         con.row_factory = aiosqlite.Row
         await ensure_task_schema(con)
         await con.execute("CREATE TABLE IF NOT EXISTS task_link_clicks (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, user_id INTEGER NOT NULL, clicked_at REAL NOT NULL)")
@@ -5173,7 +5173,7 @@ async def admin_search_users(q: str = '', limit: int = 10, offset: int = 0, user
     q = str(q or '').strip()[:80]
     limit = max(1, min(int(limit or 10), 10))
     offset = max(0, min(int(offset or 0), 100000000))
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         con.row_factory = aiosqlite.Row
         base = '''SELECT u.user_id,u.username,u.first_name,u.balance_cents,u.total_earned_cents,
                          u.is_active,u.created_at,u.referrer_id,
@@ -5199,7 +5199,7 @@ async def admin_search_users(q: str = '', limit: int = 10, offset: int = 0, user
 @app.get('/api/admin/users/{user_id}')
 async def admin_user_detail(user_id:int,user=Depends(authorized_user)):
     require_admin(user)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_market_withdrawals_schema(con)
         con.row_factory = aiosqlite.Row
         cur = await con.execute('''SELECT u.user_id,u.username,u.first_name,u.balance_cents,u.total_earned_cents,
@@ -5232,7 +5232,7 @@ async def admin_set_user_security(user_id:int,payload:dict,user=Depends(authoriz
         raise HTTPException(400,'Нельзя заблокировать аккаунт администратора')
     status = {'block':'blocked','unblock':'cleared','review':'review'}[action]
     now = time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('''INSERT INTO app_account_security(user_id,status,reason,updated_at,updated_by)
             VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET status=excluded.status,reason=excluded.reason,
             updated_at=excluded.updated_at,updated_by=excluded.updated_by''',
@@ -5309,7 +5309,7 @@ async def ensure_app_star_promo_schema(con):
 @app.get('/api/admin/withdrawal-reviews')
 async def admin_withdrawal_reviews(user=Depends(authorized_user)):
     require_admin(user)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_market_withdrawals_schema(con)
         cur=await con.execute("""SELECT w.id,w.custom_id,w.item_id,w.user_id,w.hash_name,w.review_reason,w.matched_accounts_json,w.created_at,
             COALESCE(NULLIF(p.display_name,''),NULLIF(u.first_name,''),'Игрок'),COALESCE(u.username,''),COALESCE(i.item_image,''),COALESCE(i.value_cents,0)
@@ -5330,7 +5330,7 @@ async def admin_withdrawal_reviews(user=Depends(authorized_user)):
 @app.post('/api/admin/withdrawal-reviews/{withdrawal_id}/approve')
 async def admin_approve_withdrawal_review(withdrawal_id:int,user=Depends(authorized_user)):
     require_admin(user)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE'); await ensure_market_withdrawals_schema(con)
         cur=await con.execute("SELECT custom_id,item_id,user_id,hash_name,api_key_slot,status FROM market_withdrawals WHERE id=?",(withdrawal_id,)); row=await cur.fetchone()
         if not row or row[5]!='review':
@@ -5361,7 +5361,7 @@ async def admin_approve_withdrawal_review(withdrawal_id:int,user=Depends(authori
 async def admin_block_withdrawal_review(withdrawal_id:int,payload:dict,user=Depends(authorized_user)):
     require_admin(user)
     reason=str((payload or {}).get('reason') or 'Подозрительная активность при выводе')[:300]
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE'); await ensure_market_withdrawals_schema(con)
         cur=await con.execute("SELECT item_id,user_id,status FROM market_withdrawals WHERE id=?",(withdrawal_id,)); row=await cur.fetchone()
         if not row or row[2]!='review':
@@ -5387,7 +5387,7 @@ async def admin_set_withdrawal_block(user_id:int,payload:dict,user=Depends(autho
     reason=str((payload or {}).get('reason') or ('Блокировка выводов администратором' if blocked else 'Разблокировка выводов администратором'))[:300]
     if blocked and user_id in ADMIN_IDS: raise HTTPException(400,'Нельзя блокировать выводы администратора')
     now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_market_withdrawals_schema(con)
         await con.execute("""INSERT INTO app_withdrawal_blocks(user_id,reason,blocked,updated_at,updated_by) VALUES(?,?,?,?,?)
             ON CONFLICT(user_id) DO UPDATE SET reason=excluded.reason,blocked=excluded.blocked,updated_at=excluded.updated_at,updated_by=excluded.updated_by""",(user_id,reason,1 if blocked else 0,now,int(user['id'])))
@@ -5403,7 +5403,7 @@ async def admin_set_withdrawal_block(user_id:int,payload:dict,user=Depends(autho
 @app.get('/api/admin/withdrawals')
 async def admin_withdrawals(user=Depends(authorized_user)):
     require_admin(user)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_market_withdrawals_schema(con)
         cur=await con.execute("SELECT w.id,w.item_id,w.user_id,w.hash_name,w.price,w.status,w.custom_id,COALESCE(u.first_name,'Игрок'),COALESCE(s.steam_trade_url,'') FROM market_withdrawals w LEFT JOIN users u ON u.user_id=w.user_id LEFT JOIN user_settings s ON s.user_id=w.user_id ORDER BY w.id DESC LIMIT 100")
         rows=await cur.fetchall()
@@ -5418,7 +5418,7 @@ async def admin_withdrawals(user=Depends(authorized_user)):
 async def redeem_star_promocode(payload:dict,user=Depends(authorized_user)):
     uid=int(user['id']); code=str(payload.get('code','')).strip().upper()[:64]
     if not code: raise HTTPException(400,'Введи промокод')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_app_star_promo_schema(con)
         await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute('SELECT id,reward_cents,max_uses,uses FROM app_star_promos WHERE code=? AND active=1',(code,)); row=await cur.fetchone()
@@ -5437,7 +5437,7 @@ async def redeem_star_promocode(payload:dict,user=Depends(authorized_user)):
 @app.get('/api/admin/star-promocodes')
 async def admin_star_promocodes(user=Depends(authorized_user)):
     require_admin(user)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_app_star_promo_schema(con)
         cur=await con.execute('SELECT id,code,reward_cents,max_uses,uses,active FROM app_star_promos ORDER BY id DESC')
         rows=await cur.fetchall()
@@ -5452,7 +5452,7 @@ async def admin_create_star_promocode(payload:dict,user=Depends(authorized_user)
     except (TypeError,ValueError): raise HTTPException(400,'Проверь сумму и количество активаций')
     if not re.fullmatch(r'[A-Z0-9_-]{3,64}',code): raise HTTPException(400,'Код: A-Z, 0-9, _ или -, от 3 до 64 символов')
     if reward<1 or reward>100000000 or uses<1 or uses>1000000: raise HTTPException(400,'Сумма или количество активаций вне допустимого диапазона')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_app_star_promo_schema(con)
         try: await con.execute('INSERT INTO app_star_promos(code,reward_cents,max_uses) VALUES(?,?,?)',(code,reward,uses)); await con.commit()
         except aiosqlite.IntegrityError: await con.rollback(); raise HTTPException(409,'Такой промокод уже существует')
@@ -5583,7 +5583,7 @@ async def _subscription_case_catalog_items():
     source = PROMO_FREE_CASE.get('items') or DAILY_FREE_CASE.get('items') or []
     if not source:
         raise HTTPException(503, 'Каталог реальных предметов ещё загружается')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         names = [str(x[0]) for x in source]
         placeholders = ','.join('?' for _ in names)
         cur = await con.execute(f"""
@@ -5601,7 +5601,7 @@ async def _subscription_case_catalog_items():
 @app.get('/api/subscription-cases')
 async def get_subscription_cases(user=Depends(authorized_user)):
     uid = int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute("SELECT id,title,channel_username,image_path,active,sponsor_url FROM subscription_cases WHERE active=1 ORDER BY id DESC")
         rows = await cur.fetchall()
         cur = await con.execute("SELECT case_id FROM subscription_case_claims WHERE user_id=?", (uid,))
@@ -5621,7 +5621,7 @@ async def get_subscription_cases(user=Depends(authorized_user)):
 
 @app.get('/api/subscription-cases/{case_id:int}/image')
 async def subscription_case_image(case_id: int, user=Depends(authorized_user)):
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute(
             "SELECT image_path FROM subscription_cases WHERE id=? AND active=1",
             (case_id,))
@@ -5639,7 +5639,7 @@ async def subscription_case_image(case_id: int, user=Depends(authorized_user)):
 @app.get('/api/subscription-cases/{case_id:int}')
 async def subscription_case_detail(case_id: int, user=Depends(authorized_user)):
     uid = int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute(
             "SELECT id,title,channel_username,image_path FROM subscription_cases WHERE id=? AND active=1",
             (case_id,))
@@ -5684,7 +5684,7 @@ async def subscription_case_detail(case_id: int, user=Depends(authorized_user)):
 @app.post('/api/subscription-cases/{case_id:int}/open')
 async def open_subscription_case(case_id: int, user=Depends(authorized_user)):
     uid = int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute(
             "SELECT id,title,channel_username FROM subscription_cases WHERE id=? AND active=1",
             (case_id,))
@@ -5715,7 +5715,7 @@ async def open_subscription_case(case_id: int, user=Depends(authorized_user)):
     if not image:
         image = '/api/skin-image?name=' + quote(name, safe='')
 
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         cur = await con.execute(
             "SELECT 1 FROM subscription_case_claims WHERE case_id=? AND user_id=?",
@@ -5759,7 +5759,7 @@ async def claim_subscription_case(case_id: int, user=Depends(authorized_user)):
 @app.get('/api/admin/subscription-cases')
 async def admin_get_subscription_cases(user=Depends(authorized_user)):
     require_admin(user)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur=await con.execute("SELECT c.id,c.title,c.channel_username,c.image_path,c.active,(SELECT COUNT(*) FROM subscription_case_claims x WHERE x.case_id=c.id) FROM subscription_cases c ORDER BY c.id DESC")
         rows=await cur.fetchall()
     return {'cases':[{'id':r[0],'title':r[1],'channel_username':r[2],'image_url':r[3],'active':bool(r[4]),'claims':int(r[5] or 0)} for r in rows]}
@@ -5795,7 +5795,7 @@ async def admin_create_subscription_case(payload:dict,user=Depends(authorized_us
     ext='png' if is_png else ('webp' if is_webp else 'jpg')
     filename=f'subscription_{uuid.uuid4().hex[:12]}.{ext}'
     (folder/filename).write_bytes(raw)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur=await con.execute("INSERT INTO subscription_cases(title,channel_username,image_path,active,created_at,sponsor_url) VALUES(?,?,?,1,?,?)",(title,channel,'/static/cases/'+filename,time.time(),sponsor_url or ('https://t.me/'+channel if not channel.startswith('-100') else '')))
         await con.commit()
     return {'ok':True,'id':cur.lastrowid,'image_url':'/static/cases/'+filename}
@@ -5816,7 +5816,7 @@ async def admin_replace_subscription_case_image(case_id: int, payload: dict, use
         raise HTTPException(400, 'Поддерживаются PNG, JPG и WEBP')
     if len(raw) > 8 * 1024 * 1024:
         raise HTTPException(400, 'Изображение должно быть до 8 МБ')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute('SELECT image_path FROM subscription_cases WHERE id=?', (case_id,))
         row = await cur.fetchone()
         if not row:
@@ -5837,7 +5837,7 @@ async def admin_replace_subscription_case_image(case_id: int, payload: dict, use
 async def admin_toggle_subscription_case(case_id:int,payload:dict,user=Depends(authorized_user)):
     require_admin(user)
     active=1 if payload.get('active') else 0
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur=await con.execute("UPDATE subscription_cases SET active=? WHERE id=?",(active,case_id))
         await con.commit()
     if cur.rowcount<1: raise HTTPException(404,'Кейс не найден')
@@ -5847,7 +5847,7 @@ async def admin_toggle_subscription_case(case_id:int,payload:dict,user=Depends(a
 async def track_task_click(task_id: int, user=Depends(authorized_user)):
     """Record an authenticated task-link click and redirect to its configured destination."""
     uid = int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
         cur = await con.execute("SELECT COALESCE(task_link,''), COALESCE(channel_username,'') FROM app_tasks WHERE id=? AND active=1", (task_id,))
         row = await cur.fetchone()
@@ -5874,7 +5874,7 @@ async def track_task_click(task_id: int, user=Depends(authorized_user)):
 async def get_tasks(user=Depends(authorized_user)):
     uid = int(user['id'])
     try:
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             await ensure_task_schema(con)
             cur = await con.execute('''
                 SELECT id,title,description,reward_cents,
@@ -5899,7 +5899,7 @@ async def get_tasks(user=Depends(authorized_user)):
 @app.post('/api/tasks/{task_id:int}/claim')
 async def claim_task(task_id: int, user=Depends(authorized_user)):
     uid = int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
         cur = await con.execute(
             "SELECT id,title,description,reward_cents,COALESCE(task_type,'manual'),COALESCE(channel_username,'') FROM app_tasks WHERE id=? AND active=1",
@@ -6047,7 +6047,7 @@ async def claim_task(task_id: int, user=Depends(authorized_user)):
 @app.get('/api/tasks/referrals-10')
 async def referral_milestone_status(user=Depends(authorized_user)):
     uid = int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
         cur = await con.execute('SELECT COUNT(*) FROM users WHERE referrer_id=?', (uid,))
         count = int((await cur.fetchone())[0] or 0)
@@ -6060,7 +6060,7 @@ async def referral_milestone_status(user=Depends(authorized_user)):
 async def claim_referral_milestone(user=Depends(authorized_user)):
     uid = int(user['id'])
     reward = 10000
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
         await con.execute('BEGIN IMMEDIATE')
         cur = await con.execute('SELECT COUNT(*) FROM users WHERE referrer_id=?', (uid,))
@@ -6085,7 +6085,7 @@ async def claim_referral_milestone(user=Depends(authorized_user)):
 @app.get('/api/tasks/referrals-50')
 async def referral_50_milestone_status(user=Depends(authorized_user)):
     uid=int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
         cur=await con.execute('SELECT COUNT(*) FROM users WHERE referrer_id=?',(uid,))
         count=int((await cur.fetchone())[0] or 0)
@@ -6097,7 +6097,7 @@ async def referral_50_milestone_status(user=Depends(authorized_user)):
 @app.post('/api/tasks/referrals-50/claim')
 async def claim_referral_50_milestone(user=Depends(authorized_user)):
     uid=int(user['id']); reward=70000
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
         await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute('SELECT COUNT(*) FROM users WHERE referrer_id=?',(uid,))
@@ -6137,7 +6137,7 @@ async def daily_username_status(user=Depends(authorized_user)):
     uid = int(user['id'])
     eligible = has_jakoni_bot_tag(user)
     today = time.strftime('%Y-%m-%d', time.gmtime())
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
         cur = await con.execute('SELECT 1 FROM daily_username_claims WHERE user_id=? AND claim_date=?', (uid,today))
         claimed = bool(await cur.fetchone())
@@ -6151,7 +6151,7 @@ async def claim_daily_username(user=Depends(authorized_user)):
         raise HTTPException(403, 'Добавь @jakonigifts_bot в имя, фамилию или username Telegram, затем полностью закрой и заново открой Mini App')
     today = time.strftime('%Y-%m-%d', time.gmtime())
     reward = 1000
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
         await con.execute('BEGIN IMMEDIATE')
         try:
@@ -6177,7 +6177,7 @@ async def claim_daily_username(user=Depends(authorized_user)):
 @app.post('/api/race/join')
 async def join_referral_race(user=Depends(authorized_user)):
     uid = int(user['id']); now = time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await touch_app_user_profile(con, user)
         cur = await con.execute('SELECT active,ends_at FROM race_settings WHERE id=1')
         cfg = await cur.fetchone()
@@ -6194,7 +6194,7 @@ async def join_referral_race(user=Depends(authorized_user)):
 async def referral_race(mode: str = 'weekly', user=Depends(authorized_user)):
     mode = 'all' if mode == 'all' else 'weekly'
     uid = int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await touch_app_user_profile(con, user)
         cur = await con.execute('SELECT 1 FROM race_participants WHERE user_id=?', (uid,))
         joined = bool(await cur.fetchone())
@@ -6267,7 +6267,7 @@ async def redeem_promocode(payload: dict, user=Depends(authorized_user)):
     code = str(payload.get('code', '')).strip().upper()[:64]
     if not code:
         raise HTTPException(400, 'Введи промокод')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_promocode_schema(con)
         await con.execute('BEGIN IMMEDIATE')
         cur = await con.execute("SELECT id,code,case_id,max_uses,uses FROM app_case_promo_codes WHERE code=? AND active=1", (code,))
@@ -6390,7 +6390,7 @@ async def ensure_promocode_schema(con):
 @app.get('/api/admin/promocodes')
 async def admin_promocodes(user=Depends(authorized_user)):
     require_admin(user)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_promocode_schema(con)
         cur = await con.execute('SELECT id,code,case_id,max_uses,uses,active,created_at FROM app_case_promo_codes ORDER BY id DESC')
         rows = await cur.fetchall()
@@ -6422,7 +6422,7 @@ async def admin_create_promocode(payload: dict, user=Depends(authorized_user)):
     if max_uses < 1 or max_uses > 1000000:
         raise HTTPException(400, 'Количество активаций должно быть от 1 до 1 000 000')
 
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_promocode_schema(con)
         cur = None
         try:
@@ -6445,14 +6445,14 @@ async def admin_create_promocode(payload: dict, user=Depends(authorized_user)):
 async def admin_update_promocode(promo_id:int, payload:dict, user=Depends(authorized_user)):
     require_admin(user)
     active = 1 if payload.get('active', True) else 0
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('UPDATE app_case_promo_codes SET active=? WHERE id=?', (active,promo_id)); await con.commit()
     return {'ok': True}
 
 
 @app.get('/api/tasks/{task_id}/channel-photo')
 async def task_channel_photo(task_id:int):
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
         cur=await con.execute('SELECT channel_photo_url FROM app_tasks WHERE id=? AND active=1',(task_id,))
         row=await cur.fetchone()
@@ -6493,7 +6493,7 @@ async def task_channel_photo(task_id:int):
 async def admin_task_submissions(limit:int=10,offset:int=0,user=Depends(authorized_user)):
     require_admin(user)
     limit=max(1,min(int(limit or 10),10)); offset=max(0,min(int(offset or 0),100000000))
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
         cur=await con.execute("SELECT COUNT(*) FROM task_submissions WHERE status='pending'")
         total=int((await cur.fetchone())[0] or 0)
@@ -6512,7 +6512,7 @@ async def admin_review_task_submission(submission_id:int,payload:dict,user=Depen
     action=str(payload.get('action','')).lower()
     if action not in ('approve','reject'):
         raise HTTPException(400,'Неизвестное действие')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
         await con.execute('BEGIN IMMEDIATE')
         try:
@@ -6551,7 +6551,7 @@ async def admin_review_task_submission(submission_id:int,payload:dict,user=Depen
 @app.get('/api/admin/tasks')
 async def admin_tasks(user=Depends(authorized_user)):
     require_admin(user)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
         cur=await con.execute("""SELECT t.id,t.title,t.description,t.reward_cents,t.active,COALESCE(t.task_type,'manual'),t.channel_username,COALESCE(t.task_link,''),COALESCE(t.channel_photo_url,''), (SELECT COUNT(*) FROM task_claims c WHERE c.task_id=t.id) FROM app_tasks t ORDER BY t.id DESC""")
         rows=await cur.fetchall()
@@ -6568,7 +6568,7 @@ async def admin_add_task_giveaway_participant(task_id:int,payload:dict,user=Depe
         raise HTTPException(400,'Некорректный Telegram ID')
     if uid<=0:
         raise HTTPException(400,'Укажи Telegram ID участника')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
         await con.commit()
         await con.execute('BEGIN IMMEDIATE')
@@ -6595,7 +6595,7 @@ async def admin_add_task_giveaway_participant(task_id:int,payload:dict,user=Depe
 @app.get('/api/admin/tasks/{task_id}/participants')
 async def admin_giveaway_participants(task_id:int,user=Depends(authorized_user)):
     require_admin(user)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur=await con.execute("SELECT task_type FROM app_tasks WHERE id=?",(task_id,))
         row=await cur.fetchone()
         if not row or row[0] != 'giveaway':
@@ -6609,7 +6609,7 @@ async def admin_giveaway_participants(task_id:int,user=Depends(authorized_user))
 async def notify_opted_in_users_about_task(title, description, reward_cents):
     if not BOT_TOKEN:
         return
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur=await con.execute("""SELECT user_id FROM user_settings
             WHERE telegram_notifications=1""")
         recipients=[int(r[0]) for r in await cur.fetchall()]
@@ -6686,7 +6686,7 @@ async def admin_create_task(payload:dict,user=Depends(authorized_user)):
                 if file_path: channel_photo=str(file_id)
         except Exception as exc:
             print(f'[JAKONI] channel photo lookup failed: {type(exc).__name__}: {exc}')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
         cur=await con.execute('INSERT INTO app_tasks(title,description,reward_cents,active,task_type,channel_username,task_link,channel_photo_url) VALUES(?,?,?,1,?,?,?,?)',(title,description,reward,task_type,channel,task_link,channel_photo))
         task_id=cur.lastrowid
@@ -6699,7 +6699,7 @@ async def admin_create_task(payload:dict,user=Depends(authorized_user)):
 async def admin_update_task(task_id:int,payload:dict,user=Depends(authorized_user)):
     require_admin(user)
     active=1 if payload.get('active',True) else 0
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('UPDATE app_tasks SET active=? WHERE id=?',(active,task_id)); await con.commit()
     return {'ok':True}
 
@@ -6715,7 +6715,7 @@ async def race_skin_catalog(user=Depends(authorized_user)):
         except Exception as exc:
             print(f'[JAKONI] waiting for upgrade catalog failed: {type(exc).__name__}: {exc}')
 
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute("""CREATE TABLE IF NOT EXISTS race_skin_catalog (
             market_hash_name TEXT PRIMARY KEY,
             display_name TEXT NOT NULL,
@@ -6767,7 +6767,7 @@ async def race_skin_catalog(user=Depends(authorized_user)):
 @app.post('/api/admin/race/timer/start')
 async def admin_start_race_timer(user=Depends(authorized_user)):
     require_admin(user); now=time.time(); end=now+7*24*60*60
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('UPDATE race_settings SET started_at=?,ends_at=?,active=1 WHERE id=1',(now,end))
         await con.execute('DELETE FROM race_participants')
         await con.commit()
@@ -6777,7 +6777,7 @@ async def admin_start_race_timer(user=Depends(authorized_user)):
 @app.post('/api/admin/race/timer/stop')
 async def admin_stop_race_timer(user=Depends(authorized_user)):
     require_admin(user)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('UPDATE race_settings SET active=0,ends_at=? WHERE id=1',(time.time(),)); await con.commit()
     return {'ok':True}
 
@@ -6788,7 +6788,7 @@ async def admin_race_prizes(payload:dict,user=Depends(authorized_user)):
     prizes=payload.get('prizes',[])
     if not isinstance(prizes,list) or len(prizes) != 10 or any(not isinstance(row,dict) for row in prizes):
         raise HTTPException(400,'Нужно передать призы для всех 10 мест')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         for row in prizes:
             try:
@@ -6895,7 +6895,7 @@ async def _telegram_send_broadcast(chat_id, campaign, test=False, session=None):
 async def _run_broadcast(broadcast_id):
     """Bounded parallel Telegram sender. Reuses one HTTP session and checkpoints each recipient."""
     try:
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             con.row_factory = aiosqlite.Row
             cur = await con.execute('SELECT * FROM app_broadcasts WHERE id=?', (broadcast_id,))
             campaign_row = await cur.fetchone()
@@ -6915,7 +6915,7 @@ async def _run_broadcast(broadcast_id):
                         await _telegram_send_broadcast(int(rec['user_id']), campaign, session=session)
                     except Exception as exc:
                         status, error = 'failed', str(exc)[:300]
-                    async with aiosqlite.connect(DB_PATH) as con:
+                    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                         await con.execute('UPDATE app_broadcast_recipients SET status=?,error=?,sent_at=CURRENT_TIMESTAMP WHERE id=? AND status=\'pending\'', (status,error,rec['id']))
                         if status == 'sent':
                             await con.execute('UPDATE app_broadcasts SET sent=sent+1 WHERE id=?', (broadcast_id,))
@@ -6925,12 +6925,12 @@ async def _run_broadcast(broadcast_id):
             # Bounded batches prevent unbounded task creation and keep memory stable.
             for offset in range(0, len(recipients), 180):
                 await asyncio.gather(*(worker(r) for r in recipients[offset:offset+180]))
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             await con.execute("UPDATE app_broadcasts SET status='completed',finished_at=CURRENT_TIMESTAMP WHERE id=?", (broadcast_id,))
             await con.commit()
     except Exception as exc:
         print(f'[JAKONI] broadcast {broadcast_id} paused: {type(exc).__name__}: {exc}')
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             await con.execute("UPDATE app_broadcasts SET status='paused' WHERE id=?", (broadcast_id,))
             await con.commit()
     finally:
@@ -6940,7 +6940,7 @@ async def _run_broadcast(broadcast_id):
 @app.get('/api/admin/broadcasts')
 async def admin_list_broadcasts(user=Depends(authorized_user)):
     require_admin(user)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         con.row_factory = aiosqlite.Row
         cur = await con.execute('SELECT id,title,target,status,total,sent,failed,created_at FROM app_broadcasts ORDER BY id DESC LIMIT 30')
         rows = [dict(r) for r in await cur.fetchall()]
@@ -6951,7 +6951,7 @@ async def admin_list_broadcasts(user=Depends(authorized_user)):
 async def admin_broadcast_errors(broadcast_id:int,user=Depends(authorized_user)):
     """Return Telegram failure reasons so the admin can distinguish blocked bots from API/config errors."""
     require_admin(user)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         con.row_factory = aiosqlite.Row
         cur = await con.execute('SELECT id,title,status,total,sent,failed FROM app_broadcasts WHERE id=?',(broadcast_id,))
         campaign = await cur.fetchone()
@@ -6998,7 +6998,7 @@ async def admin_create_broadcast(payload:dict,user=Depends(authorized_user)):
         Path(media_path).write_bytes(raw)
     elif media_type:
         raise HTTPException(400,'Выбран тип вложения, но файл не загружен')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute('INSERT INTO app_broadcasts(title,message_text,target,media_type,media_path,media_name,buttons_json) VALUES(?,?,?,?,?,?,?)', (title,message,target,media_type,media_path,media_name,json.dumps(buttons,ensure_ascii=False)))
         await con.commit()
         return {'ok':True,'id':cur.lastrowid}
@@ -7007,7 +7007,7 @@ async def admin_create_broadcast(payload:dict,user=Depends(authorized_user)):
 @app.post('/api/admin/broadcasts/{broadcast_id}/test')
 async def admin_test_broadcast(broadcast_id:int,user=Depends(authorized_user)):
     require_admin(user)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         con.row_factory=aiosqlite.Row
         cur = await con.execute('SELECT * FROM app_broadcasts WHERE id=?', (broadcast_id,))
         row = await cur.fetchone()
@@ -7023,7 +7023,7 @@ async def admin_start_broadcast(broadcast_id:int,user=Depends(authorized_user)):
     if not BOT_TOKEN: raise HTTPException(503,'На сервере не настроен BOT_TOKEN')
     if broadcast_id in _broadcast_jobs and not _broadcast_jobs[broadcast_id].done():
         raise HTTPException(409,'Эта рассылка уже выполняется')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         cur = await con.execute('SELECT target,status FROM app_broadcasts WHERE id=?', (broadcast_id,))
         row = await cur.fetchone()
@@ -7222,7 +7222,7 @@ async def _crash_advance(con, now=None):
 async def crash_state(user=Depends(authorized_user)):
     uid = int(user['id'])
     now = time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_crash_schema(con)
         await con.commit()
         await con.execute('BEGIN IMMEDIATE')
@@ -7281,7 +7281,7 @@ async def crash_state(user=Depends(authorized_user)):
 @app.get('/api/crash/inventory')
 async def crash_inventory(user=Depends(authorized_user)):
     uid = int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute(
             """SELECT id,item_name,item_image,value_cents FROM user_inventory
                WHERE user_id=? AND status='available' AND value_cents>0
@@ -7308,7 +7308,7 @@ async def crash_bet(payload:dict, user=Depends(authorized_user)):
     if auto and (not 1.10 <= auto <= 100):
         raise HTTPException(400, 'Автовывод должен быть от 1.10x до 100x')
     now = time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_crash_schema(con)
         await con.commit()
         await con.execute('BEGIN IMMEDIATE')
@@ -7360,7 +7360,7 @@ async def crash_bet_item(payload:dict, user=Depends(authorized_user)):
     if auto and (not 1.10 <= auto <= 100):
         raise HTTPException(400, 'Автовывод должен быть от 1.10x до 100x')
     now = time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_crash_schema(con)
         await con.commit()
         await con.execute('BEGIN IMMEDIATE')
@@ -7441,7 +7441,7 @@ async def _crash_settle_payout(con, uid, payout_cents, bet_kind, round_id, multi
 @app.post('/api/crash/cashout')
 async def crash_cashout(payload:dict,user=Depends(authorized_user)):
     uid=int(user['id']); now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_crash_schema(con); await con.commit(); await con.execute('BEGIN IMMEDIATE')
         rd=await _crash_advance(con,now)
         cur=await con.execute('SELECT stake_cents,status,remaining_stake_cents,partial_payout_cents,bet_kind,inventory_item_id,half_cashout_used FROM crash_bets WHERE round_id=? AND user_id=?',(rd['id'],uid)); bet=await cur.fetchone()
@@ -7574,7 +7574,7 @@ async def finalize_giveaway(con, giveaway_id):
 @app.get('/api/giveaways')
 async def list_giveaways(user=Depends(authorized_user)):
     uid=int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_giveaway_schema(con)
         active=await giveaway_public_rows(con,uid,False,50)
         completed=await giveaway_public_rows(con,uid,True,12)
@@ -7593,7 +7593,7 @@ async def join_giveaway(giveaway_id:int,payload:dict,user=Depends(authorized_use
     uid=int(user['id']); raw_tickets=int(payload.get('tickets',1) or 1); now=time.time()
     if raw_tickets < 1 or raw_tickets > 1000:
         raise HTTPException(400,'Количество билетов должно быть от 1 до 1000')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_giveaway_schema(con)
         # Schema preparation is complete before this endpoint later starts BEGIN IMMEDIATE.
         await con.commit()
@@ -7665,7 +7665,7 @@ async def join_giveaway(giveaway_id:int,payload:dict,user=Depends(authorized_use
 @app.get('/api/admin/giveaways/catalog')
 async def admin_giveaway_catalog(q:str='',user=Depends(authorized_user)):
     require_admin(user);term=f"%{str(q).strip()[:80]}%"
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur=await con.execute("SELECT market_hash_name,display_name,image_url,price_cents FROM upgrade_catalog WHERE market_hash_name NOT LIKE 'DOTA2::%' AND (market_hash_name LIKE ? OR display_name LIKE ?) ORDER BY display_name COLLATE NOCASE LIMIT 30",(term,term));rows=await cur.fetchall()
     items=[]
     for r in rows:
@@ -7679,7 +7679,7 @@ async def admin_giveaway_catalog(q:str='',user=Depends(authorized_user)):
 @app.get('/api/admin/giveaways')
 async def admin_list_giveaways(user=Depends(authorized_user)):
     require_admin(user)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_giveaway_schema(con)
         cur=await con.execute("""SELECT g.id,g.title,g.prize_name,g.status,g.ends_at,
             (SELECT COUNT(*) FROM giveaway_entries e WHERE e.giveaway_id=g.id),
@@ -7728,7 +7728,7 @@ async def admin_create_giveaway(payload:dict,user=Depends(authorized_user)):
     if entry not in ('free','paid') or (entry=='paid' and ticket_price<1):raise HTTPException(400,'Укажи корректный тип входа и цену билета')
     if ptype=='catalog':
         catalog_name=str(payload.get('prize_catalog_name','')).strip()
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             cur=await con.execute('SELECT display_name,image_url,price_cents FROM upgrade_catalog WHERE market_hash_name=?',(catalog_name,));pr=await cur.fetchone()
         if not pr:raise HTTPException(400,'Скин не найден в каталоге')
         prize_name,prize_image,prize_value=pr[0],str(pr[1] or '').strip(),int(pr[2] or 0)
@@ -7767,7 +7767,7 @@ async def admin_create_giveaway(payload:dict,user=Depends(authorized_user)):
             filename=f'prize_{uuid.uuid4().hex[:14]}.{ext}';(folder/filename).write_bytes(raw);prize_image='/static/giveaway-prizes/'+filename
     else:raise HTTPException(400,'Неизвестный тип приза')
     now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_giveaway_schema(con)
         cur=await con.execute("""INSERT INTO giveaways(title,description,prize_type,prize_name,prize_image_url,prize_value_cents,prize_catalog_name,entry_type,ticket_price_cents,ends_at,winner_count,max_tickets_per_user,max_participants,conditions_json,status,created_at)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active',?)""",(title,desc,ptype,prize_name,prize_image,prize_value,catalog_name if ptype=='catalog' else '',entry,ticket_price,ends,winners,max_tickets,max_participants,json.dumps(conditions,ensure_ascii=False),now))
@@ -7788,7 +7788,7 @@ async def admin_set_race_user(payload:dict,user=Depends(authorized_user)):
     if uid<=0 or not 0<=extra_refs<=1_000_000 or not 0<=extra_points<=100_000_000:
         raise HTTPException(400,'Значения участника вне допустимого диапазона')
     now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute('SELECT 1 FROM users WHERE user_id=? AND is_active=1',(uid,))
         if not await cur.fetchone():
@@ -7814,7 +7814,7 @@ async def admin_add_giveaway_participant(giveaway_id:int,payload:dict,user=Depen
         raise HTTPException(400,'Проверь Telegram ID и количество билетов')
     if uid<=0 or not 1<=tickets<=100000:
         raise HTTPException(400,'Некорректный пользователь или количество билетов')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_giveaway_schema(con)
         await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute(
@@ -7866,7 +7866,7 @@ async def admin_select_giveaway_winners(giveaway_id:int,payload:dict,user=Depend
         raise HTTPException(400,'Некорректный Telegram ID')
     if any(x<=0 for x in ids):
         raise HTTPException(400,'Некорректный Telegram ID')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_giveaway_schema(con)
         await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute(
@@ -7926,7 +7926,7 @@ async def admin_choose_task_giveaway_winner(task_id:int,payload:dict,user=Depend
         raise HTTPException(400,'Некорректный Telegram ID')
     if uid<=0:
         raise HTTPException(400,'Укажи Telegram ID победителя')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
         await con.commit()
         await con.execute('BEGIN IMMEDIATE')
@@ -7976,7 +7976,7 @@ async def admin_choose_task_giveaway_winner(task_id:int,payload:dict,user=Depend
 @app.post('/api/admin/giveaways/{giveaway_id}/finish')
 async def admin_finish_giveaway(giveaway_id:int,user=Depends(authorized_user)):
     require_admin(user)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_giveaway_schema(con);await con.execute('BEGIN IMMEDIATE')
         result=await finalize_giveaway(con,giveaway_id)
         if result is None:await con.rollback();raise HTTPException(404,'Активный розыгрыш не найден')
@@ -7988,7 +7988,7 @@ async def admin_finish_giveaway(giveaway_id:int,user=Depends(authorized_user)):
 async def admin_set_giveaway_status(giveaway_id:int,payload:dict,user=Depends(authorized_user)):
     require_admin(user);status=str(payload.get('status',''))
     if status not in ('active','cancelled'):raise HTTPException(400,'Недопустимый статус')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_giveaway_schema(con)
         await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute('SELECT status FROM giveaways WHERE id=?',(giveaway_id,));row=await cur.fetchone()
@@ -8010,7 +8010,7 @@ async def giveaway_expiry_worker():
     while True:
         try:
             now=time.time()
-            async with aiosqlite.connect(DB_PATH) as con:
+            async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                 await ensure_giveaway_schema(con)
                 cur=await con.execute("SELECT id FROM giveaways WHERE status='active' AND ends_at<=? ORDER BY ends_at LIMIT 50",(now,))
                 ids=[int(r[0]) for r in await cur.fetchall()]
@@ -8071,7 +8071,7 @@ def _feature_json(value):
 async def feature_settings(con=None):
     own = con is None
     if own:
-        con = await aiosqlite.connect(DB_PATH)
+        con = await aiosqlite.connect(DB_PATH, timeout=30)
     try:
         cur = await con.execute('SELECT setting_key, setting_value FROM app_feature_settings')
         rows = await cur.fetchall()
@@ -8285,7 +8285,7 @@ async def _market_preview_and_notify(con):
 async def bot_market_worker():
     while True:
         try:
-            async with aiosqlite.connect(DB_PATH) as con:
+            async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                 await ensure_feature_schema(con)
                 await con.commit()
                 await con.execute('BEGIN IMMEDIATE')
@@ -8300,7 +8300,7 @@ async def bot_market_worker():
                     print('[JAKONI] market teaser send failed:', uid, type(exc).__name__)
                     # Remove only the failed recipient marker and reopen this cycle for retry.
                     try:
-                        async with aiosqlite.connect(DB_PATH) as retry_con:
+                        async with aiosqlite.connect(DB_PATH, timeout=30) as retry_con:
                             cur = await retry_con.execute('SELECT ends_at FROM app_bot_market_state WHERE id=1')
                             end_row = await cur.fetchone()
                             retry_cycle = str(int(float(end_row[0]) // 14400)) if end_row else ''
@@ -8323,7 +8323,7 @@ _feature_market_task = None
 @app.on_event('startup')
 async def start_jakoni_feature_workers():
     global _feature_market_task
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_feature_schema(con)
         await con.commit()
         await con.execute('BEGIN IMMEDIATE')
@@ -8336,7 +8336,7 @@ async def start_jakoni_feature_workers():
 @app.get('/api/features/status')
 async def feature_status(user=Depends(authorized_user)):
     uid = int(user['id']); now = time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_feature_schema(con)
         settings = await feature_settings(con)
         cur = await con.execute('SELECT tier,expires_at FROM app_subscriptions WHERE user_id=?', (uid,))
@@ -8369,7 +8369,7 @@ async def feature_status(user=Depends(authorized_user)):
 @app.get('/api/bot-market')
 async def get_bot_market(user=Depends(authorized_user)):
     uid = int(user['id']); now = time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_feature_schema(con)
         await con.commit()
         await con.execute('BEGIN IMMEDIATE')
@@ -8392,7 +8392,7 @@ async def get_bot_market(user=Depends(authorized_user)):
 @app.post('/api/bot-market/{lot_id}/buy')
 async def buy_bot_market_lot(lot_id: int, user=Depends(authorized_user)):
     uid = int(user['id']); now = time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_feature_schema(con)
         await con.commit()
         await con.execute('BEGIN IMMEDIATE')
@@ -8439,7 +8439,7 @@ async def create_feature_invoice(uid, product_type, stars, metadata=None):
         raise HTTPException(400, 'Некорректная стоимость в Stars')
     payload = 'jakoni-feature:' + secrets.token_urlsafe(24)
     now = time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_feature_schema(con)
         if product_type == 'safe_open':
             cur = await con.execute('SELECT balance_cents FROM app_safe_balances WHERE user_id=?', (uid,))
@@ -8464,7 +8464,7 @@ async def create_feature_invoice(uid, product_type, stars, metadata=None):
             'description':description[:255], 'payload':payload, 'provider_token':'', 'currency':'XTR',
             'prices':[{'label':f'{stars} Telegram Stars','amount':stars}]})
     except Exception:
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             await con.execute("UPDATE app_feature_payments SET status='invoice_error' WHERE payload=? AND status='pending'", (payload,)); await con.commit()
         raise
     return {'ok':True,'invoice_url':link,'stars':stars,'product_type':product_type}
@@ -8473,7 +8473,7 @@ async def create_feature_invoice(uid, product_type, stars, metadata=None):
 @app.post('/api/features/invoice')
 async def feature_invoice(payload: dict, user=Depends(authorized_user)):
     uid = int(user['id']); product = str(payload.get('product_type','')).strip()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_feature_schema(con); settings = await feature_settings(con)
     metadata = {}
     if product == 'premium': stars = int(settings['premium_stars'])
@@ -8481,14 +8481,14 @@ async def feature_invoice(payload: dict, user=Depends(authorized_user)):
     elif product == 'market_hunter': stars = int(settings['market_hunter_stars'])
     elif product in ('free_reset','daily_reset'):
         stars = int(settings['free_reset_stars'] if product == 'free_reset' else settings['daily_reset_stars'])
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             if product == 'free_reset':
                 cur=await con.execute('SELECT claimed_at FROM app_free_case_claims WHERE user_id=?',(uid,)); claim=await cur.fetchone()
             else:
                 cur=await con.execute('SELECT claimed_at FROM daily_case_claims WHERE user_id=?',(uid,)); claim=await cur.fetchone()
         if not claim or time.time()-float(claim[0])>=86400:
             raise HTTPException(409,'Таймер уже завершён — награда доступна бесплатно')
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             await con.execute("UPDATE app_feature_payments SET status='expired' WHERE user_id=? AND product_type=? AND status='pending' AND created_at<?",(uid,product,time.time()-1800))
             cur=await con.execute("SELECT 1 FROM app_feature_payments WHERE user_id=? AND product_type=? AND status='pending'",(uid,product))
             if await cur.fetchone(): raise HTTPException(409,'У тебя уже есть неоплаченный счёт на сброс таймера')
@@ -8511,7 +8511,7 @@ async def process_feature_star_payment(message):
     if not uid or not charge or payment.get('currency')!='XTR':
         return True
     now=time.time(); result={}; notify_text=''
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_feature_schema(con); await con.commit(); await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute('SELECT product_type,stars,metadata_json,status FROM app_feature_payments WHERE payload=? AND user_id=?',(payload,uid))
         row=await cur.fetchone()
@@ -8573,7 +8573,7 @@ async def process_star_pre_checkout(query):
         sender=query.get('from') or {}
         try: uid=int(sender.get('id',0)); stars=int(query.get('total_amount',0))
         except Exception: uid=0; stars=0
-        async with aiosqlite.connect(DB_PATH) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
             cur=await con.execute("SELECT 1 FROM app_feature_payments WHERE payload=? AND user_id=? AND stars=? AND status='pending'",(payload,uid,stars))
             valid=bool(await cur.fetchone()) and query.get('currency')=='XTR'
         answer={'pre_checkout_query_id':str(query.get('id') or ''),'ok':bool(valid)}
@@ -8586,7 +8586,7 @@ async def process_star_pre_checkout(query):
 async def _premium_daily_case_pool(kind: str):
     """Real CS2 skins for a subscription random drop: exactly 10 or 20 crystals."""
     lo, hi = (1000, 1000) if kind == 'premium' else (2000, 2000)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute("""
             SELECT market_hash_name,display_name,image_url,price_cents
             FROM upgrade_catalog
@@ -8615,7 +8615,7 @@ async def _premium_daily_case_pool(kind: str):
 async def premium_daily_case_catalog(kind: str='premium', user=Depends(authorized_user)):
     uid=int(user['id']); now=time.time()
     if kind not in ('premium','premium_plus'): raise HTTPException(400,'Неизвестный ежедневный дроп')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_feature_schema(con)
         cur=await con.execute('SELECT tier,expires_at FROM app_subscriptions WHERE user_id=?',(uid,)); sub=await cur.fetchone()
         if not sub or float(sub[1])<=now or (kind=='premium_plus' and sub[0]!='premium_plus'):
@@ -8642,7 +8642,7 @@ async def claim_premium_daily_case(payload: dict = None, user=Depends(authorized
     pool = await _premium_daily_case_pool(kind)
     item = random.choice(pool)
     now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_feature_schema(con); await con.commit(); await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute('SELECT tier,expires_at FROM app_subscriptions WHERE user_id=?',(uid,)); sub=await cur.fetchone()
         if not sub or float(sub[1])<=now or (kind=='premium_plus' and sub[0]!='premium_plus'):
@@ -8667,7 +8667,7 @@ async def claim_premium_daily_case(payload: dict = None, user=Depends(authorized
 @app.post('/api/features/free-case/claim')
 async def claim_extra_free_case(user=Depends(authorized_user)):
     uid=int(user['id']); now=time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_feature_schema(con); await con.commit(); await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute('SELECT claimed_at FROM app_free_case_claims WHERE user_id=?',(uid,)); old=await cur.fetchone()
         if old and now-float(old[0])<86400:
@@ -8700,7 +8700,7 @@ async def claim_extra_free_case(user=Depends(authorized_user)):
 @app.get('/api/features/safe')
 async def feature_safe(user=Depends(authorized_user)):
     uid=int(user['id'])
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_feature_schema(con); settings=await feature_settings(con)
         cur=await con.execute('SELECT balance_cents FROM app_safe_balances WHERE user_id=?',(uid,)); row=await cur.fetchone()
     amount=int(row[0]) if row else 0
@@ -8712,7 +8712,7 @@ async def feature_safe(user=Depends(authorized_user)):
 @app.get('/api/admin/features/settings')
 async def admin_feature_settings(user=Depends(authorized_user)):
     require_admin(user)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_feature_schema(con); return {'settings':await feature_settings(con)}
 
 
@@ -8761,7 +8761,7 @@ async def update_admin_feature_settings(payload: dict, user=Depends(authorized_u
             raise HTTPException(400,'Сумма весов категорий маркета должна быть больше нуля')
     for key in ('premium_bonus_cents','premium_plus_bonus_cents'):
         if key in clean and not 0<=clean[key]<=100000000: raise HTTPException(400,f'Некорректное значение {key}')
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_feature_schema(con)
         for key,value in clean.items():
             await con.execute('INSERT INTO app_feature_settings(setting_key,setting_value,updated_at,updated_by) VALUES(?,?,?,?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=excluded.updated_at,updated_by=excluded.updated_by',(key,_feature_json(value),time.time(),int(user['id'])))
@@ -8772,7 +8772,7 @@ async def update_admin_feature_settings(payload: dict, user=Depends(authorized_u
 @app.post('/api/admin/bot-market/restart')
 async def admin_restart_bot_market(user=Depends(authorized_user)):
     require_admin(user)
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_feature_schema(con); await con.commit(); await con.execute('BEGIN IMMEDIATE')
         cycle,starts,ends=await _ensure_bot_market_cycle(con,force=True)
         await con.commit()
@@ -8791,7 +8791,7 @@ async def admin_grant_subscription(payload: dict, user=Depends(authorized_user))
     if target_id <= 0 or tier not in ('premium', 'premium_plus', 'none'):
         raise HTTPException(400, 'Некорректные параметры выдачи подписки')
     now = time.time()
-    async with aiosqlite.connect(DB_PATH) as con:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_feature_schema(con)
         if tier == 'none':
             await con.execute('DELETE FROM app_subscriptions WHERE user_id=?', (target_id,))
