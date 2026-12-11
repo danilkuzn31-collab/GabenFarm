@@ -3043,6 +3043,24 @@ function cashbackDate(ts){if(!ts)return '—';try{return new Date(Number(ts)*100
 async function loadWeeklyCashback(){const amountEl=document.getElementById('weeklyCashbackAmount');if(!amountEl)return;try{const d=await api('/api/cashback');amountEl.textContent=featureMoney(d.available_cents||0)+' 🌑';const tier=document.getElementById('weeklyCashbackTier');if(tier)tier.textContent=`Твой уровень: ${d.rate_percent}% · депозиты за всё время: ${featureMoney(d.lifetime_deposits_cents||0)} 🌑`;const expiry=document.getElementById('weeklyCashbackExpiry');if(expiry)expiry.textContent=d.expires_at?`Забрать до ${cashbackDate(d.expires_at)} (МСК)`:'Расчёт каждое воскресенье в 00:00 МСК · минимум 50 🌑';const btn=document.getElementById('weeklyCashbackClaim');if(btn){btn.disabled=Number(d.available_cents||0)<Number(d.minimum_cents||5000);btn.textContent=btn.disabled?'ПОКА НЕТ КЕШБЭКА':'ЗАБРАТЬ '+featureMoney(d.available_cents)+' 🌑';}const hist=document.getElementById('weeklyCashbackHistory');if(hist){const labels={available:'Доступен',claimed:'Получен',expired:'Сгорел',below_min:'Меньше 50 🌑',none:'Нет кешбэка'};hist.innerHTML=(d.history||[]).map(x=>`<div class="cashback-history-row"><span>${cashbackDate(x.week_start)} — ${cashbackDate(x.week_end)}</span><span><b>${featureMoney(x.cashback_cents)} 🌑</b> · итог ${featureMoney(x.net_cents)} 🌑 · ${labels[x.status]||x.status}</span></div>`).join('')||'<small>История появится после первого завершённого периода.</small>';}}catch(e){amountEl.textContent='—';const expiry=document.getElementById('weeklyCashbackExpiry');if(expiry)expiry.textContent=e.message||'Не удалось загрузить кешбэк';}}
 async function claimWeeklyCashback(){const btn=document.getElementById('weeklyCashbackClaim');if(btn)btn.disabled=true;try{const d=await api('/api/cashback/claim','POST',{});notify(d.message||'Кешбэк начислен');await Promise.all([loadWeeklyCashback(),loadMe()]);}catch(e){notify(e.message||'Не удалось получить кешбэк');await loadWeeklyCashback();}}
 
+async function loadFastBalance() {
+    try {
+        const data = await api('/api/balance');
+        const value = Number(data.balance_cents || 0);
+        const formatted = Math.floor(value / 100).toLocaleString('ru-RU');
+        const header = document.getElementById('headerBalance');
+        if (header) header.textContent = formatted;
+        const crash = document.getElementById('crashHeaderBalance');
+        if (crash) crash.textContent = money(value);
+        const profileBalance = document.getElementById('profileBalance');
+        if (profileBalance) profileBalance.textContent = formatted;
+        if (profile) profile.balance_cents = value;
+    } catch (e) {
+        // Full /api/me remains the fallback; don't block the initial screen.
+        console.warn('[JAKONI] fast balance unavailable:', e.message || e);
+    }
+}
+
 async function loadMe() {
 
     try {
@@ -5135,6 +5153,9 @@ async function init() {
 
     // Независимые запросы выполняются параллельно: медленный каталог или лента
     // больше не блокируют показ главной страницы.
+    // Fetch the balance through a tiny read-only endpoint immediately;
+    // the full profile/medals query can finish later without hiding the balance.
+    void loadFastBalance();
     const initialJobs = [
         loadMe(),
         loadTasks(),
