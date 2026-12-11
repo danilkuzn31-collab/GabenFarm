@@ -146,11 +146,9 @@ async def serve_static_asset(asset_path: str):
             print(f'[JAKONI] stale skin path lookup failed: {type(exc).__name__}')
 
         if item_name:
-            return RedirectResponse(
-                url='/api/skin-image?name=' + quote(item_name, safe=''),
-                status_code=307,
-                headers={'Cache-Control': 'no-store'}
-            )
+            # Resolve stale DB paths in-place. Avoid a 307 -> API -> 307 chain
+            # for every inventory image after a Railway redeploy.
+            return await skin_image_proxy(item_name)
 
     raise HTTPException(404, 'Статический файл не найден')
 
@@ -995,6 +993,11 @@ async def startup():
     WEB_DIR.mkdir(parents=True, exist_ok=True)
 
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        # WAL lets balance/profile reads continue while background catalogue,
+        # crash and settlement workers write to SQLite.
+        await con.execute('PRAGMA journal_mode=WAL')
+        await con.execute('PRAGMA synchronous=NORMAL')
+        await con.execute('PRAGMA busy_timeout=5000')
 
         # Не удаляем game_sessions при перезапуске: прогресс игроков должен сохраняться.
 
@@ -1704,6 +1707,22 @@ async def start_cashback_settlement_worker():
     global _cashback_settlement_task
     if _cashback_settlement_task is None or _cashback_settlement_task.done():
         _cashback_settlement_task = asyncio.create_task(cashback_settlement_worker())
+
+
+@app.get('/api/balance')
+async def fast_user_balance(user=Depends(authorized_user)):
+    """Small read-only balance endpoint for instant header rendering."""
+    uid = int(user['id'])
+    try:
+        async with aiosqlite.connect(DB_PATH, timeout=5) as con:
+            cur = await con.execute('SELECT balance_cents FROM users WHERE user_id=?', (uid,))
+            row = await cur.fetchone()
+    except Exception as exc:
+        print(f'[JAKONI] fast balance lookup failed: {type(exc).__name__}')
+        raise HTTPException(503, 'Баланс временно недоступен')
+    if not row:
+        raise HTTPException(404, 'Сначала открой бота и нажми /start')
+    return {'balance_cents': int(row[0] or 0)}
 
 
 @app.get('/api/me')
@@ -2685,7 +2704,8 @@ async def skin_image_proxy(name: str):
     if stored_image.startswith('/static/'):
         local_path = WEB_DIR / stored_image.removeprefix('/static/')
         if local_path.is_file() and local_path.stat().st_size > 256:
-            return RedirectResponse(url=stored_image, headers={'Cache-Control': 'public, max-age=604800'})
+            return FileResponse(local_path, media_type=mimetypes.guess_type(str(local_path))[0] or 'image/png',
+                                headers={'Cache-Control': 'public, max-age=604800', 'X-Content-Type-Options': 'nosniff'})
 
     # Cache the image_url saved with the actual catalogue row.
     image_url = stored_image if stored_image.startswith(('https://', 'http://')) else ''
@@ -2701,11 +2721,19 @@ async def skin_image_proxy(name: str):
                     await con.commit()
             except Exception:
                 pass
-            return RedirectResponse(url=local, headers={'Cache-Control': 'public, max-age=604800'})
+            local_path = WEB_DIR / local.removeprefix('/static/')
+            if local_path.is_file():
+                return FileResponse(local_path, media_type=mimetypes.guess_type(str(local_path))[0] or 'image/png',
+                                    headers={'Cache-Control': 'public, max-age=604800', 'X-Content-Type-Options': 'nosniff'})
     else:
         image_url = await get_catalog_image(resolved_name)
         if image_url.startswith('/static/'):
-            return RedirectResponse(url=image_url, headers={'Cache-Control': 'public, max-age=604800'})
+            local_path = WEB_DIR / image_url.removeprefix('/static/')
+            if local_path.is_file() and local_path.stat().st_size > 256:
+                return FileResponse(local_path, media_type=mimetypes.guess_type(str(local_path))[0] or 'image/png',
+                                    headers={'Cache-Control': 'public, max-age=604800', 'X-Content-Type-Options': 'nosniff'})
+            # A stale catalogue URL must not be sent back to the browser as a redirect.
+            image_url = ''
 
     # If local caching failed, stream the original image bytes from the server.
     # This avoids sending Telegram WebView to a CDN that may reject hotlinking.
@@ -2744,9 +2772,11 @@ async def skin_image_proxy(name: str):
 @app.get('/api/cases')
 async def cases(user=Depends(authorized_user)):
     if _upgrade_population_task is not None and not _upgrade_population_task.done():
+        # The catalogue is populated in the background. The case page has
+        # built-in fallback pools and should render immediately on cold start.
         try:
-            await asyncio.wait_for(asyncio.shield(_upgrade_population_task), timeout=15)
-        except Exception:
+            await asyncio.wait_for(asyncio.shield(_upgrade_population_task), timeout=0.25)
+        except (asyncio.TimeoutError, Exception):
             pass
     # Do not hide the storefront while the LIS-SKINS/upgrade catalogue is warming up.
     # The configured paid cases remain available as a fallback until the real-price
