@@ -2727,148 +2727,202 @@ async def cancel_market_listing(listing_id:int,user=Depends(authorized_user)):
 
 @app.get('/api/skin-image')
 @app.get('/api/skin-image/')
-async def skin_image_proxy(name: str):
-    """Serve every CS2 skin image through one same-origin, durable image route.
+async def skin_image_proxy(name: str, retry: int = 0):
+    """Return real image bytes for a CS2 item; never redirect the WebView.
 
-    All sections (live drops, giveaways, referral race, cases, upgrade,
-    inventory, contracts and market) resolve by the canonical item name. The
-    binary cache is stored in SQLite so Railway redeploys do not erase it.
+    Resolve aliases against the canonical upgrade catalogue first, then all
+    feature tables, then the shared image feed and finally Steam Market.
     """
-    requested_name = str(name or '').strip()
+    requested_name = re.sub(r'\s+', ' ', str(name or '').strip())
+    normalized = normalize_item_name(requested_name)
     if not requested_name:
         raise HTTPException(400, 'Не указано название предмета')
 
-    normalized = normalize_item_name(requested_name)
-    # Durable cache hit: this is the fast path for all subsequent page loads.
+    # Generic UI labels are not market item names. Return a transparent pixel
+    # instead of generating meaningless Steam searches and noisy 404s.
+    generic_names = {'предмет', 'предметт', 'скин', 'item', 'skin', 'unknown', 'undefined', 'null'}
+    if normalized in generic_names:
+        pixel = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ0cAAAAASUVORK5CYII=')
+        return Response(content=pixel, media_type='image/png', headers={'Cache-Control':'public, max-age=3600','X-JAKONI-Image-Proxy':'1','X-JAKONI-Image-Cache':'PLACEHOLDER'})
+
     try:
-        async with aiosqlite.connect(DB_PATH, timeout=8) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=12) as con:
             await con.execute("""CREATE TABLE IF NOT EXISTS skin_image_cache (
                 normalized_name TEXT PRIMARY KEY, item_name TEXT NOT NULL DEFAULT '',
                 mime_type TEXT NOT NULL DEFAULT 'image/png', image_data BLOB NOT NULL,
                 source_url TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL
             )""")
-            cur = await con.execute(
-                'SELECT mime_type,image_data,updated_at FROM skin_image_cache WHERE normalized_name=?',
-                (normalized,)
-            )
+            cur = await con.execute('SELECT mime_type,image_data FROM skin_image_cache WHERE normalized_name=?', (normalized,))
             cached = await cur.fetchone()
+            if not cached:
+                # Display names may differ from the canonical market hash name.
+                # Reuse an already-downloaded image by matching the stored item_name.
+                cur = await con.execute('SELECT item_name,mime_type,image_data FROM skin_image_cache ORDER BY updated_at DESC LIMIT 1200')
+                for cached_name, cached_mime, cached_data in await cur.fetchall():
+                    if normalize_item_name(cached_name) == normalized and cached_data and len(cached_data) >= 256:
+                        cached = (cached_mime, cached_data)
+                        break
         if cached and cached[1] and len(cached[1]) >= 256:
-            return Response(
-                content=bytes(cached[1]),
-                media_type=str(cached[0] or 'image/png'),
-                headers={
-                    'Cache-Control': 'public, max-age=604800, stale-while-revalidate=2592000',
-                    'X-Content-Type-Options': 'nosniff',
-                    'X-JAKONI-Image-Proxy': '1',
-                    'X-JAKONI-Image-Cache': 'HIT',
-                    'ETag': '"' + hashlib.sha256(bytes(cached[1])).hexdigest()[:24] + '"'
-                }
-            )
+            body = bytes(cached[1])
+            return Response(content=body, media_type=str(cached[0] or 'image/png'), headers={
+                'Cache-Control':'public, max-age=604800, stale-while-revalidate=2592000',
+                'X-Content-Type-Options':'nosniff','X-JAKONI-Image-Proxy':'1',
+                'X-JAKONI-Image-Cache':'HIT','ETag':'"'+hashlib.sha256(body).hexdigest()[:24]+'"'
+            })
     except Exception as exc:
         print(f'[JAKONI_IMAGE_CACHE_READ] {type(exc).__name__}')
 
-    # Look up the source in each feature's own table. Queries are isolated so
-    # older DB schemas with optional columns do not break other sections.
-    candidates = []
-    queries = [
-        ("SELECT image_url FROM upgrade_catalog WHERE market_hash_name=? OR display_name=? ORDER BY CASE WHEN market_hash_name=? THEN 0 ELSE 1 END LIMIT 1",
-         (requested_name, requested_name, requested_name)),
-        ("SELECT image_url FROM race_skin_catalog WHERE market_hash_name=? OR display_name=? LIMIT 1",
-         (requested_name, requested_name)),
-        ("SELECT item_image FROM drop_feed WHERE item_name=? AND TRIM(COALESCE(item_image,''))<>'' ORDER BY id DESC LIMIT 1",
-         (requested_name,)),
-        ("SELECT prize_image_url FROM giveaways WHERE (prize_name=? OR prize_catalog_name=?) AND TRIM(COALESCE(prize_image_url,''))<>'' ORDER BY id DESC LIMIT 1",
-         (requested_name, requested_name)),
-        ("SELECT skin_image_url FROM race_prizes WHERE skin_name=? AND TRIM(COALESCE(skin_image_url,''))<>'' LIMIT 1",
-         (requested_name,)),
-        ("SELECT item_image FROM user_inventory WHERE item_name=? AND TRIM(COALESCE(item_image,''))<>'' ORDER BY id DESC LIMIT 1",
-         (requested_name,)),
-        ("SELECT output_image FROM contract_history WHERE output_name=? AND TRIM(COALESCE(output_image,''))<>'' ORDER BY id DESC LIMIT 1",
-         (requested_name,)),
-    ]
+    # Resolve a display-name or wear/StatTrak alias to the exact Steam market
+    # hash name. This is the key missing path for race and giveaway catalogues.
+    canonical_name = requested_name
+    candidate_urls = []
+    def add_url(value):
+        value = str(value or '').strip()
+        if value and value not in candidate_urls:
+            candidate_urls.append(value)
+
     try:
-        async with aiosqlite.connect(DB_PATH, timeout=8) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=12) as con:
+            # Exact matches across the feature-specific tables.
+            queries = [
+                ("SELECT market_hash_name,image_url FROM upgrade_catalog WHERE market_hash_name=? OR display_name=? LIMIT 1", (requested_name, requested_name)),
+                ("SELECT market_hash_name,image_url FROM race_skin_catalog WHERE market_hash_name=? OR display_name=? LIMIT 1", (requested_name, requested_name)),
+                ("SELECT item_name,item_image FROM drop_feed WHERE item_name=? AND TRIM(COALESCE(item_image,''))<>'' ORDER BY id DESC LIMIT 1", (requested_name,)),
+                ("SELECT prize_catalog_name,prize_image_url FROM giveaways WHERE (prize_name=? OR prize_catalog_name=?) AND TRIM(COALESCE(prize_image_url,''))<>'' ORDER BY id DESC LIMIT 1", (requested_name, requested_name)),
+                ("SELECT skin_name,skin_image_url FROM race_prizes WHERE skin_name=? AND TRIM(COALESCE(skin_image_url,''))<>'' LIMIT 1", (requested_name,)),
+                ("SELECT item_name,item_image FROM user_inventory WHERE item_name=? AND TRIM(COALESCE(item_image,''))<>'' ORDER BY id DESC LIMIT 1", (requested_name,)),
+                ("SELECT output_name,output_image FROM contract_history WHERE output_name=? AND TRIM(COALESCE(output_image,''))<>'' ORDER BY id DESC LIMIT 1", (requested_name,)),
+            ]
             for sql, params in queries:
                 try:
                     cur = await con.execute(sql, params)
                     row = await cur.fetchone()
-                    if row and row[0]:
-                        value = str(row[0]).strip()
-                        if value and value not in candidates:
-                            candidates.append(value)
+                    if row:
+                        if row[0] and str(row[0]).strip():
+                            canonical_name = str(row[0]).strip()
+                        add_url(row[1])
                 except Exception:
                     continue
+
+            # Resolve names against every catalogue that can supply CS2 artwork.
+            # SQLite lower() is ASCII-only; compare normalized Unicode names in Python.
+            # Searching only upgrade_catalog caused race/giveaway prize skins to 404.
+            wanted = normalize_item_name(requested_name)
+            def base_key(value):
+                value = re.sub(r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', str(value or ''), flags=re.I)
+                value = re.sub(r'^(?:StatTrak™?\s+|Souvenir\s+)', '', value, flags=re.I)
+                return normalize_item_name(value)
+
+            catalog_rows = []
+            for table in ('upgrade_catalog', 'race_skin_catalog'):
+                try:
+                    cur = await con.execute(
+                        f"SELECT market_hash_name,display_name,image_url FROM {table} "
+                        "WHERE TRIM(COALESCE(market_hash_name,''))<>''"
+                    )
+                    catalog_rows.extend(await cur.fetchall())
+                except Exception:
+                    continue
+
+            exact_match = None
+            base_match = None
+            wanted_base = base_key(requested_name)
+            for market_name, display_name, image_url in catalog_rows:
+                if wanted in (normalize_item_name(market_name), normalize_item_name(display_name)):
+                    exact_match = (market_name, display_name, image_url)
+                    break
+                if wanted_base and wanted_base in (base_key(market_name), base_key(display_name)) and base_match is None:
+                    base_match = (market_name, display_name, image_url)
+            matched = exact_match or base_match
+            if matched:
+                market_name, display_name, image_url = matched
+                canonical_name = str(market_name or display_name or requested_name)
+                add_url(image_url)
     except Exception as exc:
         print(f'[JAKONI_IMAGE_DB_LOOKUP] {type(exc).__name__}')
 
     image_url = ''
-    for candidate in candidates:
+    # First try known source URLs. Stale local paths are skipped and rebuilt
+    # from the canonical catalogue below.
+    for candidate in candidate_urls:
         if candidate.startswith('/static/'):
             local_path = (WEB_DIR / candidate.removeprefix('/static/')).resolve()
             try:
                 if local_path.is_relative_to(WEB_DIR.resolve()) and local_path.is_file() and local_path.stat().st_size >= 256:
-                    data = local_path.read_bytes()
+                    body = local_path.read_bytes()
                     mime = mimetypes.guess_type(str(local_path))[0] or 'image/png'
-                    await _store_skin_image_blob(normalized, requested_name, mime, data, candidate)
-                    return Response(content=data, media_type=mime, headers={
-                        'Cache-Control': 'public, max-age=604800',
-                        'X-Content-Type-Options': 'nosniff',
-                        'X-JAKONI-Image-Proxy': '1',
-                        'X-JAKONI-Image-Cache': 'LOCAL'
-                    })
+                    await _store_skin_image_blob(normalized, requested_name, mime, body, candidate)
+                    return Response(content=body, media_type=mime, headers={'Cache-Control':'public, max-age=604800','X-Content-Type-Options':'nosniff','X-JAKONI-Image-Proxy':'1','X-JAKONI-Image-Cache':'LOCAL'})
             except (OSError, RuntimeError, ValueError):
                 pass
-            continue
-        if candidate.startswith('//'):
+        elif candidate.startswith('//'):
             image_url = 'https:' + candidate
             break
-        if candidate.startswith(('https://', 'http://')):
+        elif candidate.startswith(('https://','http://')):
             image_url = candidate
             break
+        elif candidate.startswith('/api/skin-image'):
+            # A catalogue row may already point at this proxy. Do not recurse.
+            continue
 
-    # Stale /static/skins paths are not considered a source of truth. If no
-    # durable URL remains in any section table, resolve the exact Steam item.
+    # get_catalog_image contains the established LIS-SKINS + shared image-map
+    # + Steam fallback chain. The previous proxy bypassed this resolver, which
+    # is why valid catalogue items still produced 404s.
+    if not image_url:
+        # Prefer the shared CS2 image feed before querying Steam per item.
+        # LIS-SKINS price snapshots can legitimately contain blank image_url fields.
+        try:
+            image_map = await load_image_catalog()
+            image_key = normalize_item_name(canonical_name)
+            mapped = image_map.get(image_key, '')
+            if not mapped:
+                short_name = re.sub(
+                    r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$',
+                    '', canonical_name, flags=re.I
+                )
+                mapped = image_map.get(normalize_item_name(short_name), '')
+            if mapped and mapped.startswith(('https://','http://')):
+                image_url = mapped
+        except Exception as exc:
+            print(f'[JAKONI_IMAGE_FEED_LOOKUP] {type(exc).__name__}')
+
+    if not image_url:
+        try:
+            resolved = await get_catalog_image(canonical_name)
+            if resolved and resolved.startswith('/static/'):
+                local_path = (WEB_DIR / resolved.removeprefix('/static/')).resolve()
+                if local_path.is_relative_to(WEB_DIR.resolve()) and local_path.is_file() and local_path.stat().st_size >= 256:
+                    body = local_path.read_bytes()
+                    mime = mimetypes.guess_type(str(local_path))[0] or 'image/png'
+                    await _store_skin_image_blob(normalized, requested_name, mime, body, resolved)
+                    return Response(content=body, media_type=mime, headers={'Cache-Control':'public, max-age=604800','X-Content-Type-Options':'nosniff','X-JAKONI-Image-Proxy':'1','X-JAKONI-Image-Cache':'CATALOG'})
+            elif resolved.startswith(('https://','http://')):
+                image_url = resolved
+        except Exception as exc:
+            print(f'[JAKONI_IMAGE_CATALOG_LOOKUP] {type(exc).__name__} name={canonical_name[:80]}')
+
     if not image_url:
         timeout = aiohttp.ClientTimeout(total=16, connect=5, sock_read=10)
         try:
-            async with aiohttp.ClientSession(timeout=timeout, headers={
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
-                'Accept': 'image/avif,image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8',
-                'Referer': 'https://steamcommunity.com/'
-            }) as session:
-                image_url = await fetch_steam_image(session, requested_name)
+            async with aiohttp.ClientSession(timeout=timeout, headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36','Accept':'image/avif,image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8','Referer':'https://steamcommunity.com/'}) as session:
+                image_url = await fetch_steam_image(session, canonical_name)
         except Exception as exc:
-            print(f'[JAKONI_IMAGE_STEAM_LOOKUP] {type(exc).__name__} name={requested_name[:80]}')
+            print(f'[JAKONI_IMAGE_STEAM_LOOKUP] {type(exc).__name__} name={canonical_name[:80]}')
 
     if not image_url:
-        raise HTTPException(404, 'Для этого скина не найдено изображение в каталоге')
+        print(f'[JAKONI_IMAGE_NOT_FOUND] requested={requested_name[:100]!r} canonical={canonical_name[:100]!r}')
+        raise HTTPException(404, 'Изображение не найдено в каталоге для этого названия')
 
-    # Download server-side and return bytes; never send Telegram WebView through
-    # a 301/302/307 redirect to Steam/CDN.
     timeout = aiohttp.ClientTimeout(total=18, connect=5, sock_read=12)
     try:
-        async with aiohttp.ClientSession(timeout=timeout, headers={
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
-            'Accept': 'image/avif,image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8',
-            'Referer': 'https://steamcommunity.com/'
-        }) as session:
+        async with aiohttp.ClientSession(timeout=timeout, headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36','Accept':'image/avif,image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8','Referer':'https://steamcommunity.com/'}) as session:
             async with session.get(image_url, allow_redirects=True) as resp:
                 content_type = (resp.headers.get('Content-Type') or '').split(';')[0].strip().lower()
                 body = await resp.read()
-                if resp.status != 200 or not content_type.startswith('image/') or not (256 <= len(body) <= 5 * 1024 * 1024):
+                if resp.status != 200 or not content_type.startswith('image/') or not (256 <= len(body) <= 5*1024*1024):
                     raise HTTPException(404, f'Источник изображения вернул HTTP {resp.status}')
                 await _store_skin_image_blob(normalized, requested_name, content_type, body, image_url)
-                return Response(
-                    content=body,
-                    media_type=content_type,
-                    headers={
-                        'Cache-Control': 'public, max-age=604800, stale-while-revalidate=2592000',
-                        'X-Content-Type-Options': 'nosniff',
-                        'X-JAKONI-Image-Proxy': '1',
-                        'X-JAKONI-Image-Cache': 'MISS',
-                        'ETag': '"' + hashlib.sha256(body).hexdigest()[:24] + '"'
-                    }
-                )
+                return Response(content=body, media_type=content_type, headers={'Cache-Control':'public, max-age=604800, stale-while-revalidate=2592000','X-Content-Type-Options':'nosniff','X-JAKONI-Image-Proxy':'1','X-JAKONI-Image-Cache':'MISS','ETag':'"'+hashlib.sha256(body).hexdigest()[:24]+'"'})
     except HTTPException:
         raise
     except Exception as exc:
@@ -3469,16 +3523,9 @@ async def live(user=Depends(authorized_user)):
 
     for n, i, v, d, img in rows:
 
-        if not img or not str(img).startswith('/static/skins/'):
-            img = await get_catalog_image(i) or await cache_skin_image(img, i)
-
-        drops.append({
-            'name': n,
-            'item': i,
-            'value': v,
-            'created_at': d,
-            'image': img
-        })
+        # Use the canonical item name; stale /static URLs are not exposed to WebView.
+        img = '/api/skin-image?name=' + quote(str(i or ''), safe='') if i else (img or '')
+        drops.append({'name': n, 'item': i, 'value': v, 'created_at': d, 'image': img})
 
     return {
         'online': online,
@@ -6414,14 +6461,14 @@ async def referral_race(mode: str = 'weekly', user=Depends(authorized_user)):
             'prize_cents': int(prize[1] or 0),
             'prize_type': prize[2] or 'coins',
             'skin_name': prize[3] or 'Скин',
-            'skin_image_url': prize[4] or ''
+            'skin_image_url': ('/api/skin-image?name=' + quote(str(prize[3] or ''), safe='')) if prize[3] else ''
         })
     return {
         'mode': mode,
         'joined': joined,
         'race': {'active':active,'started_at':float(cfg[0] or 0),'ends_at':float(cfg[1] or 0),'remaining_seconds':max(0,int(float(cfg[1] or 0)-now))},
         'leaderboard': leaderboard,
-        'prizes': [{'place': p, 'reward_cents': v, 'prize_type': t or 'coins', 'skin_name': sn or '', 'skin_image_url': (prize_map.get(int(p)) or (0,0,'','',''))[4] or ''} for p, v, t, sn, *_ in prizes]
+        'prizes': [{'place': p, 'reward_cents': v, 'prize_type': t or 'coins', 'skin_name': sn or '', 'skin_image_url': ('/api/skin-image?name=' + quote(str((prize_map.get(int(p)) or (0,0,'','',''))[3] or ''), safe='')) if (prize_map.get(int(p)) or (0,0,'','',''))[3] else ''} for p, v, t, sn, *_ in prizes]
     }
 
 
@@ -6915,6 +6962,7 @@ async def race_skin_catalog(user=Depends(authorized_user)):
                 # block the prize picker while serially requesting 150 images.
                 if not image or not image.startswith('/static/'):
                     image = '/api/skin-image?name=' + quote(str(market_name), safe='')
+                image = '/api/skin-image?name=' + quote(str(market_name), safe='')
                 prepared.append((market_name, display_name, image))
             await con.execute('DELETE FROM race_skin_catalog')
             await con.executemany('INSERT OR REPLACE INTO race_skin_catalog(market_hash_name,display_name,image_url) VALUES(?,?,?)', prepared)
