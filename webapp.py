@@ -664,7 +664,7 @@ async def load_image_catalog(force=False):
         # Public feeds provide artwork for case skins that are not in the
         # user's fixed upgrade snapshot (e.g. stickers, knives and older skins).
         timeout = aiohttp.ClientTimeout(total=40, connect=10, sock_read=25)
-        urls = (STEAM_CATALOG_GROUPED_URL, STEAM_CATALOG_MIRROR_URL, STEAM_CATALOG_URL, STEAM_CATALOG_FALLBACK_URL)
+        urls = (STEAM_CATALOG_GROUPED_URL, STEAM_CATALOG_URL, STEAM_CATALOG_FALLBACK_URL)
         try:
             async with aiohttp.ClientSession(
                 timeout=timeout,
