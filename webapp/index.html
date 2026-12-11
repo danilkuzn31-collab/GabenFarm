@@ -2354,7 +2354,7 @@ function itemImage(url) {
     // external URLs or URLs that already carry a version/query string.
     const value = String(url);
     if (value.startsWith('/static/') && !/[?&](?:v|ver|t)=/.test(value)) {
-        return escapeHtml(value + (value.includes('?') ? '&' : '?') + 'v=images-20261210');
+        return escapeHtml(value + (value.includes('?') ? '&' : '?') + 'v=images-20261211b');
     }
     return escapeHtml(value);
 }
@@ -2379,7 +2379,7 @@ function skinImageFailed(img) {
     if (name && img.dataset.proxyTried !== '1') {
         img.dataset.proxyTried = '1';
         img.dataset.failed = '0';
-        img.src = API_BASE + '/api/skin-image?name=' + encodeURIComponent(name);
+        img.src = API_BASE + '/api/skin-image?name=' + encodeURIComponent(name) + '&retry=1';
         return;
     }
     img.dataset.failed = '1';
@@ -2406,12 +2406,19 @@ function skinImageFailed(img) {
 }
 
 function imageHtml(url, name='') {
-    let src = itemImage(url);
-    if (!src && name) src = API_BASE + '/api/skin-image?name=' + encodeURIComponent(name);
+    // Do not expose stale Railway /static/skins paths or hotlink external CDN
+    // images in Telegram WebView. A named CS2 item always uses the same-origin
+    // durable proxy; the server resolves it from all feature tables and SQLite cache.
+    const cleanName = String(name || '').trim();
+    const rawUrl = String(url || '');
+    const isCaseArtwork = rawUrl.includes('/assets/cases/') || rawUrl.includes('/cases/');
+    let src = (cleanName && !isCaseArtwork)
+        ? API_BASE + '/api/skin-image?name=' + encodeURIComponent(cleanName)
+        : itemImage(url);
     if (!src) {
-        return `<div class="skin-visual"><div class="skin-image-fallback" role="img" aria-label="${escapeHtml(name)}"><span>✦</span><small>Изображение загружается</small></div></div>`;
+        return `<div class="skin-visual"><div class="skin-image-fallback" role="img" aria-label="${escapeHtml(name)}"><span>✦</span><small>Изображение недоступно</small></div></div>`;
     }
-    return `<div class="skin-visual"><img class="skin-image" src="${escapeHtml(src)}" alt="${escapeHtml(name)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onload="this.classList.add('is-loaded')" onerror="skinImageFailed(this)"></div>`;
+    return `<div class="skin-visual"><img class="skin-image" src="${escapeHtml(src)}" alt="${escapeHtml(cleanName)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onload="this.classList.add('is-loaded')" onerror="skinImageFailed(this)"></div>`;
 }
 
 async function api(path, method='GET', body=null) {
