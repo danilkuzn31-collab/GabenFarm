@@ -65,8 +65,26 @@ WEB_DIR.mkdir(parents=True, exist_ok=True)
 
 # Локальная база изображений предметов. Найденные изображения сохраняются
 # в webapp/skins и далее отдаются самим приложением, а не с чужого CDN.
-SKIN_IMAGE_DIR = WEB_DIR / 'skins'
+# Keep skin artwork on the same persistent Railway Volume as SQLite.
+# DB_PATH is already configured as /app/data/jakoni.sqlite3; derive the image
+# directory from that mount unless an explicit SKIN_IMAGE_DIR is supplied.
+_db_path_for_images = Path(DB_PATH)
+_default_skin_dir = (_db_path_for_images.parent / 'skins') if _db_path_for_images.is_absolute() else (WEB_DIR / 'skins')
+SKIN_IMAGE_DIR = Path(os.getenv('SKIN_IMAGE_DIR', str(_default_skin_dir))).expanduser()
 SKIN_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+
+def _static_asset_path(url_or_path):
+    """Resolve app static URLs, routing skin files to persistent volume."""
+    value = str(url_or_path or '').strip()
+    if not value.startswith('/static/'):
+        return None
+    rel = Path(value.removeprefix('/static/'))
+    if rel.is_absolute() or '..' in rel.parts:
+        return None
+    if rel.parts and rel.parts[0] == 'skins':
+        return (SKIN_IMAGE_DIR / Path(*rel.parts[1:])).resolve()
+    return (WEB_DIR / rel).resolve()
+
 _skin_image_locks = {}
 
 # Serve static files through a small path resolver instead of relying on one
@@ -79,6 +97,8 @@ async def serve_static_asset(asset_path: str):
         raise HTTPException(404, 'Файл не найден')
 
     candidates = [WEB_DIR / relative, BASE_DIR / relative]
+    if relative.parts and relative.parts[0] == 'skins':
+        candidates.insert(0, SKIN_IMAGE_DIR / Path(*relative.parts[1:]))
     # Backward compatibility for old case image URLs saved in SQLite.
     if relative.parts and relative.parts[0] == 'cases':
         candidates.extend((WEB_DIR / 'assets' / relative, BASE_DIR / 'webapp' / 'assets' / relative))
@@ -489,7 +509,7 @@ async def cache_skin_image(url, name='skin'):
     if not url:
         return ''
     if url.startswith('/static/'):
-        local_path = WEB_DIR / url.removeprefix('/static/')
+        local_path = _static_asset_path(url)
         return url if local_path.is_file() else ''
     if not url.startswith(('https://', 'http://')):
         return ''
@@ -625,11 +645,13 @@ def pick_item(case, previous_name=None, exclude_names=None, force_name=None):
 
 
 async def load_image_catalog(force=False):
-    """Load fixed-catalog images first, then fill missing names from CS2 artwork feeds.
+    """Load a compact, canonical CS2 image map without downloading huge feeds.
 
-    This function never changes the LIS-SKINS catalogue or its prices. It only
-    builds a name -> artwork map and keeps the existing fixed database entries
-    as the highest-priority source.
+    The grouped ByMykel feed is ~5 MB and contains every skin plus its wear
+    variants. The previous implementation also downloaded the 34 MB
+    ungrouped feed and the 83 MB all-items feed on the same request path. That
+    made first image resolution slow and could leave the map uninitialized if
+    Railway timed out while reading a later, unnecessary feed.
     """
     global _catalog_loaded_at, _catalog_images
     now = time.time()
@@ -642,136 +664,131 @@ async def load_image_catalog(force=False):
             return _catalog_images
 
         images = {}
-        # Preserve local, previously cached image URLs as the preferred source.
+        # Keep valid image URLs already stored in the fixed LIS-SKINS snapshot.
         try:
-            async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+            async with aiosqlite.connect(DB_PATH, timeout=15) as con:
                 cur = await con.execute("""
                     SELECT market_hash_name, display_name, image_url
-                    FROM upgrade_catalog
-                    WHERE TRIM(COALESCE(image_url,''))<>''
+                    FROM upgrade_catalog WHERE TRIM(COALESCE(image_url,''))<>''
                 """)
-                rows = await cur.fetchall()
-            for market_name, display_name, image_url in rows:
-                image = str(image_url or '').strip()
-                if not image:
-                    continue
-                images.setdefault(normalize_item_name(market_name), image)
-                if display_name:
-                    images.setdefault(normalize_item_name(display_name), image)
+                for market_name, display_name, image_url in await cur.fetchall():
+                    image = str(image_url or '').strip()
+                    if not image:
+                        continue
+                    for alias in (market_name, display_name):
+                        if alias:
+                            images.setdefault(normalize_skin_image_name(alias), image)
         except Exception as exc:
-            print(f'[JAKONI] local image catalog read failed: {type(exc).__name__}: {exc}')
+            print(f'[JAKONI_IMAGE_MAP_DB] {type(exc).__name__}: {str(exc)[:160]}')
 
-        # Public feeds provide artwork for case skins that are not in the
-        # user's fixed upgrade snapshot (e.g. stickers, knives and older skins).
-        timeout = aiohttp.ClientTimeout(total=40, connect=10, sock_read=25)
-        urls = (STEAM_CATALOG_GROUPED_URL, STEAM_CATALOG_URL, STEAM_CATALOG_FALLBACK_URL)
+        # One compact source is sufficient: it contains every skin and all
+        # available wear names. Never fetch the 34/83 MB dumps during a user
+        # request or application startup.
+        timeout = aiohttp.ClientTimeout(total=24, connect=6, sock_read=16)
         try:
             async with aiohttp.ClientSession(
                 timeout=timeout,
-                headers={'User-Agent': 'Mozilla/5.0 JAKONI-UP/6.0'}
+                headers={'User-Agent': 'Mozilla/5.0 JAKONI-UP/7.0', 'Accept': 'application/json'}
             ) as session:
-                for catalog_url in urls:
-                    try:
-                        async with session.get(catalog_url) as resp:
-                            if resp.status != 200:
-                                print(f'[JAKONI] Skin catalog HTTP {resp.status}: {catalog_url}')
-                                continue
-                            data = await resp.json(content_type=None)
-                    except Exception as exc:
-                        print(f'[JAKONI] Skin catalog request failed: {type(exc).__name__}: {exc}')
-                        continue
+                async with session.get(STEAM_CATALOG_GROUPED_URL) as resp:
+                    if resp.status != 200:
+                        raise RuntimeError(f'grouped CS2 feed HTTP {resp.status}')
+                    data = await resp.json(content_type=None)
+            if not isinstance(data, list):
+                raise RuntimeError(f'grouped CS2 feed format={type(data).__name__}')
 
-                    if isinstance(data, list):
-                        feed_rows = data
-                    elif isinstance(data, dict):
-                        feed_rows = []
-                        for container_key in ('data', 'items', 'skins', 'results'):
-                            container = data.get(container_key)
-                            if isinstance(container, list):
-                                feed_rows.extend(container)
-                            elif isinstance(container, dict):
-                                feed_rows.extend(v for v in container.values() if isinstance(v, dict))
-                        if not feed_rows:
-                            feed_rows = [v for v in data.values() if isinstance(v, dict)]
-                    else:
-                        continue
+            for item in data:
+                if not isinstance(item, dict):
+                    continue
+                base_name = str(item.get('market_hash_name') or item.get('name') or '').strip()
+                image = str(item.get('image') or item.get('image_url') or item.get('thumbnail') or '').strip()
+                if not base_name or not image or not image.startswith(('https://', 'http://', '/static/')):
+                    continue
 
-                    print(f'[JAKONI_IMAGE_FEED] source={catalog_url} rows={len(feed_rows)}')
-                    for item in feed_rows:
+                def add_alias(alias, alias_image=image):
+                    if alias:
+                        images.setdefault(normalize_skin_image_name(alias), alias_image)
+
+                add_alias(base_name)
+                add_alias('★ ' + base_name)
+                # The grouped feed normally has a base item name and a wears
+                # array. Every wear uses the same artwork, which is correct for
+                # the inventory/market preview (float does not change the icon).
+                short_name = re.sub(
+                    r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$',
+                    '', base_name, flags=re.I
+                )
+                add_alias(short_name)
+                add_alias('★ ' + short_name)
+                wears = item.get('wears') or []
+                if isinstance(item.get('wear'), dict):
+                    wears = list(wears) + [item['wear']]
+                for wear in wears if isinstance(wears, list) else []:
+                    wear_name = str(wear.get('name') or wear.get('market_hash_name') or '').strip() if isinstance(wear, dict) else str(wear or '').strip()
+                    if not wear_name:
+                        continue
+                    variant = wear_name if '(' in wear_name else f'{short_name} ({wear_name})'
+                    for alias in (variant, '★ ' + variant):
+                        add_alias(alias)
+                        if item.get('stattrak'):
+                            add_alias('StatTrak™ ' + alias)
+                            add_alias('StatTrak ' + alias)
+                        if item.get('souvenir'):
+                            add_alias('Souvenir ' + alias)
+                if item.get('stattrak'):
+                    add_alias('StatTrak™ ' + short_name)
+                    add_alias('StatTrak ' + short_name)
+                if item.get('souvenir'):
+                    add_alias('Souvenir ' + short_name)
+
+                # Exact market_hash_name can be provided independently from
+                # the localized/display name in newer feed revisions.
+                market_name = str(item.get('market_hash_name') or '').strip()
+                if market_name:
+                    add_alias(market_name)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f'[JAKONI_IMAGE_FEED_ERROR] source={STEAM_CATALOG_GROUPED_URL} error={type(exc).__name__}: {str(exc)[:220]}')
+
+        # If grouped feed is temporarily unavailable or changes schema, try
+        # the established ungrouped ByMykel export as a recovery source.
+        if not images:
+            fallback_timeout = aiohttp.ClientTimeout(total=28, connect=6, sock_read=18)
+            try:
+                async with aiohttp.ClientSession(timeout=fallback_timeout,
+                        headers={'User-Agent':'Mozilla/5.0 JAKONI-UP/7.1','Accept':'application/json'}) as session:
+                    async with session.get(STEAM_CATALOG_URL) as resp:
+                        if resp.status != 200:
+                            raise RuntimeError(f'ungrouped CS2 feed HTTP {resp.status}')
+                        fallback_data = await resp.json(content_type=None)
+                if isinstance(fallback_data, list):
+                    for item in fallback_data:
                         if not isinstance(item, dict):
                             continue
                         name = str(item.get('market_hash_name') or item.get('name') or '').strip()
                         image = str(item.get('image') or item.get('image_url') or item.get('thumbnail') or '').strip()
-                        if not name or not image or not image.startswith(('https://', 'http://', '/static/')):
+                        if not name or not image or not image.startswith(('https://','http://','/static/')):
                             continue
-
-                        # ByMykel grouped skins.json is the fast primary feed. It
-                        # contains one base name + wears + StatTrak flag, whereas
-                        # skins_not_grouped.json contains exact market names.
-                        # Index every exact Steam hash-name variant from either shape.
-                        images.setdefault(normalize_item_name(name), image)
-                        short_name = re.sub(
-                            r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$',
-                            '', name, flags=re.IGNORECASE
-                        )
-                        images.setdefault(normalize_item_name(short_name), image)
-                        wears = item.get('wears') or []
-                        wear_names = []
-                        if isinstance(wears, list):
-                            for wear in wears:
-                                if isinstance(wear, dict):
-                                    wear_name = str(wear.get('name') or wear.get('market_hash_name') or '').strip()
-                                    wear_image = str(wear.get('image') or image).strip()
-                                else:
-                                    wear_name = str(wear or '').strip()
-                                    wear_image = image
-                                if wear_name and wear_image:
-                                    wear_names.append((wear_name, wear_image))
-                                    variant = wear_name if '(' in wear_name else f'{short_name} ({wear_name})'
-                                    images.setdefault(normalize_item_name(variant), wear_image)
-                                    if item.get('stattrak'):
-                                        images.setdefault(normalize_item_name(f'StatTrak™ {variant}'), wear_image)
-                                    if item.get('souvenir'):
-                                        images.setdefault(normalize_item_name(f'Souvenir {variant}'), wear_image)
-
-                        # Some feed revisions expose a single wear object instead
-                        # of a wears array.
-                        wear_obj = item.get('wear')
-                        if isinstance(wear_obj, dict):
-                            wear_name = str(wear_obj.get('name') or '').strip()
-                            if wear_name:
-                                variant = f'{short_name} ({wear_name})'
-                                images.setdefault(normalize_item_name(variant), image)
-                                if item.get('stattrak'):
-                                    images.setdefault(normalize_item_name(f'StatTrak™ {variant}'), image)
-
-                        # Knife inventory labels sometimes prepend a decorative ★;
-                        # Steam market names and LIS/CSGO-API names do not.
-                        images.setdefault(normalize_item_name('★ ' + name), image)
-                        for wear_name, wear_image in wear_names:
-                            variant = wear_name if '(' in wear_name else f'{short_name} ({wear_name})'
-                            images.setdefault(normalize_item_name('★ ' + variant), wear_image)
-
-                        # Index every common Steam market-name spelling. Grouped
-                        # CSGO-API entries expose one base image and a list of wears;
-                        # they do not always expose per-wear image URLs.
-                        alias_wears = item.get('wears') or []
-                        for alias in _skin_image_aliases(
-                            name, alias_wears,
-                            bool(item.get('stattrak')), bool(item.get('souvenir'))
-                        ):
+                        images.setdefault(normalize_skin_image_name(name), image)
+                        short = re.sub(r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', name, flags=re.I)
+                        images.setdefault(normalize_skin_image_name(short), image)
+                        images.setdefault(normalize_skin_image_name('★ ' + short), image)
+                        for alias in _skin_image_aliases(name):
                             images.setdefault(normalize_skin_image_name(alias), image)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            print(f'[JAKONI] public skin image catalog failed: {type(exc).__name__}: {exc}')
+                print(f'[JAKONI_IMAGE_FEED_FALLBACK] aliases={len(images)} source=ungrouped-CS2-feed')
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print(f'[JAKONI_IMAGE_FEED_FALLBACK_ERROR] source={STEAM_CATALOG_URL} error={type(exc).__name__}: {str(exc)[:180]}')
 
         if images:
             _catalog_images = images
             _catalog_loaded_at = time.time()
-            print(f'[JAKONI] CS2 image map ready: {len(images)} names (fixed snapshot preserved).')
+            source_label = 'grouped-CS2-feed' if len(images) else 'empty'
+            print(f'[JAKONI_IMAGE_MAP_READY] aliases={len(images)} source={source_label}')
         else:
-            print('[JAKONI] No usable CS2 image URLs found yet.')
+            print('[JAKONI_IMAGE_MAP_EMPTY] No local or public CS2 image aliases were loaded')
         return _catalog_images
 
 
@@ -861,66 +878,85 @@ async def steam_request_slot():
 
 
 async def fetch_steam_image(session, hash_name, app_id=STEAM_APP_ID):
-    # Сначала используем публичный Steam Market search/render API.
-    # Он возвращает icon_url даже тогда, когда HTML карточки не содержит og:image.
-    try:
-        search_url = 'https://steamcommunity.com/market/search/render/'
-        params = {
-            'query': str(hash_name), 'start': '0', 'count': '10',
-            'search_descriptions': '0', 'sort_column': 'popular',
-            'sort_dir': 'desc', 'appid': str(int(app_id)),
-            'norender': '1'
-        }
-        async with session.get(
-            search_url, params=params,
-            headers={'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json'},
-            timeout=aiohttp.ClientTimeout(total=12)
-        ) as resp:
-            if resp.status == 200:
-                payload = await resp.json(content_type=None)
-                results = payload.get('results') or [] if isinstance(payload, dict) else []
-                wanted = normalize_item_name(hash_name)
-                chosen = None
-                for result in results:
-                    result_name = result.get('hash_name') or result.get('name') or ''
-                    if normalize_item_name(result_name) == wanted:
-                        chosen = result
-                        break
-                if chosen is None and results:
-                    chosen = results[0]
-                if chosen:
-                    desc = chosen.get('asset_description') or {}
-                    icon = desc.get('icon_url') or chosen.get('icon_url') or ''
-                    if not icon:
-                        assets = chosen.get('assets') or {}
-                        app_assets = assets.get(str(int(app_id))) or assets.get(int(app_id)) or {}
-                        for context in app_assets.values() if isinstance(app_assets, dict) else []:
-                            if isinstance(context, dict):
+    """Resolve artwork from Steam Market; tolerate its different JSON layouts."""
+    query_names = [str(hash_name or '').strip()]
+    base_name = re.sub(r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', query_names[0], flags=re.I)
+    if base_name and base_name not in query_names:
+        query_names.append(base_name)
+    for query_name in query_names:
+        if not query_name:
+            continue
+        try:
+            search_url = 'https://steamcommunity.com/market/search/render/'
+            params = {'query': query_name, 'start': '0', 'count': '20',
+                      'search_descriptions': '0', 'sort_column': 'popular',
+                      'sort_dir': 'desc', 'appid': str(int(app_id)), 'norender': '1'}
+            async with session.get(search_url, params=params,
+                    headers={'User-Agent':'Mozilla/5.0', 'Accept':'application/json'},
+                    timeout=aiohttp.ClientTimeout(total=12)) as resp:
+                if resp.status == 200:
+                    payload = await resp.json(content_type=None)
+                    results = payload.get('results') or [] if isinstance(payload, dict) else []
+                    wanted = normalize_item_name(query_name)
+                    exact = next((r for r in results if isinstance(r, dict) and
+                                  normalize_item_name(r.get('hash_name') or r.get('name') or '') == wanted), None)
+                    # Never silently use an unrelated first search result.
+                    if exact:
+                        icon = ''
+                        desc = exact.get('asset_description') or exact.get('description') or {}
+                        if isinstance(desc, dict):
+                            icon = desc.get('icon_url') or desc.get('icon_url_large') or ''
+                        icon = icon or exact.get('icon_url') or exact.get('icon_url_large') or ''
+                        assets = exact.get('assets') or {}
+                        app_assets = (assets.get(str(int(app_id))) or assets.get(int(app_id)) or {}) if isinstance(assets, dict) else {}
+                        if not icon and isinstance(app_assets, dict):
+                            for context in app_assets.values():
+                                if not isinstance(context, dict):
+                                    continue
                                 for asset in context.values():
-                                    if isinstance(asset, dict):
-                                        icon = (asset.get('description') or {}).get('icon_url', '')
-                                        if icon:
-                                            break
-                            if icon:
-                                break
-                    if icon:
-                        return 'https://community.cloudflare.steamstatic.com/economy/image/' + icon.lstrip('/')
-    except Exception:
-        pass
+                                    if not isinstance(asset, dict):
+                                        continue
+                                    description = asset.get('description') or {}
+                                    if isinstance(description, dict):
+                                        icon = description.get('icon_url') or description.get('icon_url_large') or ''
+                                    if icon:
+                                        break
+                                if icon:
+                                    break
+                        if icon:
+                            icon = str(icon).replace('\\/', '/')
+                            return 'https://community.cloudflare.steamstatic.com/economy/image/' + icon.lstrip('/')
+                    elif results:
+                        print(f'[JAKONI_IMAGE_STEAM_NO_EXACT] query={query_name[:90]!r} results={len(results)}')
+                else:
+                    print(f'[JAKONI_IMAGE_STEAM_HTTP] query={query_name[:90]!r} status={resp.status}')
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f'[JAKONI_IMAGE_STEAM_SEARCH_ERROR] query={query_name[:90]!r} error={type(exc).__name__}: {str(exc)[:140]}')
 
-    # Резерв: HTML страницы конкретного лота.
-    url = f'https://steamcommunity.com/market/listings/{int(app_id)}/{quote(hash_name, safe="")}'
-    try:
-        async with session.get(url, headers={'User-Agent': 'Mozilla/5.0', 'Accept-Language': 'en-US,en;q=0.9'}, timeout=aiohttp.ClientTimeout(total=12)) as resp:
-            if resp.status != 200:
-                return ''
-            page = await resp.text(errors='ignore')
-            match = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)', page, re.I)
-            if not match:
-                match = re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image', page, re.I)
-            return match.group(1).replace('&amp;', '&') if match else ''
-    except Exception:
-        return ''
+    # Steam listing HTML is a final fallback; accept either og:image attribute order.
+    for query_name in query_names:
+        if not query_name:
+            continue
+        url = f'https://steamcommunity.com/market/listings/{int(app_id)}/{quote(query_name, safe="")}'
+        try:
+            async with session.get(url, headers={'User-Agent':'Mozilla/5.0', 'Accept-Language':'en-US,en;q=0.9'},
+                                   timeout=aiohttp.ClientTimeout(total=12)) as resp:
+                if resp.status != 200:
+                    print(f'[JAKONI_IMAGE_STEAM_LISTING_HTTP] query={query_name[:90]!r} status={resp.status}')
+                    continue
+                page = await resp.text(errors='ignore')
+                match = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)', page, re.I)
+                if not match:
+                    match = re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image', page, re.I)
+                if match:
+                    return match.group(1).replace('&amp;', '&')
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f'[JAKONI_IMAGE_STEAM_HTML_ERROR] query={query_name[:90]!r} error={type(exc).__name__}: {str(exc)[:140]}')
+    return ''
 
 
 async def get_catalog_image(hash_name):
@@ -935,7 +971,7 @@ async def get_catalog_image(hash_name):
             image_row = await cur.fetchone()
         stored = str(image_row[0] or '').strip() if image_row else ''
         if stored.startswith('/static/'):
-            local_path = WEB_DIR / stored.removeprefix('/static/')
+            local_path = _static_asset_path(stored)
             if local_path.is_file() and local_path.stat().st_size > 256:
                 return stored
         if stored.startswith(('https://','http://')):
@@ -2920,7 +2956,7 @@ async def skin_image_proxy(name: str, retry: int = 0):
 
             exact_match = None
             base_match = None
-            wanted_base = base_key(requested_name)
+            wanted_base = base_key(lookup_name)
             for market_name, display_name, image_url in catalog_rows:
                 if wanted in (normalize_item_name(market_name), normalize_item_name(display_name)):
                     exact_match = (market_name, display_name, image_url)
@@ -2940,7 +2976,7 @@ async def skin_image_proxy(name: str, retry: int = 0):
     # from the canonical catalogue below.
     for candidate in candidate_urls:
         if candidate.startswith('/static/'):
-            local_path = (WEB_DIR / candidate.removeprefix('/static/')).resolve()
+            local_path = _static_asset_path(candidate)
             try:
                 if local_path.is_relative_to(WEB_DIR.resolve()) and local_path.is_file() and local_path.stat().st_size >= 256:
                     body = local_path.read_bytes()
@@ -2967,16 +3003,29 @@ async def skin_image_proxy(name: str, retry: int = 0):
         # LIS-SKINS price snapshots can legitimately contain blank image_url fields.
         try:
             image_map = await load_image_catalog()
-            image_key = normalize_skin_image_name(canonical_name)
-            mapped = image_map.get(image_key, '')
-            if not mapped:
-                short_name = re.sub(
-                    r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$',
-                    '', canonical_name, flags=re.I
-                )
-                mapped = image_map.get(normalize_skin_image_name(short_name), '')
-            if mapped and mapped.startswith(('https://','http://')):
-                image_url = mapped
+            image_candidates = [canonical_name]
+            short_name = re.sub(
+                r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$',
+                '', canonical_name, flags=re.I
+            )
+            image_candidates.extend((short_name,
+                re.sub(r'^(?:StatTrak™?\s+|Souvenir\s+)', '', canonical_name, flags=re.I),
+                re.sub(r'^(?:StatTrak™?\s+|Souvenir\s+)', '', short_name, flags=re.I)))
+            mapped = ''
+            for alias in image_candidates:
+                mapped = image_map.get(normalize_skin_image_name(alias), '')
+                if mapped:
+                    break
+            if mapped and mapped.startswith(('https://','http://','/static/')):
+                if mapped.startswith('/static/'):
+                    local_path = _static_asset_path(mapped)
+                    if local_path.is_file() and local_path.stat().st_size >= 256:
+                        body = local_path.read_bytes()
+                        mime = mimetypes.guess_type(str(local_path))[0] or 'image/png'
+                        await _store_skin_image_blob(normalized, requested_name, mime, body, mapped)
+                        return Response(content=body, media_type=mime, headers={'Cache-Control':'public, max-age=604800','X-Content-Type-Options':'nosniff','X-JAKONI-Image-Proxy':'1','X-JAKONI-Image-Cache':'FEED-LOCAL'})
+                else:
+                    image_url = mapped
         except Exception as exc:
             print(f'[JAKONI_IMAGE_FEED_LOOKUP] {type(exc).__name__}')
 
@@ -2984,7 +3033,7 @@ async def skin_image_proxy(name: str, retry: int = 0):
         try:
             resolved = await get_catalog_image(canonical_name)
             if resolved and resolved.startswith('/static/'):
-                local_path = (WEB_DIR / resolved.removeprefix('/static/')).resolve()
+                local_path = _static_asset_path(resolved)
                 if local_path.is_relative_to(WEB_DIR.resolve()) and local_path.is_file() and local_path.stat().st_size >= 256:
                     body = local_path.read_bytes()
                     mime = mimetypes.guess_type(str(local_path))[0] or 'image/png'
@@ -3004,7 +3053,7 @@ async def skin_image_proxy(name: str, retry: int = 0):
             print(f'[JAKONI_IMAGE_STEAM_LOOKUP] {type(exc).__name__} name={canonical_name[:80]}')
 
     if not image_url:
-        print(f'[JAKONI_IMAGE_NOT_FOUND] requested={requested_name[:100]!r} canonical={canonical_name[:100]!r}')
+        print(f'[JAKONI_IMAGE_NOT_FOUND] requested={requested_name[:100]!r} canonical={canonical_name[:100]!r} feed_aliases={len(_catalog_images)} candidate_urls={len(candidate_urls)} db={DB_PATH!r} skin_dir={str(SKIN_IMAGE_DIR)!r}')
         raise HTTPException(404, 'Изображение не найдено в каталоге для этого названия')
 
     timeout = aiohttp.ClientTimeout(total=18, connect=5, sock_read=12)
