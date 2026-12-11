@@ -20,8 +20,7 @@ from decimal import Decimal
 
 import aiosqlite
 from fastapi import FastAPI, Header, HTTPException, Depends
-from fastapi.responses import FileResponse, Response, RedirectResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 
@@ -45,6 +44,22 @@ WEB_DIR = BASE_DIR / 'webapp'
 
 APP_EDITION = 'JAKONI UP — Full Reference Reconstruction'
 app = FastAPI(title=APP_EDITION)
+# Normalize image URLs before route matching; keep normal FastAPI slash
+# behavior unchanged for the rest of the application's API.
+
+@app.middleware('http')
+async def image_route_diagnostics(request, call_next):
+    path = request.scope.get('path', '')
+    if path.startswith('/api/skin-image') and path.rstrip('/') == '/api/skin-image':
+        request.scope['path'] = '/api/skin-image'
+        path = request.scope['path']
+    response = await call_next(request)
+    if path.startswith('/api/skin-image') or path.startswith('/static/skins/'):
+        response.headers.setdefault('X-JAKONI-Image-Route', 'webapp')
+        if response.status_code in (301, 302, 303, 307, 308):
+            location = response.headers.get('location', '')
+            print(f'[JAKONI_IMAGE_REDIRECT] status={response.status_code} path={path} location={location!r} scheme={request.url.scheme} forwarded_proto={request.headers.get("x-forwarded-proto", "")}')
+    return response
 
 WEB_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -137,6 +152,33 @@ async def serve_static_asset(asset_path: str):
                 if not item_name:
                     cur = await con.execute(
                         'SELECT prize_name FROM giveaways WHERE prize_image_url=? AND prize_name<>\'\' LIMIT 1',
+                        (stale_url,)
+                    )
+                    row = await cur.fetchone()
+                    if row and row[0]:
+                        item_name = str(row[0])
+
+                if not item_name:
+                    cur = await con.execute(
+                        'SELECT skin_name FROM race_prizes WHERE skin_image_url=? AND skin_name<>\'\' LIMIT 1',
+                        (stale_url,)
+                    )
+                    row = await cur.fetchone()
+                    if row and row[0]:
+                        item_name = str(row[0])
+
+                if not item_name:
+                    cur = await con.execute(
+                        'SELECT output_name FROM contract_history WHERE output_image=? AND output_name<>\'\' LIMIT 1',
+                        (stale_url,)
+                    )
+                    row = await cur.fetchone()
+                    if row and row[0]:
+                        item_name = str(row[0])
+
+                if not item_name:
+                    cur = await con.execute(
+                        'SELECT item_name FROM skin_image_cache WHERE source_url=? LIMIT 1',
                         (stale_url,)
                     )
                     row = await cur.fetchone()
@@ -998,6 +1040,17 @@ async def startup():
         await con.execute('PRAGMA journal_mode=WAL')
         await con.execute('PRAGMA synchronous=NORMAL')
         await con.execute('PRAGMA busy_timeout=5000')
+        # Durable skin-image cache: unlike Railway's container filesystem, this
+        # cache survives deploys because it lives in the same SQLite DB as balances.
+        await con.execute("""CREATE TABLE IF NOT EXISTS skin_image_cache (
+            normalized_name TEXT PRIMARY KEY,
+            item_name TEXT NOT NULL DEFAULT '',
+            mime_type TEXT NOT NULL DEFAULT 'image/png',
+            image_data BLOB NOT NULL,
+            source_url TEXT NOT NULL DEFAULT '',
+            updated_at REAL NOT NULL
+        )""")
+        await con.execute('CREATE INDEX IF NOT EXISTS idx_skin_image_cache_updated ON skin_image_cache(updated_at)')
 
         # Не удаляем game_sessions при перезапуске: прогресс игроков должен сохраняться.
 
@@ -2673,20 +2726,49 @@ async def cancel_market_listing(listing_id:int,user=Depends(authorized_user)):
 
 
 @app.get('/api/skin-image')
+@app.get('/api/skin-image/')
 async def skin_image_proxy(name: str):
-    """Return image bytes for skins used by every JAKONI section.
+    """Serve every CS2 skin image through one same-origin, durable image route.
 
-    Image URLs are stored in several feature tables, not only upgrade_catalog:
-    live drops, referral race, giveaways, inventory and contracts all have their
-    own source columns. Railway's container filesystem is ephemeral, so a stale
-    /static/skins path must never be treated as the only copy of an image.
+    All sections (live drops, giveaways, referral race, cases, upgrade,
+    inventory, contracts and market) resolve by the canonical item name. The
+    binary cache is stored in SQLite so Railway redeploys do not erase it.
     """
     requested_name = str(name or '').strip()
     if not requested_name:
         raise HTTPException(400, 'Не указано название предмета')
 
-    # Collect candidate sources from every feature table. Each query is isolated
-    # so a legacy/missing optional table cannot break image delivery.
+    normalized = normalize_item_name(requested_name)
+    # Durable cache hit: this is the fast path for all subsequent page loads.
+    try:
+        async with aiosqlite.connect(DB_PATH, timeout=8) as con:
+            await con.execute("""CREATE TABLE IF NOT EXISTS skin_image_cache (
+                normalized_name TEXT PRIMARY KEY, item_name TEXT NOT NULL DEFAULT '',
+                mime_type TEXT NOT NULL DEFAULT 'image/png', image_data BLOB NOT NULL,
+                source_url TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL
+            )""")
+            cur = await con.execute(
+                'SELECT mime_type,image_data,updated_at FROM skin_image_cache WHERE normalized_name=?',
+                (normalized,)
+            )
+            cached = await cur.fetchone()
+        if cached and cached[1] and len(cached[1]) >= 256:
+            return Response(
+                content=bytes(cached[1]),
+                media_type=str(cached[0] or 'image/png'),
+                headers={
+                    'Cache-Control': 'public, max-age=604800, stale-while-revalidate=2592000',
+                    'X-Content-Type-Options': 'nosniff',
+                    'X-JAKONI-Image-Proxy': '1',
+                    'X-JAKONI-Image-Cache': 'HIT',
+                    'ETag': '"' + hashlib.sha256(bytes(cached[1])).hexdigest()[:24] + '"'
+                }
+            )
+    except Exception as exc:
+        print(f'[JAKONI_IMAGE_CACHE_READ] {type(exc).__name__}')
+
+    # Look up the source in each feature's own table. Queries are isolated so
+    # older DB schemas with optional columns do not break other sections.
     candidates = []
     queries = [
         ("SELECT image_url FROM upgrade_catalog WHERE market_hash_name=? OR display_name=? ORDER BY CASE WHEN market_hash_name=? THEN 0 ELSE 1 END LIMIT 1",
@@ -2715,31 +2797,37 @@ async def skin_image_proxy(name: str):
                         if value and value not in candidates:
                             candidates.append(value)
                 except Exception:
-                    # A feature table may not exist on an older database.
                     continue
     except Exception as exc:
-        print(f'[JAKONI] skin image DB lookup failed: {type(exc).__name__}')
+        print(f'[JAKONI_IMAGE_DB_LOOKUP] {type(exc).__name__}')
 
-    # Prefer an existing local file, then a durable HTTPS URL. Local skin files
-    # are only a cache; a missing file is expected after a Railway redeploy.
     image_url = ''
     for candidate in candidates:
         if candidate.startswith('/static/'):
-            local_path = WEB_DIR / candidate.removeprefix('/static/')
-            if local_path.is_file() and local_path.stat().st_size > 256:
-                return FileResponse(
-                    local_path,
-                    media_type=mimetypes.guess_type(str(local_path))[0] or 'image/png',
-                    headers={'Cache-Control': 'public, max-age=604800', 'X-Content-Type-Options': 'nosniff'}
-                )
+            local_path = (WEB_DIR / candidate.removeprefix('/static/')).resolve()
+            try:
+                if local_path.is_relative_to(WEB_DIR.resolve()) and local_path.is_file() and local_path.stat().st_size >= 256:
+                    data = local_path.read_bytes()
+                    mime = mimetypes.guess_type(str(local_path))[0] or 'image/png'
+                    await _store_skin_image_blob(normalized, requested_name, mime, data, candidate)
+                    return Response(content=data, media_type=mime, headers={
+                        'Cache-Control': 'public, max-age=604800',
+                        'X-Content-Type-Options': 'nosniff',
+                        'X-JAKONI-Image-Proxy': '1',
+                        'X-JAKONI-Image-Cache': 'LOCAL'
+                    })
+            except (OSError, RuntimeError, ValueError):
+                pass
             continue
+        if candidate.startswith('//'):
+            image_url = 'https:' + candidate
+            break
         if candidate.startswith(('https://', 'http://')):
             image_url = candidate
             break
 
-    # Older DB rows may contain only a now-deleted /static/skins cache path.
-    # Resolve by market name from the public CS2 catalogue/Steam, without
-    # rewriting the durable DB URL to an ephemeral Railway filesystem path.
+    # Stale /static/skins paths are not considered a source of truth. If no
+    # durable URL remains in any section table, resolve the exact Steam item.
     if not image_url:
         timeout = aiohttp.ClientTimeout(total=16, connect=5, sock_read=10)
         try:
@@ -2750,14 +2838,14 @@ async def skin_image_proxy(name: str):
             }) as session:
                 image_url = await fetch_steam_image(session, requested_name)
         except Exception as exc:
-            print(f'[JAKONI] Steam image lookup failed for {requested_name}: {type(exc).__name__}')
+            print(f'[JAKONI_IMAGE_STEAM_LOOKUP] {type(exc).__name__} name={requested_name[:80]}')
 
     if not image_url:
         raise HTTPException(404, 'Для этого скина не найдено изображение в каталоге')
 
-    # Stream image bytes from the server. Never redirect the Telegram WebView to
-    # Steam/CDN, and never persist /static/skins paths as the source of truth.
-    timeout = aiohttp.ClientTimeout(total=16, connect=5, sock_read=10)
+    # Download server-side and return bytes; never send Telegram WebView through
+    # a 301/302/307 redirect to Steam/CDN.
+    timeout = aiohttp.ClientTimeout(total=18, connect=5, sock_read=12)
     try:
         async with aiohttp.ClientSession(timeout=timeout, headers={
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
@@ -2768,21 +2856,51 @@ async def skin_image_proxy(name: str):
                 content_type = (resp.headers.get('Content-Type') or '').split(';')[0].strip().lower()
                 body = await resp.read()
                 if resp.status != 200 or not content_type.startswith('image/') or not (256 <= len(body) <= 5 * 1024 * 1024):
-                    raise HTTPException(404, 'Источник не вернул корректное изображение')
+                    raise HTTPException(404, f'Источник изображения вернул HTTP {resp.status}')
+                await _store_skin_image_blob(normalized, requested_name, content_type, body, image_url)
                 return Response(
                     content=body,
                     media_type=content_type,
                     headers={
-                        'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800',
+                        'Cache-Control': 'public, max-age=604800, stale-while-revalidate=2592000',
                         'X-Content-Type-Options': 'nosniff',
-                        'X-JAKONI-Image-Proxy': '1'
+                        'X-JAKONI-Image-Proxy': '1',
+                        'X-JAKONI-Image-Cache': 'MISS',
+                        'ETag': '"' + hashlib.sha256(body).hexdigest()[:24] + '"'
                     }
                 )
     except HTTPException:
         raise
     except Exception as exc:
-        print(f'[JAKONI] skin image proxy failed for {requested_name}: {type(exc).__name__}')
+        print(f'[JAKONI_IMAGE_PROXY_ERROR] {type(exc).__name__} name={requested_name[:80]}')
         raise HTTPException(404, 'Не удалось получить изображение скина')
+
+
+async def _store_skin_image_blob(normalized_name, item_name, mime_type, image_data, source_url=''):
+    """Persist image bytes in the existing SQLite volume; never store user data."""
+    if not image_data or len(image_data) < 256 or len(image_data) > 5 * 1024 * 1024:
+        return
+    try:
+        async with aiosqlite.connect(DB_PATH, timeout=8) as con:
+            await con.execute("""CREATE TABLE IF NOT EXISTS skin_image_cache (
+                normalized_name TEXT PRIMARY KEY, item_name TEXT NOT NULL DEFAULT '',
+                mime_type TEXT NOT NULL DEFAULT 'image/png', image_data BLOB NOT NULL,
+                source_url TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL
+            )""")
+            await con.execute("""INSERT INTO skin_image_cache
+                (normalized_name,item_name,mime_type,image_data,source_url,updated_at)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(normalized_name) DO UPDATE SET
+                item_name=excluded.item_name,mime_type=excluded.mime_type,
+                image_data=excluded.image_data,source_url=excluded.source_url,updated_at=excluded.updated_at""",
+                (normalized_name, item_name, mime_type, image_data, source_url, time.time()))
+            # Keep the durable cache bounded to the newest 1,200 skin images.
+            await con.execute("""DELETE FROM skin_image_cache WHERE normalized_name IN (
+                SELECT normalized_name FROM skin_image_cache ORDER BY updated_at DESC LIMIT -1 OFFSET 1200
+            )""")
+            await con.commit()
+    except Exception as exc:
+        print(f'[JAKONI_IMAGE_CACHE_WRITE] {type(exc).__name__}')
+
 
 
 @app.get('/api/cases')
