@@ -50,9 +50,9 @@ app = FastAPI(title=APP_EDITION)
 @app.middleware('http')
 async def image_route_diagnostics(request, call_next):
     path = request.scope.get('path', '')
-    if path.startswith('/api/skin-image') and path.rstrip('/') == '/api/skin-image':
-        request.scope['path'] = '/api/skin-image'
-        path = request.scope['path']
+    # Do not rewrite the ASGI path here. Both /api/skin-image and
+    # /api/skin-image/ are explicitly registered below; rewriting can make
+    # Starlette issue a 307 and Telegram WebView may not follow it for images.
     response = await call_next(request)
     if path.startswith('/api/skin-image') or path.startswith('/static/skins/'):
         response.headers.setdefault('X-JAKONI-Image-Route', 'webapp')
@@ -621,7 +621,7 @@ async def load_image_catalog(force=False):
         # Public feeds provide artwork for case skins that are not in the
         # user's fixed upgrade snapshot (e.g. stickers, knives and older skins).
         timeout = aiohttp.ClientTimeout(total=40, connect=10, sock_read=25)
-        urls = (STEAM_CATALOG_URL, STEAM_CATALOG_GROUPED_URL, STEAM_CATALOG_FALLBACK_URL)
+        urls = (STEAM_CATALOG_GROUPED_URL, STEAM_CATALOG_URL, STEAM_CATALOG_FALLBACK_URL)
         try:
             async with aiohttp.ClientSession(
                 timeout=timeout,
@@ -652,6 +652,11 @@ async def load_image_catalog(force=False):
                         image = str(item.get('image') or item.get('image_url') or item.get('thumbnail') or '').strip()
                         if not name or not image or not image.startswith(('https://', 'http://', '/static/')):
                             continue
+
+                        # ByMykel grouped skins.json is the fast primary feed. It
+                        # contains one base name + wears + StatTrak flag, whereas
+                        # skins_not_grouped.json contains exact market names.
+                        # Index every exact Steam hash-name variant from either shape.
                         images.setdefault(normalize_item_name(name), image)
                         short_name = re.sub(
                             r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$',
@@ -659,6 +664,7 @@ async def load_image_catalog(force=False):
                         )
                         images.setdefault(normalize_item_name(short_name), image)
                         wears = item.get('wears') or []
+                        wear_names = []
                         if isinstance(wears, list):
                             for wear in wears:
                                 if isinstance(wear, dict):
@@ -668,8 +674,31 @@ async def load_image_catalog(force=False):
                                     wear_name = str(wear or '').strip()
                                     wear_image = image
                                 if wear_name and wear_image:
+                                    wear_names.append((wear_name, wear_image))
                                     variant = wear_name if '(' in wear_name else f'{short_name} ({wear_name})'
                                     images.setdefault(normalize_item_name(variant), wear_image)
+                                    if item.get('stattrak'):
+                                        images.setdefault(normalize_item_name(f'StatTrak™ {variant}'), wear_image)
+                                    if item.get('souvenir'):
+                                        images.setdefault(normalize_item_name(f'Souvenir {variant}'), wear_image)
+
+                        # Some feed revisions expose a single wear object instead
+                        # of a wears array.
+                        wear_obj = item.get('wear')
+                        if isinstance(wear_obj, dict):
+                            wear_name = str(wear_obj.get('name') or '').strip()
+                            if wear_name:
+                                variant = f'{short_name} ({wear_name})'
+                                images.setdefault(normalize_item_name(variant), image)
+                                if item.get('stattrak'):
+                                    images.setdefault(normalize_item_name(f'StatTrak™ {variant}'), image)
+
+                        # Knife inventory labels sometimes prepend a decorative ★;
+                        # Steam market names and LIS/CSGO-API names do not.
+                        images.setdefault(normalize_item_name('★ ' + name), image)
+                        for wear_name, wear_image in wear_names:
+                            variant = wear_name if '(' in wear_name else f'{short_name} ({wear_name})'
+                            images.setdefault(normalize_item_name('★ ' + variant), wear_image)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -2734,7 +2763,10 @@ async def skin_image_proxy(name: str, retry: int = 0):
     feature tables, then the shared image feed and finally Steam Market.
     """
     requested_name = re.sub(r'\s+', ' ', str(name or '').strip())
-    normalized = normalize_item_name(requested_name)
+    # The star is a rarity/decorative marker used in some UI catalogues, not
+    # part of the Steam/LIS market_hash_name. Strip it before all lookups.
+    lookup_name = re.sub(r'^(?:★|☆)\s*', '', requested_name).strip()
+    normalized = normalize_item_name(lookup_name)
     if not requested_name:
         raise HTTPException(400, 'Не указано название предмета')
 
@@ -2774,7 +2806,7 @@ async def skin_image_proxy(name: str, retry: int = 0):
 
     # Resolve a display-name or wear/StatTrak alias to the exact Steam market
     # hash name. This is the key missing path for race and giveaway catalogues.
-    canonical_name = requested_name
+    canonical_name = lookup_name
     candidate_urls = []
     def add_url(value):
         value = str(value or '').strip()
@@ -2785,13 +2817,13 @@ async def skin_image_proxy(name: str, retry: int = 0):
         async with aiosqlite.connect(DB_PATH, timeout=12) as con:
             # Exact matches across the feature-specific tables.
             queries = [
-                ("SELECT market_hash_name,image_url FROM upgrade_catalog WHERE market_hash_name=? OR display_name=? LIMIT 1", (requested_name, requested_name)),
-                ("SELECT market_hash_name,image_url FROM race_skin_catalog WHERE market_hash_name=? OR display_name=? LIMIT 1", (requested_name, requested_name)),
-                ("SELECT item_name,item_image FROM drop_feed WHERE item_name=? AND TRIM(COALESCE(item_image,''))<>'' ORDER BY id DESC LIMIT 1", (requested_name,)),
-                ("SELECT prize_catalog_name,prize_image_url FROM giveaways WHERE (prize_name=? OR prize_catalog_name=?) AND TRIM(COALESCE(prize_image_url,''))<>'' ORDER BY id DESC LIMIT 1", (requested_name, requested_name)),
-                ("SELECT skin_name,skin_image_url FROM race_prizes WHERE skin_name=? AND TRIM(COALESCE(skin_image_url,''))<>'' LIMIT 1", (requested_name,)),
-                ("SELECT item_name,item_image FROM user_inventory WHERE item_name=? AND TRIM(COALESCE(item_image,''))<>'' ORDER BY id DESC LIMIT 1", (requested_name,)),
-                ("SELECT output_name,output_image FROM contract_history WHERE output_name=? AND TRIM(COALESCE(output_image,''))<>'' ORDER BY id DESC LIMIT 1", (requested_name,)),
+                ("SELECT market_hash_name,image_url FROM upgrade_catalog WHERE market_hash_name=? OR display_name=? LIMIT 1", (lookup_name, lookup_name)),
+                ("SELECT market_hash_name,image_url FROM race_skin_catalog WHERE market_hash_name=? OR display_name=? LIMIT 1", (lookup_name, lookup_name)),
+                ("SELECT item_name,item_image FROM drop_feed WHERE item_name=? AND TRIM(COALESCE(item_image,''))<>'' ORDER BY id DESC LIMIT 1", (lookup_name,)),
+                ("SELECT prize_catalog_name,prize_image_url FROM giveaways WHERE (prize_name=? OR prize_catalog_name=?) AND TRIM(COALESCE(prize_image_url,''))<>'' ORDER BY id DESC LIMIT 1", (lookup_name, lookup_name)),
+                ("SELECT skin_name,skin_image_url FROM race_prizes WHERE skin_name=? AND TRIM(COALESCE(skin_image_url,''))<>'' LIMIT 1", (lookup_name,)),
+                ("SELECT item_name,item_image FROM user_inventory WHERE item_name=? AND TRIM(COALESCE(item_image,''))<>'' ORDER BY id DESC LIMIT 1", (lookup_name,)),
+                ("SELECT output_name,output_image FROM contract_history WHERE output_name=? AND TRIM(COALESCE(output_image,''))<>'' ORDER BY id DESC LIMIT 1", (lookup_name,)),
             ]
             for sql, params in queries:
                 try:
@@ -2807,7 +2839,7 @@ async def skin_image_proxy(name: str, retry: int = 0):
             # Resolve names against every catalogue that can supply CS2 artwork.
             # SQLite lower() is ASCII-only; compare normalized Unicode names in Python.
             # Searching only upgrade_catalog caused race/giveaway prize skins to 404.
-            wanted = normalize_item_name(requested_name)
+            wanted = normalize_item_name(lookup_name)
             def base_key(value):
                 value = re.sub(r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', str(value or ''), flags=re.I)
                 value = re.sub(r'^(?:StatTrak™?\s+|Souvenir\s+)', '', value, flags=re.I)
