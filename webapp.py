@@ -109,7 +109,12 @@ async def serve_static_asset(asset_path: str):
     for candidate in candidates:
         try:
             resolved = candidate.resolve()
-            if not resolved.is_relative_to(BASE_DIR.resolve()) and not resolved.is_relative_to(WEB_DIR.resolve()):
+            # Skin files are intentionally stored outside the repository on
+            # Railway's persistent Volume (for this deployment: /app/data/skins).
+            # The previous guard rejected that valid path, so every generated
+            # /static/skins/<hash> URL returned 404 even when the file existed.
+            allowed_roots = (BASE_DIR.resolve(), WEB_DIR.resolve(), SKIN_IMAGE_DIR.resolve())
+            if not any(resolved.is_relative_to(root) for root in allowed_roots):
                 continue
             if resolved.is_file():
                 media_type = mimetypes.guess_type(str(resolved))[0] or 'application/octet-stream'
@@ -127,6 +132,7 @@ async def serve_static_asset(asset_path: str):
     # those stale URLs by finding the item name in the DB and routing it through
     # the catalogue/Steam image resolver instead of returning a permanent 404.
     if relative.parts and relative.parts[0] == 'skins':
+        print(f'[JAKONI_STATIC_SKIN_MISS] requested={relative.as_posix()!r} skin_dir={str(SKIN_IMAGE_DIR)!r} exists={(SKIN_IMAGE_DIR / Path(*relative.parts[1:])).is_file()}')
         stale_url = '/static/' + relative.as_posix()
         item_name = ''
         try:
@@ -472,6 +478,24 @@ def _skin_image_base_aliases(name):
     value = re.sub(r'\s+', ' ', value)
     no_wear = re.sub(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', value, flags=re.I)
     return list(dict.fromkeys(x for x in (value, no_wear, '★ ' + value, '★ ' + no_wear) if x))
+
+
+def _skin_image_equivalence_keys(name):
+    """Keys for artwork shared by wear, StatTrak and Souvenir variants."""
+    value = re.sub(r'^(?:★|☆)\s*', '', str(name or '').strip())
+    value = re.sub(r'\s+', ' ', value)
+    keys = set()
+    wear_re = r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$'
+    for current in (value, re.sub(wear_re, '', value, flags=re.I)):
+        if not current:
+            continue
+        keys.add(normalize_skin_image_name(current))
+        base = re.sub(r'^(?:StatTrak™?\s+|Souvenir\s+)', '', current, flags=re.I)
+        base = re.sub(r'\s+', ' ', base).strip()
+        keys.add(normalize_skin_image_name(base))
+        keys.add(normalize_skin_image_name('StatTrak™ ' + base))
+        keys.add(normalize_skin_image_name('Souvenir ' + base))
+    return {key for key in keys if key}
 
 
 def _skin_image_aliases(name, wears=None, stattrak=False, souvenir=False):
@@ -915,9 +939,22 @@ async def fetch_steam_image(session, hash_name, app_id=STEAM_APP_ID):
                 if resp.status == 200:
                     payload = await resp.json(content_type=None)
                     results = payload.get('results') or [] if isinstance(payload, dict) else []
-                    wanted = normalize_item_name(query_name)
-                    exact = next((r for r in results if isinstance(r, dict) and
-                                  normalize_item_name(r.get('hash_name') or r.get('name') or '') == wanted), None)
+                    wanted = normalize_skin_image_name(query_name)
+                    wear_names = ('Factory New', 'Minimal Wear', 'Field-Tested', 'Well-Worn', 'Battle-Scarred')
+                    def is_same_skin_listing(row):
+                        if not isinstance(row, dict):
+                            return False
+                        listed = str(row.get('hash_name') or row.get('name') or '').strip()
+                        listed_key = normalize_skin_image_name(listed)
+                        if listed_key == wanted:
+                            return True
+                        # Steam Market names almost always append a wear suffix.
+                        # LIS-SKINS/upgrade rows sometimes store only the base
+                        # weapon + finish. Treat its five wear listings as the
+                        # same artwork, but never accept a different finish or
+                        # a StatTrak/Souvenir variant.
+                        return any(listed_key == wanted + ' (' + wear.casefold() + ')' for wear in wear_names)
+                    exact = next((r for r in results if is_same_skin_listing(r)), None)
                     # Never silently use an unrelated first search result.
                     if exact:
                         icon = ''
@@ -2904,11 +2941,13 @@ async def skin_image_proxy(name: str, retry: int = 0):
             cur = await con.execute('SELECT mime_type,image_data FROM skin_image_cache WHERE normalized_name=?', (normalized,))
             cached = await cur.fetchone()
             if not cached:
-                # Display names may differ from the canonical market hash name.
-                # Reuse an already-downloaded image by matching the stored item_name.
+                # Wear and StatTrak variants use the same weapon artwork. Reuse
+                # a previously cached sibling image instead of failing when the
+                # exact display-name key differs from the market hash name.
+                wanted_keys = _skin_image_equivalence_keys(lookup_name)
                 cur = await con.execute('SELECT item_name,mime_type,image_data FROM skin_image_cache ORDER BY updated_at DESC LIMIT 1200')
                 for cached_name, cached_mime, cached_data in await cur.fetchall():
-                    if normalize_item_name(cached_name) == normalized and cached_data and len(cached_data) >= 256:
+                    if (wanted_keys & _skin_image_equivalence_keys(cached_name)) and cached_data and len(cached_data) >= 256:
                         cached = (cached_mime, cached_data)
                         break
         if cached and cached[1] and len(cached[1]) >= 256:
@@ -2997,7 +3036,7 @@ async def skin_image_proxy(name: str, retry: int = 0):
         if candidate.startswith('/static/'):
             local_path = _static_asset_path(candidate)
             try:
-                if local_path.is_relative_to(WEB_DIR.resolve()) and local_path.is_file() and local_path.stat().st_size >= 256:
+                if (local_path.is_relative_to(WEB_DIR.resolve()) or local_path.is_relative_to(SKIN_IMAGE_DIR.resolve())) and local_path.is_file() and local_path.stat().st_size >= 256:
                     body = local_path.read_bytes()
                     mime = mimetypes.guess_type(str(local_path))[0] or 'image/png'
                     await _store_skin_image_blob(normalized, requested_name, mime, body, candidate)
@@ -3055,7 +3094,7 @@ async def skin_image_proxy(name: str, retry: int = 0):
             resolved = await get_catalog_image(canonical_name)
             if resolved and resolved.startswith('/static/'):
                 local_path = _static_asset_path(resolved)
-                if local_path.is_relative_to(WEB_DIR.resolve()) and local_path.is_file() and local_path.stat().st_size >= 256:
+                if (local_path.is_relative_to(WEB_DIR.resolve()) or local_path.is_relative_to(SKIN_IMAGE_DIR.resolve())) and local_path.is_file() and local_path.stat().st_size >= 256:
                     body = local_path.read_bytes()
                     mime = mimetypes.guess_type(str(local_path))[0] or 'image/png'
                     await _store_skin_image_blob(normalized, requested_name, mime, body, resolved)
@@ -3077,21 +3116,63 @@ async def skin_image_proxy(name: str, retry: int = 0):
         print(f'[JAKONI_IMAGE_NOT_FOUND] requested={requested_name[:100]!r} canonical={canonical_name[:100]!r} feed_aliases={len(_catalog_images)} candidate_urls={len(candidate_urls)} db={DB_PATH!r} skin_dir={str(SKIN_IMAGE_DIR)!r}')
         raise HTTPException(404, 'Изображение не найдено в каталоге для этого названия')
 
+    # Try the selected catalogue URL first. If it is stale/blocked, do not
+    # terminate the request: ask Steam Market for the exact item (including a
+    # wear-suffixed listing when LIS-SKINS stores only the base skin name).
+    request_headers = {
+        'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
+        'Accept':'image/avif,image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8',
+        'Referer':'https://steamcommunity.com/'
+    }
+    source_urls = []
+    if image_url:
+        source_urls.append(image_url)
     timeout = aiohttp.ClientTimeout(total=18, connect=5, sock_read=12)
-    try:
-        async with aiohttp.ClientSession(timeout=timeout, headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36','Accept':'image/avif,image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8','Referer':'https://steamcommunity.com/'}) as session:
-            async with session.get(image_url, allow_redirects=True) as resp:
-                content_type = (resp.headers.get('Content-Type') or '').split(';')[0].strip().lower()
-                body = await resp.read()
-                if resp.status != 200 or not content_type.startswith('image/') or not (256 <= len(body) <= 5*1024*1024):
-                    raise HTTPException(404, f'Источник изображения вернул HTTP {resp.status}')
-                await _store_skin_image_blob(normalized, requested_name, content_type, body, image_url)
-                return Response(content=body, media_type=content_type, headers={'Cache-Control':'public, max-age=604800, stale-while-revalidate=2592000','X-Content-Type-Options':'nosniff','X-JAKONI-Image-Proxy':'1','X-JAKONI-Image-Cache':'MISS','ETag':'"'+hashlib.sha256(body).hexdigest()[:24]+'"'})
-    except HTTPException:
-        raise
-    except Exception as exc:
-        print(f'[JAKONI_IMAGE_PROXY_ERROR] {type(exc).__name__} name={requested_name[:80]}')
-        raise HTTPException(404, 'Не удалось получить изображение скина')
+    async with aiohttp.ClientSession(timeout=timeout, headers=request_headers) as session:
+        for source_url in source_urls:
+            try:
+                async with session.get(source_url, allow_redirects=True) as resp:
+                    content_type = (resp.headers.get('Content-Type') or '').split(';')[0].strip().lower()
+                    body = await resp.read()
+                    if resp.status == 200 and content_type.startswith('image/') and 256 <= len(body) <= 5*1024*1024:
+                        await _store_skin_image_blob(normalized, requested_name, content_type, body, source_url)
+                        return Response(content=body, media_type=content_type, headers={
+                            'Cache-Control':'public, max-age=604800, stale-while-revalidate=2592000',
+                            'X-Content-Type-Options':'nosniff','X-JAKONI-Image-Proxy':'1',
+                            'X-JAKONI-Image-Cache':'MISS',
+                            'ETag':'"'+hashlib.sha256(body).hexdigest()[:24]+'"'
+                        })
+                    print(f'[JAKONI_IMAGE_SOURCE_REJECTED] name={requested_name[:80]!r} status={resp.status} type={content_type!r} bytes={len(body)}')
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print(f'[JAKONI_IMAGE_SOURCE_ERROR] name={requested_name[:80]!r} error={type(exc).__name__}: {str(exc)[:140]}')
+
+        # This is deliberately attempted even when the catalogue supplied a
+        # URL: a stale LIS-SKINS/ByMykel CDN URL must not block recovery.
+        try:
+            steam_image = await fetch_steam_image(session, canonical_name)
+            if steam_image and steam_image not in source_urls:
+                async with session.get(steam_image, allow_redirects=True) as resp:
+                    content_type = (resp.headers.get('Content-Type') or '').split(';')[0].strip().lower()
+                    body = await resp.read()
+                    if resp.status == 200 and content_type.startswith('image/') and 256 <= len(body) <= 5*1024*1024:
+                        await _store_skin_image_blob(normalized, requested_name, content_type, body, steam_image)
+                        return Response(content=body, media_type=content_type, headers={
+                            'Cache-Control':'public, max-age=604800, stale-while-revalidate=2592000',
+                            'X-Content-Type-Options':'nosniff','X-JAKONI-Image-Proxy':'1',
+                            'X-JAKONI-Image-Cache':'STEAM-FALLBACK',
+                            'ETag':'"'+hashlib.sha256(body).hexdigest()[:24]+'"'
+                        })
+                    print(f'[JAKONI_IMAGE_STEAM_IMAGE_REJECTED] name={requested_name[:80]!r} status={resp.status} type={content_type!r} bytes={len(body)}')
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f'[JAKONI_IMAGE_STEAM_FALLBACK_ERROR] name={requested_name[:80]!r} error={type(exc).__name__}: {str(exc)[:160]}')
+
+    print(f'[JAKONI_IMAGE_NOT_FOUND] requested={requested_name[:100]!r} canonical={canonical_name[:100]!r} feed_aliases={len(_catalog_images)} candidate_urls={len(candidate_urls)} db={DB_PATH!r} skin_dir={str(SKIN_IMAGE_DIR)!r}')
+    raise HTTPException(404, 'Не удалось получить изображение из каталога или Steam Market')
+
 
 
 async def _store_skin_image_blob(normalized_name, item_name, mime_type, image_data, source_url=''):
@@ -3242,7 +3323,7 @@ async def case_detail(
             # The actual catalogue display name is used; the exact market hash stays attached for image lookup.
             'display_name': (free_display_names.get(name) or re.sub(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', name, flags=re.IGNORECASE)
                              if case['id'] in ('promo_free', 'daily_free') else name),
-            'image_url': (free_images.get(name) or '/api/skin-image?name=' + quote(name, safe='')),
+            'image_url': '/api/skin-image?name=' + quote(name, safe=''),
             'price_cents': fallback_value(item),
             'price_text': 'LIS-SKINS fixed RUB v6',
             'price_source': 'lis_skins_fixed_rub'
@@ -3690,9 +3771,10 @@ async def live(user=Depends(authorized_user)):
         # Preserve a known image URL from the persisted drop record. The client
         # will try it first and fall back to the durable proxy on image error.
         # Only synthesize a proxy URL when the record has no usable artwork.
-        img = str(img or '').strip()
-        if not img or not img.startswith(('https://', 'http://', '/static/', '/api/')):
-            img = '/api/skin-image?name=' + quote(str(i or ''), safe='') if i else ''
+        # Route every live-drop image through the same-origin resolver. Old
+        # drop_feed rows may contain expired CDN links or blank item_image;
+        # the proxy can recover the original URL from SQLite and cache bytes.
+        img = ('/api/skin-image?name=' + quote(str(i or ''), safe='')) if i else ''
         drops.append({'name': n, 'item': i, 'value': v, 'created_at': d, 'image': img})
 
     return {
@@ -4098,9 +4180,10 @@ async def upgrade_targets(user=Depends(authorized_user)):
         # now tries this URL first and falls back to /api/skin-image on error;
         # replacing every external URL with a name-only proxy discarded valid
         # artwork for ordinary (non-StatTrak) upgrade targets.
-        image=(r[4] or '').strip() or image_map.get(normalize_item_name(r[0]), '') or image_map.get(normalize_item_name(r[1] or r[0]), '')
-        if not image:
-            image = '/api/skin-image?name=' + quote(str(r[0]), safe='')
+        # Do not expose third-party CDN URLs directly to Telegram WebView.
+        # The same-origin proxy resolves catalogue URLs and stores a durable
+        # copy; this also makes non-StatTrak targets follow the exact same path.
+        image='/api/skin-image?name=' + quote(str(r[0]), safe='')
         target_rows.append({'name':r[0],'display_name':r[1],'value_cents':int(r[2]),'price_text':r[3],'image_url':image,'price_source':'lis_skins_fixed_rub'})
     return {'targets':target_rows,'catalog_count':len(target_rows),'catalog_goal':len(target_rows),'catalog_loading': (_upgrade_population_task is not None and not _upgrade_population_task.done()), 'catalog_partial':False}
 
