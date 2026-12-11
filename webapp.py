@@ -436,6 +436,49 @@ def normalize_item_name(name):
     return name.casefold()
 
 
+def normalize_skin_image_name(name):
+    """Normalize decorative prefixes without changing economy/catalog keys."""
+    value = str(name or '').strip().replace('Pandora’s Box', "Pandora's Box")
+    value = re.sub(r'^(?:★|☆)\s*', '', value)
+    value = re.sub(r'\s+', ' ', value)
+    value = value.replace('StatTrak™', 'StatTrak').replace('StatTrak™', 'StatTrak')
+    return value.casefold()
+
+
+def _skin_image_aliases(name, wears=None, stattrak=False, souvenir=False):
+    """Return exact Steam hash-name aliases for grouped and ungrouped CS2 feed rows."""
+    base = re.sub(r'^(?:★|☆)\s*', '', str(name or '').strip())
+    if not base:
+        return []
+    base = re.sub(r'\s+', ' ', base)
+    aliases = [base, '★ ' + base]
+    wear_values = []
+    for wear in wears or []:
+        if isinstance(wear, dict):
+            w = str(wear.get('name') or wear.get('market_hash_name') or '').strip()
+        else:
+            w = str(wear or '').strip()
+        if w:
+            wear_values.append(w if '(' in w else f'{base} ({w})')
+    # Some feeds already provide an exact market_hash_name with wear attached.
+    if re.search(r'\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', base, re.I):
+        wear_values.append(base)
+    for variant in wear_values:
+        aliases.extend((variant, '★ ' + variant))
+        if stattrak:
+            aliases.extend(('StatTrak™ ' + variant, '★ StatTrak™ ' + variant, 'StatTrak ' + variant))
+        if souvenir:
+            aliases.extend(('Souvenir ' + variant, '★ Souvenir ' + variant))
+    if stattrak:
+        aliases.extend(('StatTrak™ ' + base, '★ StatTrak™ ' + base, 'StatTrak ' + base))
+    if souvenir:
+        aliases.extend(('Souvenir ' + base, '★ Souvenir ' + base))
+    # Also index the unprefixed base of exact wear variants.
+    clean_base = re.sub(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', base, flags=re.I)
+    aliases.extend((clean_base, '★ ' + clean_base))
+    return list(dict.fromkeys(x for x in aliases if x))
+
+
 async def cache_skin_image(url, name='skin'):
     """Download remote CS2 artwork once and serve it from this Mini App.
 
@@ -621,7 +664,7 @@ async def load_image_catalog(force=False):
         # Public feeds provide artwork for case skins that are not in the
         # user's fixed upgrade snapshot (e.g. stickers, knives and older skins).
         timeout = aiohttp.ClientTimeout(total=40, connect=10, sock_read=25)
-        urls = (STEAM_CATALOG_GROUPED_URL, STEAM_CATALOG_URL, STEAM_CATALOG_FALLBACK_URL)
+        urls = (STEAM_CATALOG_GROUPED_URL, STEAM_CATALOG_MIRROR_URL, STEAM_CATALOG_URL, STEAM_CATALOG_FALLBACK_URL)
         try:
             async with aiohttp.ClientSession(
                 timeout=timeout,
@@ -638,13 +681,22 @@ async def load_image_catalog(force=False):
                         print(f'[JAKONI] Skin catalog request failed: {type(exc).__name__}: {exc}')
                         continue
 
-                    if isinstance(data, dict):
-                        feed_rows = [v for v in data.values() if isinstance(v, dict)]
-                    elif isinstance(data, list):
+                    if isinstance(data, list):
                         feed_rows = data
+                    elif isinstance(data, dict):
+                        feed_rows = []
+                        for container_key in ('data', 'items', 'skins', 'results'):
+                            container = data.get(container_key)
+                            if isinstance(container, list):
+                                feed_rows.extend(container)
+                            elif isinstance(container, dict):
+                                feed_rows.extend(v for v in container.values() if isinstance(v, dict))
+                        if not feed_rows:
+                            feed_rows = [v for v in data.values() if isinstance(v, dict)]
                     else:
                         continue
 
+                    print(f'[JAKONI_IMAGE_FEED] source={catalog_url} rows={len(feed_rows)}')
                     for item in feed_rows:
                         if not isinstance(item, dict):
                             continue
@@ -699,6 +751,16 @@ async def load_image_catalog(force=False):
                         for wear_name, wear_image in wear_names:
                             variant = wear_name if '(' in wear_name else f'{short_name} ({wear_name})'
                             images.setdefault(normalize_item_name('★ ' + variant), wear_image)
+
+                        # Index every common Steam market-name spelling. Grouped
+                        # CSGO-API entries expose one base image and a list of wears;
+                        # they do not always expose per-wear image URLs.
+                        alias_wears = item.get('wears') or []
+                        for alias in _skin_image_aliases(
+                            name, alias_wears,
+                            bool(item.get('stattrak')), bool(item.get('souvenir'))
+                        ):
+                            images.setdefault(normalize_skin_image_name(alias), image)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -884,7 +946,7 @@ async def get_catalog_image(hash_name):
         print(f'[JAKONI] catalogue image lookup failed for {raw_name}: {type(exc).__name__}')
 
     images = await load_image_catalog()
-    key = normalize_item_name(raw_name)
+    key = normalize_skin_image_name(raw_name)
     image = images.get(key, '')
     base = re.sub(r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', raw_name, flags=re.IGNORECASE)
     candidates = [
@@ -896,10 +958,10 @@ async def get_catalog_image(hash_name):
     for candidate in candidates:
         if image:
             break
-        image = images.get(normalize_item_name(candidate), '')
+        image = images.get(normalize_skin_image_name(candidate), '')
 
     if not image:
-        wanted = normalize_item_name(candidates[0])
+        wanted = normalize_skin_image_name(candidates[0])
         for catalog_name, catalog_image in images.items():
             if catalog_name == wanted or catalog_name.startswith(wanted + ' ('):
                 image = catalog_image
@@ -919,7 +981,7 @@ async def get_catalog_image(hash_name):
                     await con.commit()
             except Exception:
                 pass
-            _catalog_images[normalize_item_name(raw_name)] = image
+            _catalog_images[normalize_skin_image_name(raw_name)] = image
             return image
         # If a feed URL is blocked, still try Steam's own market artwork.
 
@@ -943,7 +1005,7 @@ async def get_catalog_image(hash_name):
                     await con.commit()
             except Exception:
                 pass
-            _catalog_images[normalize_item_name(raw_name)] = resolved
+            _catalog_images[normalize_skin_image_name(raw_name)] = resolved
             return resolved
     except asyncio.CancelledError:
         raise
@@ -2766,7 +2828,7 @@ async def skin_image_proxy(name: str, retry: int = 0):
     # The star is a rarity/decorative marker used in some UI catalogues, not
     # part of the Steam/LIS market_hash_name. Strip it before all lookups.
     lookup_name = re.sub(r'^(?:★|☆)\s*', '', requested_name).strip()
-    normalized = normalize_item_name(lookup_name)
+    normalized = normalize_skin_image_name(lookup_name)
     if not requested_name:
         raise HTTPException(400, 'Не указано название предмета')
 
@@ -2905,14 +2967,14 @@ async def skin_image_proxy(name: str, retry: int = 0):
         # LIS-SKINS price snapshots can legitimately contain blank image_url fields.
         try:
             image_map = await load_image_catalog()
-            image_key = normalize_item_name(canonical_name)
+            image_key = normalize_skin_image_name(canonical_name)
             mapped = image_map.get(image_key, '')
             if not mapped:
                 short_name = re.sub(
                     r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$',
                     '', canonical_name, flags=re.I
                 )
-                mapped = image_map.get(normalize_item_name(short_name), '')
+                mapped = image_map.get(normalize_skin_image_name(short_name), '')
             if mapped and mapped.startswith(('https://','http://')):
                 image_url = mapped
         except Exception as exc:
