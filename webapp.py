@@ -465,6 +465,15 @@ def normalize_skin_image_name(name):
     return value.casefold()
 
 
+def _skin_image_base_aliases(name):
+    """Return equivalent artwork keys with wear and StatTrak/Souvenir prefixes removed."""
+    value = re.sub(r'^(?:★|☆)\s*', '', str(name or '').strip())
+    value = re.sub(r'^(?:StatTrak™?\s+|Souvenir\s+)', '', value, flags=re.I)
+    value = re.sub(r'\s+', ' ', value)
+    no_wear = re.sub(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', value, flags=re.I)
+    return list(dict.fromkeys(x for x in (value, no_wear, '★ ' + value, '★ ' + no_wear) if x))
+
+
 def _skin_image_aliases(name, wears=None, stattrak=False, souvenir=False):
     """Return exact Steam hash-name aliases for grouped and ungrouped CS2 feed rows."""
     base = re.sub(r'^(?:★|☆)\s*', '', str(name or '').strip())
@@ -711,6 +720,15 @@ async def load_image_catalog(force=False):
 
                 add_alias(base_name)
                 add_alias('★ ' + base_name)
+                # ByMykel can expose StatTrak/Souvenir rows as separate records.
+                # Their artwork is identical to the regular skin icon, so index
+                # both directions; this also handles normal skins when the feed
+                # happens to contain only the StatTrak variant for a weapon.
+                for equivalent in _skin_image_base_aliases(base_name):
+                    add_alias(equivalent)
+                    add_alias('StatTrak™ ' + equivalent)
+                    add_alias('StatTrak ' + equivalent)
+                    add_alias('Souvenir ' + equivalent)
                 # The grouped feed normally has a base item name and a wears
                 # array. Every wear uses the same artwork, which is correct for
                 # the inventory/market preview (float does not change the icon).
@@ -989,7 +1007,8 @@ async def get_catalog_image(hash_name):
         base,
         re.sub(r'^(?:StatTrak™?\s+|Souvenir\s+)', '', base, flags=re.IGNORECASE),
         re.sub(r'^StatTrak™?\s+', '', raw_name, flags=re.IGNORECASE),
-        re.sub(r'^Souvenir\s+', '', raw_name, flags=re.IGNORECASE)
+        re.sub(r'^Souvenir\s+', '', raw_name, flags=re.IGNORECASE),
+        *[alias for alias in _skin_image_base_aliases(raw_name) if alias not in (raw_name, base)]
     ]
     for candidate in candidates:
         if image:
@@ -3010,7 +3029,9 @@ async def skin_image_proxy(name: str, retry: int = 0):
             )
             image_candidates.extend((short_name,
                 re.sub(r'^(?:StatTrak™?\s+|Souvenir\s+)', '', canonical_name, flags=re.I),
-                re.sub(r'^(?:StatTrak™?\s+|Souvenir\s+)', '', short_name, flags=re.I)))
+                re.sub(r'^(?:StatTrak™?\s+|Souvenir\s+)', '', short_name, flags=re.I),
+                *_skin_image_base_aliases(canonical_name),
+                *_skin_image_base_aliases(lookup_name)))
             mapped = ''
             for alias in image_candidates:
                 mapped = image_map.get(normalize_skin_image_name(alias), '')
@@ -3666,8 +3687,12 @@ async def live(user=Depends(authorized_user)):
 
     for n, i, v, d, img in rows:
 
-        # Use the canonical item name; stale /static URLs are not exposed to WebView.
-        img = '/api/skin-image?name=' + quote(str(i or ''), safe='') if i else (img or '')
+        # Preserve a known image URL from the persisted drop record. The client
+        # will try it first and fall back to the durable proxy on image error.
+        # Only synthesize a proxy URL when the record has no usable artwork.
+        img = str(img or '').strip()
+        if not img or not img.startswith(('https://', 'http://', '/static/', '/api/')):
+            img = '/api/skin-image?name=' + quote(str(i or ''), safe='') if i else ''
         drops.append({'name': n, 'item': i, 'value': v, 'created_at': d, 'image': img})
 
     return {
@@ -4069,9 +4094,11 @@ async def upgrade_targets(user=Depends(authorized_user)):
     image_map = await load_image_catalog()
     target_rows=[]
     for r in rows:
+        # Keep the canonical LIS-SKINS image URL when it exists. The frontend
+        # now tries this URL first and falls back to /api/skin-image on error;
+        # replacing every external URL with a name-only proxy discarded valid
+        # artwork for ordinary (non-StatTrak) upgrade targets.
         image=(r[4] or '').strip() or image_map.get(normalize_item_name(r[0]), '') or image_map.get(normalize_item_name(r[1] or r[0]), '')
-        if image and not image.startswith('/static/'):
-            image = '/api/skin-image?name=' + quote(str(r[0]), safe='')
         if not image:
             image = '/api/skin-image?name=' + quote(str(r[0]), safe='')
         target_rows.append({'name':r[0],'display_name':r[1],'value_cents':int(r[2]),'price_text':r[3],'image_url':image,'price_source':'lis_skins_fixed_rub'})
