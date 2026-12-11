@@ -4,6 +4,7 @@ import json
 import os
 import re
 import time
+import math
 import datetime as dt
 from zoneinfo import ZoneInfo
 import secrets
@@ -7099,6 +7100,24 @@ async def ensure_crash_schema(con):
 
 
 
+def _crash_live_multiplier(crash_at, elapsed):
+    """Return a bounded Crash multiplier without ever overflowing exp()."""
+    try:
+        target = float(crash_at or 1.0)
+        seconds = max(0.0, float(elapsed or 0.0))
+    except (TypeError, ValueError, OverflowError):
+        return 1.0
+    if not math.isfinite(target) or target < 1.0:
+        target = 1.0
+    if not math.isfinite(seconds):
+        return target
+    if target <= 1.0:
+        return 1.0
+    max_exponent = math.log(target)
+    exponent = min(0.12 * seconds, max_exponent)
+    return min(target, math.exp(exponent))
+
+
 async def _crash_advance(con, now=None):
     """Advance the single shared Crash round using server time.
 
@@ -7141,7 +7160,7 @@ async def _crash_advance(con, now=None):
 
     if status == 'running':
         elapsed = max(0.0, now - started_at)
-        current_multiplier = min(crash_at, __import__('math').exp(0.12 * elapsed))
+        current_multiplier = _crash_live_multiplier(crash_at, elapsed)
 
         # Auto cashout is settled server-side. A threshold at/above the
         # committed crash point cannot cash out before the crash.
@@ -7205,7 +7224,7 @@ async def _crash_advance(con, now=None):
     if status == 'betting':
         multiplier = 1.0
     elif status == 'running':
-        multiplier = min(crash_at, __import__('math').exp(0.12 * max(0.0, now - started_at)))
+        multiplier = _crash_live_multiplier(crash_at, max(0.0, now - started_at))
     else:
         multiplier = crash_at
 
@@ -7290,7 +7309,15 @@ async def crash_inventory(user=Depends(authorized_user)):
         )
         rows = await cur.fetchall()
     return {'items':[
-        {'id':int(r[0]),'name':str(r[1] or ''),'image':str(r[2] or ''),'value_cents':int(r[3] or 0)}
+        {
+            'id': int(r[0]),
+            'name': str(r[1] or ''),
+            # Telegram WebView may block old third-party CDN links. Resolve each
+            # inventory image through our own proxy, which can use the catalogue,
+            # refresh stale URLs and cache the image locally on Railway.
+            'image': '/api/skin-image?name=' + quote(str(r[1] or ''), safe=''),
+            'value_cents': int(r[3] or 0),
+        }
         for r in rows
     ]}
 
@@ -7447,7 +7474,7 @@ async def crash_cashout(payload:dict,user=Depends(authorized_user)):
         cur=await con.execute('SELECT stake_cents,status,remaining_stake_cents,partial_payout_cents,bet_kind,inventory_item_id,half_cashout_used FROM crash_bets WHERE round_id=? AND user_id=?',(rd['id'],uid)); bet=await cur.fetchone()
         if not bet or bet[1]!='active' or rd['status']!='running':
             await con.rollback(); raise HTTPException(409,'Вывод уже недоступен или ставка не найдена')
-        elapsed=max(0,now-rd['started_at']); multiplier=round(min(rd['crash_at'],__import__('math').exp(0.12*elapsed)),2)
+        elapsed=max(0,now-rd['started_at']); multiplier=round(_crash_live_multiplier(rd['crash_at'], elapsed),2)
         if now>=rd['started_at']+rd['duration'] or multiplier>=rd['crash_at']:
             if str(bet[4] or 'balance')=='item' and int(bet[5] or 0):
                 await con.execute("UPDATE user_inventory SET status='consumed' WHERE id=? AND user_id=? AND status='crash_bet'",(int(bet[5]),uid))
