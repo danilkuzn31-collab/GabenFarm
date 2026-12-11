@@ -2674,81 +2674,90 @@ async def cancel_market_listing(listing_id:int,user=Depends(authorized_user)):
 
 @app.get('/api/skin-image')
 async def skin_image_proxy(name: str):
-    """Serve the exact catalogue artwork through our own host for Telegram WebView."""
+    """Return image bytes for skins used by every JAKONI section.
+
+    Image URLs are stored in several feature tables, not only upgrade_catalog:
+    live drops, referral race, giveaways, inventory and contracts all have their
+    own source columns. Railway's container filesystem is ephemeral, so a stale
+    /static/skins path must never be treated as the only copy of an image.
+    """
     requested_name = str(name or '').strip()
     if not requested_name:
         raise HTTPException(400, 'Не указано название предмета')
 
-    # IMPORTANT: free-case rewards come from upgrade_catalog. Use its image_url
-    # first; the old proxy skipped this column and searched a separate feed map,
-    # which is why these items alone showed "Изображение недоступно".
-    stored_image = ''
-    resolved_name = requested_name
+    # Collect candidate sources from every feature table. Each query is isolated
+    # so a legacy/missing optional table cannot break image delivery.
+    candidates = []
+    queries = [
+        ("SELECT image_url FROM upgrade_catalog WHERE market_hash_name=? OR display_name=? ORDER BY CASE WHEN market_hash_name=? THEN 0 ELSE 1 END LIMIT 1",
+         (requested_name, requested_name, requested_name)),
+        ("SELECT image_url FROM race_skin_catalog WHERE market_hash_name=? OR display_name=? LIMIT 1",
+         (requested_name, requested_name)),
+        ("SELECT item_image FROM drop_feed WHERE item_name=? AND TRIM(COALESCE(item_image,''))<>'' ORDER BY id DESC LIMIT 1",
+         (requested_name,)),
+        ("SELECT prize_image_url FROM giveaways WHERE (prize_name=? OR prize_catalog_name=?) AND TRIM(COALESCE(prize_image_url,''))<>'' ORDER BY id DESC LIMIT 1",
+         (requested_name, requested_name)),
+        ("SELECT skin_image_url FROM race_prizes WHERE skin_name=? AND TRIM(COALESCE(skin_image_url,''))<>'' LIMIT 1",
+         (requested_name,)),
+        ("SELECT item_image FROM user_inventory WHERE item_name=? AND TRIM(COALESCE(item_image,''))<>'' ORDER BY id DESC LIMIT 1",
+         (requested_name,)),
+        ("SELECT output_image FROM contract_history WHERE output_name=? AND TRIM(COALESCE(output_image,''))<>'' ORDER BY id DESC LIMIT 1",
+         (requested_name,)),
+    ]
     try:
-        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
-            cur = await con.execute("""
-                SELECT market_hash_name, image_url
-                FROM upgrade_catalog
-                WHERE market_hash_name=? OR display_name=?
-                ORDER BY CASE WHEN market_hash_name=? THEN 0 ELSE 1 END
-                LIMIT 1
-            """, (requested_name, requested_name, requested_name))
-            row = await cur.fetchone()
-        if row:
-            resolved_name = str(row[0] or requested_name)
-            stored_image = str(row[1] or '').strip()
+        async with aiosqlite.connect(DB_PATH, timeout=8) as con:
+            for sql, params in queries:
+                try:
+                    cur = await con.execute(sql, params)
+                    row = await cur.fetchone()
+                    if row and row[0]:
+                        value = str(row[0]).strip()
+                        if value and value not in candidates:
+                            candidates.append(value)
+                except Exception:
+                    # A feature table may not exist on an older database.
+                    continue
     except Exception as exc:
-        print(f'[JAKONI] skin image DB lookup failed for {requested_name}: {type(exc).__name__}')
+        print(f'[JAKONI] skin image DB lookup failed: {type(exc).__name__}')
 
-    # A cached local asset is the fastest and most reliable path.
-    if stored_image.startswith('/static/'):
-        local_path = WEB_DIR / stored_image.removeprefix('/static/')
-        if local_path.is_file() and local_path.stat().st_size > 256:
-            return FileResponse(local_path, media_type=mimetypes.guess_type(str(local_path))[0] or 'image/png',
-                                headers={'Cache-Control': 'public, max-age=604800', 'X-Content-Type-Options': 'nosniff'})
-
-    # Cache the image_url saved with the actual catalogue row.
-    image_url = stored_image if stored_image.startswith(('https://', 'http://')) else ''
-    if image_url:
-        local = await cache_skin_image(image_url, resolved_name)
-        if local.startswith('/static/'):
-            try:
-                async with aiosqlite.connect(DB_PATH, timeout=30) as con:
-                    await con.execute(
-                        'UPDATE upgrade_catalog SET image_url=? WHERE market_hash_name=?',
-                        (local, resolved_name)
-                    )
-                    await con.commit()
-            except Exception:
-                pass
-            local_path = WEB_DIR / local.removeprefix('/static/')
-            if local_path.is_file():
-                return FileResponse(local_path, media_type=mimetypes.guess_type(str(local_path))[0] or 'image/png',
-                                    headers={'Cache-Control': 'public, max-age=604800', 'X-Content-Type-Options': 'nosniff'})
-    else:
-        image_url = await get_catalog_image(resolved_name)
-        if image_url.startswith('/static/'):
-            local_path = WEB_DIR / image_url.removeprefix('/static/')
+    # Prefer an existing local file, then a durable HTTPS URL. Local skin files
+    # are only a cache; a missing file is expected after a Railway redeploy.
+    image_url = ''
+    for candidate in candidates:
+        if candidate.startswith('/static/'):
+            local_path = WEB_DIR / candidate.removeprefix('/static/')
             if local_path.is_file() and local_path.stat().st_size > 256:
-                return FileResponse(local_path, media_type=mimetypes.guess_type(str(local_path))[0] or 'image/png',
-                                    headers={'Cache-Control': 'public, max-age=604800', 'X-Content-Type-Options': 'nosniff'})
-            # A stale catalogue URL must not be sent back to the browser as a redirect.
-            image_url = ''
+                return FileResponse(
+                    local_path,
+                    media_type=mimetypes.guess_type(str(local_path))[0] or 'image/png',
+                    headers={'Cache-Control': 'public, max-age=604800', 'X-Content-Type-Options': 'nosniff'}
+                )
+            continue
+        if candidate.startswith(('https://', 'http://')):
+            image_url = candidate
+            break
 
-    # If local caching failed, stream the original image bytes from the server.
-    # This avoids sending Telegram WebView to a CDN that may reject hotlinking.
+    # Older DB rows may contain only a now-deleted /static/skins cache path.
+    # Resolve by market name from the public CS2 catalogue/Steam, without
+    # rewriting the durable DB URL to an ephemeral Railway filesystem path.
     if not image_url:
-        timeout = aiohttp.ClientTimeout(total=18, connect=6, sock_read=12)
-        async with aiohttp.ClientSession(timeout=timeout, headers={
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
-            'Accept': 'image/avif,image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8',
-            'Referer': 'https://steamcommunity.com/'
-        }) as session:
-            image_url = await fetch_steam_image(session, resolved_name)
-    if not image_url:
-        raise HTTPException(404, 'Для этого скина не найден URL изображения в каталоге')
+        timeout = aiohttp.ClientTimeout(total=16, connect=5, sock_read=10)
+        try:
+            async with aiohttp.ClientSession(timeout=timeout, headers={
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
+                'Accept': 'image/avif,image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8',
+                'Referer': 'https://steamcommunity.com/'
+            }) as session:
+                image_url = await fetch_steam_image(session, requested_name)
+        except Exception as exc:
+            print(f'[JAKONI] Steam image lookup failed for {requested_name}: {type(exc).__name__}')
 
-    timeout = aiohttp.ClientTimeout(total=18, connect=6, sock_read=12)
+    if not image_url:
+        raise HTTPException(404, 'Для этого скина не найдено изображение в каталоге')
+
+    # Stream image bytes from the server. Never redirect the Telegram WebView to
+    # Steam/CDN, and never persist /static/skins paths as the source of truth.
+    timeout = aiohttp.ClientTimeout(total=16, connect=5, sock_read=10)
     try:
         async with aiohttp.ClientSession(timeout=timeout, headers={
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
@@ -2758,14 +2767,21 @@ async def skin_image_proxy(name: str):
             async with session.get(image_url, allow_redirects=True) as resp:
                 content_type = (resp.headers.get('Content-Type') or '').split(';')[0].strip().lower()
                 body = await resp.read()
-                if resp.status != 200 or not content_type.startswith('image/') or not (256 <= len(body) <= 5*1024*1024):
-                    raise HTTPException(404, 'Сервер источника не вернул изображение скина')
-                return Response(content=body, media_type=content_type,
-                    headers={'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff'})
+                if resp.status != 200 or not content_type.startswith('image/') or not (256 <= len(body) <= 5 * 1024 * 1024):
+                    raise HTTPException(404, 'Источник не вернул корректное изображение')
+                return Response(
+                    content=body,
+                    media_type=content_type,
+                    headers={
+                        'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800',
+                        'X-Content-Type-Options': 'nosniff',
+                        'X-JAKONI-Image-Proxy': '1'
+                    }
+                )
     except HTTPException:
         raise
     except Exception as exc:
-        print(f'[JAKONI] skin image proxy failed for {resolved_name}: {type(exc).__name__}')
+        print(f'[JAKONI] skin image proxy failed for {requested_name}: {type(exc).__name__}')
         raise HTTPException(404, 'Не удалось получить изображение скина')
 
 
