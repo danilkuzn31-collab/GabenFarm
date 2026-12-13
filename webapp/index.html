@@ -3877,12 +3877,12 @@ function renderUpgradeSources() {
 
     const el = document.getElementById('upgradeSources');
 
-    const available = inventory.filter(x => x.status === 'available').sort((a,b)=>{const d=a.value_cents-b.value_cents;return document.getElementById('sourceSort')?.value==='desc'?-d:d;});
+    const available = inventory.filter(x => x.status === 'available' && (upgradeMode !== 'mystery' || Number(x.value_cents||0) >= 3000)).sort((a,b)=>{const d=a.value_cents-b.value_cents;return document.getElementById('sourceSort')?.value==='desc'?-d:d;});
 
     const count=document.getElementById('upgradeSourceCount');if(count)count.textContent=`${available.length} предметов`;
     if (!available.length) {
 
-        el.innerHTML = '<div class="empty">Нет предметов</div>';
+        el.innerHTML = upgradeMode === 'mystery' ? '<div class="empty">Для Mystery Upgrade нужны предметы стоимостью от 30 🌑</div>' : '<div class="empty">Нет предметов</div>';
 
         return;
     }
@@ -3953,7 +3953,9 @@ function resetTargetPriceFilter(){
 
 function selectSource(id) {
 
-    selectedSource = inventory.find(x => x.id === id);
+    const candidate = inventory.find(x => x.id === id);
+    if(upgradeMode === 'mystery' && candidate && Number(candidate.value_cents||0) < 3000){notify('Для Mystery Upgrade нужны предметы от 30 🌑');return;}
+    selectedSource = candidate;
     selectedTarget = null;
     renderUpgradeSources();
     if(Number.isFinite(pendingUpgradeChance)) applyUpgradeChanceTarget();
@@ -4365,6 +4367,8 @@ function setUpgradeMode(mode){
   if(targetPanel)targetPanel.style.display=upgradeMode==='classic'?'':'none';
   if(layout)layout.classList.toggle('mystery-inventory-layout',upgradeMode==='mystery');
   if(mysteryPanel)mysteryPanel.style.display=upgradeMode==='mystery'?'block':'none';
+  if(upgradeMode==='mystery' && selectedSource && Number(selectedSource.value_cents||0)<3000)selectedSource=null;
+  renderUpgradeSources();
   const title=document.getElementById('upgradeBannerTitle');
   const subtitle=document.getElementById('upgradeBannerSubtitle');
   if(title)title.textContent=upgradeMode==='mystery'?'MYSTERY UPGRADE':'АПГРЕЙД';
@@ -4373,7 +4377,7 @@ function setUpgradeMode(mode){
     ?'<circle cx="12" cy="12" r="9"/><path d="M9.3 9a2.8 2.8 0 1 1 4.8 1.9c-1.3 1.2-2.1 1.7-2.1 3.3M12 17.4v.1"/>'
     :'<path d="M13.2 1.8 4.8 13h5.6l-.8 9.2L19.2 10h-5.7z"/>';
   if(subtitle)subtitle.textContent=upgradeMode==='mystery'
-    ?'ВЫБЕРИ ПРЕДМЕТ — СЛУЧАЙНАЯ НАГРАДА ОТ 0,2x ДО 3x'
+    ?'ПРЕДМЕТЫ ОТ 30 🌑 — СЛУЧАЙНАЯ НАГРАДА ОТ 0,2x ДО 3x'
     :'ВЫБЕРИ ПРЕДМЕТ ИЗ ИНВЕНТАРЯ И ЦЕЛЕВОЙ СКИН';
   updateMysterySource();
   if(upgradeMode==='classic')updateChance();
