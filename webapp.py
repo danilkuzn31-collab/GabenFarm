@@ -294,7 +294,7 @@ _catalog_loaded_at = 0
 _catalog_images = {}
 # Keep the in-process image index bounded; the durable SQLite/local-file cache
 # remains the source of truth for images outside this hot lookup set.
-_CATALOG_IMAGE_MAP_LIMIT = 24000
+_CATALOG_IMAGE_MAP_LIMIT = 50000
 _case_images = {}
 # Кэш изображений кейсов: обязательно объявляем до первого запроса /api/cases.
 _case_catalog_loaded_at = 0
@@ -750,6 +750,7 @@ async def load_image_catalog(force=False):
                         continue
 
                     print(f'[JAKONI_IMAGE_FEED] source={catalog_url} rows={feed_count if feed_count >= 0 else "stream"}')
+                    exact_rows_indexed = 0
                     for item in feed_rows:
                         if len(images) >= _CATALOG_IMAGE_MAP_LIMIT:
                             break
@@ -762,10 +763,24 @@ async def load_image_catalog(force=False):
                         if image and not image.startswith(('https://', 'http://', '/static/')):
                             image = ''
 
-                        # ByMykel grouped skins.json is the fast primary feed. It
-                        # contains one base name + wears + StatTrak flag, whereas
-                        # skins_not_grouped.json contains exact market names.
-                        # Index every exact Steam hash-name variant from either shape.
+                        # The ungrouped feed has one row per exact Steam Market
+                        # listing (wear + StatTrak/Souvenir already included in
+                        # market_hash_name). Index ONLY that exact key here. The
+                        # previous implementation expanded 3-8 aliases per row;
+                        # the 24k-key cap was therefore reached after only a
+                        # fraction of the 22,607 rows, silently omitting later
+                        # ordinary skins. Keep the exact feed compact and complete.
+                        if catalog_url == STEAM_CATALOG_URL:
+                            exact_market_name = str(item.get('market_hash_name') or '').strip()
+                            if image and exact_market_name:
+                                images.setdefault(normalize_skin_image_name(exact_market_name), image)
+                                exact_rows_indexed += 1
+                            elif image:
+                                images.setdefault(normalize_skin_image_name(name), image)
+                            continue
+
+                        # Grouped/fallback feeds need aliases because they expose
+                        # a base item plus wear metadata rather than exact listings.
                         if image:
                             images.setdefault(normalize_skin_image_name(name), image)
                         short_name = re.sub(
@@ -830,6 +845,8 @@ async def load_image_catalog(force=False):
                             ):
                                 if len(images) < _CATALOG_IMAGE_MAP_LIMIT:
                                     images.setdefault(normalize_skin_image_name(alias), image)
+                    if catalog_url == STEAM_CATALOG_URL:
+                        print(f'[JAKONI_IMAGE_FEED_EXACT] indexed_exact_rows={exact_rows_indexed} map_keys={len(images)} cap={_CATALOG_IMAGE_MAP_LIMIT}')
                     # Release the decoded third-party catalogue before requesting
                     # another large feed; only the bounded URL index is retained.
                     del data, feed_rows
