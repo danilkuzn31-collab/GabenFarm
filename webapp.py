@@ -1854,9 +1854,30 @@ async def get_profile_medals(con, uid):
         row = await cur.fetchone()
         return int(row[0] or 0)
 
-    cases = await count("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND game IN ('case','promo_case')")
-    upgrades = await count("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND game='upgrade'")
-    contracts = await count("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND game='contract'")
+    # Keep profile counters tied to persisted server-side activity.  Older builds
+    # did not write every activity to game_actions, so use the corresponding
+    # durable event/history tables as a compatibility source as well.
+    # Normalize historical action labels: older deployments used different
+    # casing/spacing, and some activity was recorded only in economy_events.
+    cases_actions = await count("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND LOWER(TRIM(game)) IN ('case','promo_case')")
+    case_events = 0
+    try:
+        cur = await con.execute("SELECT details_json FROM economy_events WHERE user_id=? AND LOWER(TRIM(event_type))='paid_case_spend'", (uid,))
+        for (raw_details,) in await cur.fetchall():
+            try:
+                details = json.loads(raw_details or '{}')
+                case_events += max(1, int(details.get('count', 1) or 1))
+            except Exception:
+                case_events += 1
+    except Exception:
+        pass
+    cases = max(cases_actions, case_events)
+    upgrades_actions = await count("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND LOWER(TRIM(game)) IN ('upgrade','mystery_upgrade')")
+    upgrades_events = await count("SELECT COUNT(*) FROM economy_events WHERE user_id=? AND LOWER(TRIM(event_type)) IN ('upgrade_attempt','mystery_upgrade')")
+    upgrades = max(upgrades_actions, upgrades_events)
+    contracts_actions = await count("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND LOWER(TRIM(game))='contract'")
+    contracts_history = await count("SELECT COUNT(*) FROM contract_history WHERE user_id=?")
+    contracts = max(contracts_actions, contracts_history)
     tasks = await count("SELECT COUNT(*) FROM task_claims WHERE user_id=?")
     referrals = await count("SELECT COUNT(*) FROM users WHERE referrer_id=?", (uid,))
     today = time.strftime('%Y-%m-%d', time.gmtime())
@@ -2386,6 +2407,30 @@ async def me(user=Depends(authorized_user)):
         cur = await con.execute('SELECT telegram_notifications FROM user_settings WHERE user_id=?', (uid,))
         notify_row = await cur.fetchone()
 
+        # Profile counters use the same durable sources as medals and support
+        # older records written before all games were logged consistently.
+        cur = await con.execute("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND LOWER(TRIM(game)) IN ('case','promo_case')", (uid,))
+        cases_actions = int((await cur.fetchone())[0] or 0)
+        case_events = 0
+        cur = await con.execute("SELECT details_json FROM economy_events WHERE user_id=? AND LOWER(TRIM(event_type))='paid_case_spend'", (uid,))
+        for (raw_details,) in await cur.fetchall():
+            try:
+                details = json.loads(raw_details or '{}')
+                case_events += max(1, int(details.get('count', 1) or 1))
+            except Exception:
+                case_events += 1
+        opened_cases = max(cases_actions, case_events)
+        cur = await con.execute("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND LOWER(TRIM(game)) IN ('upgrade','mystery_upgrade')", (uid,))
+        upgrades_actions = int((await cur.fetchone())[0] or 0)
+        cur = await con.execute("SELECT COUNT(*) FROM economy_events WHERE user_id=? AND LOWER(TRIM(event_type)) IN ('upgrade_attempt','mystery_upgrade')", (uid,))
+        upgrades_events = int((await cur.fetchone())[0] or 0)
+        upgrade_count = max(upgrades_actions, upgrades_events)
+        cur = await con.execute("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND LOWER(TRIM(game))='contract'", (uid,))
+        contracts_actions = int((await cur.fetchone())[0] or 0)
+        cur = await con.execute("SELECT COUNT(*) FROM contract_history WHERE user_id=?", (uid,))
+        contracts_history = int((await cur.fetchone())[0] or 0)
+        contract_count = max(contracts_actions, contracts_history)
+
     return {
         'id': uid,
         'is_admin': uid in {1001346082, 5281303052},
@@ -2401,6 +2446,9 @@ async def me(user=Depends(authorized_user)):
         'snow_enabled': bool(st[1]) if st and len(st)>1 else True,
         'telegram_notifications': bool(notify_row[0]) if notify_row else False,
         'medals': medals,
+        'opened_cases': opened_cases,
+        'upgrade_count': upgrade_count,
+        'contract_count': contract_count,
         'referral_link': (
             f'https://t.me/{BOT_USERNAME}?start={uid}'
             if BOT_USERNAME else ''
@@ -4826,14 +4874,18 @@ async def mystery_upgrade(payload: dict, user=Depends(authorized_user)):
         if source_value <= 0:
             await con.rollback()
             raise HTTPException(400, 'У этого предмета некорректная стоимость')
+        if source_value < 3000:
+            await con.rollback()
+            raise HTTPException(400, 'Для Mystery Upgrade доступны только скины стоимостью от 30 🌑')
 
         cur = await con.execute(
             """SELECT market_hash_name,display_name,price_cents,image_url
                FROM upgrade_catalog
                WHERE price_cents BETWEEN ? AND ?
+                 AND price_cents >= 3000
                  AND market_hash_name NOT LIKE 'DOTA2::%'
                ORDER BY price_cents""",
-            ((source_value + 4) // 5, int(source_value * 3.0))
+            (max(3000, (source_value + 4) // 5), int(source_value * 3.0))
         )
         catalog_rows = await cur.fetchall()
         if not catalog_rows:
