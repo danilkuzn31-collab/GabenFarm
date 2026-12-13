@@ -73,8 +73,19 @@ WEB_DIR.mkdir(parents=True, exist_ok=True)
 
 # Локальная база изображений предметов. Найденные изображения сохраняются
 # в webapp/skins и далее отдаются самим приложением, а не с чужого CDN.
-SKIN_IMAGE_DIR = WEB_DIR / 'skins'
+_VOLUME_MOUNT_PATH = os.getenv('RAILWAY_VOLUME_MOUNT_PATH', '').strip()
+SKIN_IMAGE_DIR = (Path(_VOLUME_MOUNT_PATH).expanduser() / 'jakoni_skin_images') if _VOLUME_MOUNT_PATH else (WEB_DIR / 'skins')
 SKIN_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+
+def _skin_image_file_from_url(url):
+    value = str(url or '').strip()
+    prefix = '/static/skins/'
+    if not value.startswith(prefix):
+        return None
+    filename = Path(value[len(prefix):].replace('\\', '/'))
+    if filename.is_absolute() or len(filename.parts) != 1 or filename.name in ('', '.', '..'):
+        return None
+    return SKIN_IMAGE_DIR / filename.name
 # Bound per-image synchronization objects to prevent unbounded growth.
 _skin_image_locks = OrderedDict()
 _SKIN_IMAGE_LOCK_LIMIT = 256
@@ -105,6 +116,8 @@ async def serve_static_asset(asset_path: str):
         raise HTTPException(404, 'Файл не найден')
 
     candidates = [WEB_DIR / relative, BASE_DIR / relative]
+    if relative.parts and relative.parts[0] == 'skins' and len(relative.parts) == 2:
+        candidates.insert(0, SKIN_IMAGE_DIR / relative.parts[1])
     # Backward compatibility for old case image URLs saved in SQLite.
     if relative.parts and relative.parts[0] == 'cases':
         candidates.extend((WEB_DIR / 'assets' / relative, BASE_DIR / 'webapp' / 'assets' / relative))
@@ -115,7 +128,8 @@ async def serve_static_asset(asset_path: str):
     for candidate in candidates:
         try:
             resolved = candidate.resolve()
-            if not resolved.is_relative_to(BASE_DIR.resolve()) and not resolved.is_relative_to(WEB_DIR.resolve()):
+            allowed_roots = (BASE_DIR.resolve(), WEB_DIR.resolve(), SKIN_IMAGE_DIR.resolve())
+            if not any(resolved.is_relative_to(allowed_root) for allowed_root in allowed_roots):
                 continue
             if resolved.is_file():
                 media_type = mimetypes.guess_type(str(resolved))[0] or 'application/octet-stream'
@@ -470,6 +484,9 @@ async def cache_skin_image(url, name='skin'):
     url = str(url or '').strip()
     if not url:
         return ''
+    if url.startswith('/static/skins/'):
+        local_path = _skin_image_file_from_url(url)
+        return url if local_path and local_path.is_file() and local_path.stat().st_size > 256 else ''
     if url.startswith('/static/'):
         local_path = WEB_DIR / url.removeprefix('/static/')
         return url if local_path.is_file() else ''
@@ -645,14 +662,32 @@ async def load_image_catalog(force=False):
                     FROM upgrade_catalog
                     WHERE TRIM(COALESCE(image_url,''))<>''
                 """)
+                stale_rows = []
                 async for market_name, display_name, image_url in cur:
                     image = str(image_url or '').strip()
                     if not image:
                         continue
+                    if image.startswith('/static/skins/'):
+                        local_file = _skin_image_file_from_url(image)
+                        if not local_file or not local_file.is_file() or local_file.stat().st_size <= 256:
+                            stale_rows.append(str(market_name or ''))
+                            continue
+                    elif not image.startswith(('https://', 'http://', '/static/')):
+                        continue
                     for item_name in (market_name, display_name):
                         key = normalize_skin_image_name(item_name)
                         if key:
-                            images.setdefault(key, image)
+                            if image.startswith('/static/'):
+                                images[key] = image
+                            else:
+                                images.setdefault(key, image)
+                if stale_rows:
+                    await con.executemany(
+                        "UPDATE upgrade_catalog SET image_url='' WHERE market_hash_name=? AND image_url LIKE '/static/skins/%'",
+                        [(name,) for name in stale_rows if name]
+                    )
+                    await con.commit()
+                    print(f'[JAKONI_IMAGE_STALE_CACHE_CLEARED] rows={len(stale_rows)}')
         except Exception as exc:
             print(f'[JAKONI_IMAGE_CATALOG_DB] {type(exc).__name__}: {exc}')
 
@@ -663,7 +698,8 @@ async def load_image_catalog(force=False):
         try:
             async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
                 # Legacy working path: exact, ungrouped Steam item records first.
-                for catalog_url in (STEAM_CATALOG_URL, STEAM_CATALOG_GROUPED_URL, STEAM_CATALOG_FALLBACK_URL):
+                exact_feed_mirror = 'https://cdn.jsdelivr.net/gh/ByMykel/CSGO-API@main/public/api/en/skins_not_grouped.json'
+                for catalog_url in (exact_feed_mirror, STEAM_CATALOG_URL, STEAM_CATALOG_GROUPED_URL, STEAM_CATALOG_FALLBACK_URL):
                     try:
                         async with session.get(catalog_url) as resp:
                             if resp.status != 200:
@@ -685,7 +721,7 @@ async def load_image_catalog(force=False):
                     else:
                         continue
 
-                    is_exact_feed = catalog_url == STEAM_CATALOG_URL
+                    is_exact_feed = 'skins_not_grouped.json' in catalog_url
                     source_rows = 0
                     for item in rows:
                         if not isinstance(item, dict):
@@ -875,11 +911,19 @@ async def get_catalog_image(hash_name):
             )
             row = await cur.fetchone()
         stored = str(row[0] or '').strip() if row else ''
-        if stored.startswith('/static/'):
+        if stored.startswith('/static/skins/'):
+            local_path = _skin_image_file_from_url(stored)
+            if local_path and local_path.is_file() and local_path.stat().st_size > 256:
+                return stored
+            async with aiosqlite.connect(DB_PATH, timeout=20) as con:
+                await con.execute("UPDATE upgrade_catalog SET image_url='' WHERE market_hash_name=? AND image_url=?", (raw_name, stored))
+                await con.commit()
+            print(f'[JAKONI_IMAGE_STALE_DB_PATH] name={raw_name[:100]}')
+        elif stored.startswith('/static/'):
             local_path = (WEB_DIR / stored.removeprefix('/static/')).resolve()
             if local_path.is_relative_to(WEB_DIR.resolve()) and local_path.is_file() and local_path.stat().st_size > 256:
                 return stored
-        if stored.startswith(('https://', 'http://')):
+        elif stored.startswith(('https://', 'http://')):
             local = await cache_skin_image(stored, raw_name)
             if local.startswith('/static/'):
                 return local
@@ -1036,6 +1080,7 @@ async def authorized_user(
 @app.on_event('startup')
 async def startup():
     WEB_DIR.mkdir(parents=True, exist_ok=True)
+    print(f'[JAKONI_STORAGE] db_path={Path(DB_PATH).expanduser().resolve()} volume_mount={_VOLUME_MOUNT_PATH or "<not-set>"} skin_image_dir={SKIN_IMAGE_DIR.resolve()} writable={os.access(SKIN_IMAGE_DIR, os.W_OK)}')
 
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         # WAL lets balance/profile reads continue while background catalogue,

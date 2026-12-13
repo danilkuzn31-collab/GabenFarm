@@ -2297,7 +2297,7 @@ async def main():
 
         server = uvicorn.Server(uvicorn.Config(
             mini_app, host="0.0.0.0", port=int(os.getenv("PORT", "8080")),
-            log_level="info"
+            log_level="warning", access_log=False
         ))
         await asyncio.gather(dp.start_polling(bot), server.serve())
 
