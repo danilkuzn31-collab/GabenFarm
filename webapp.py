@@ -469,7 +469,8 @@ def normalize_skin_image_name(name):
     value = str(name or '').strip().replace('Pandora’s Box', "Pandora's Box")
     value = re.sub(r'^(?:★|☆)\s*', '', value)
     value = re.sub(r'\s+', ' ', value)
-    value = value.replace('StatTrak™', 'StatTrak').replace('StatTrak™', 'StatTrak')
+    value = re.sub(r'StatTrak(?:™|\u2122)?', 'StatTrak', value, flags=re.IGNORECASE)
+    value = re.sub(r'\s+', ' ', value).strip()
     return value.casefold()
 
 
@@ -3022,16 +3023,56 @@ async def skin_image_proxy(name: str, retry: int = 0):
         # LIS-SKINS price snapshots can legitimately contain blank image_url fields.
         try:
             image_map = await load_image_catalog()
-            image_key = normalize_skin_image_name(canonical_name)
-            mapped = image_map.get(image_key, '')
+            # Resolve names through the same exact-name/alias rules used by the
+            # catalogue loader. Older UI sections send slightly different
+            # spellings (decorative ★, StatTrak™ vs StatTrak, Souvenir and wear
+            # suffixes); trying only one normalized key made ordinary skins
+            # fail while some StatTrak rows happened to resolve.
+            mapped = ''
+            alias_candidates = [canonical_name, lookup_name, requested_name]
+            alias_candidates.extend(_skin_image_aliases(
+                canonical_name,
+                stattrak=bool(re.match(r'^StatTrak(?:™|\u2122)?\s+', canonical_name, re.I)),
+                souvenir=bool(re.match(r'^Souvenir\s+', canonical_name, re.I)),
+            ))
+            # Exact normalized aliases first. Do not fall back to another
+            # item's base name: that can return artwork for a different finish.
+            seen_aliases = set()
+            for alias in alias_candidates:
+                alias_key = normalize_skin_image_name(alias)
+                if not alias_key or alias_key in seen_aliases:
+                    continue
+                seen_aliases.add(alias_key)
+                mapped = image_map.get(alias_key, '')
+                if mapped:
+                    break
             if not mapped:
-                short_name = re.sub(
-                    r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$',
-                    '', canonical_name, flags=re.I
-                )
-                mapped = image_map.get(normalize_skin_image_name(short_name), '')
-            if mapped and mapped.startswith(('https://','http://')):
-                image_url = mapped
+                # Wear-aware fallback: compare only exact base-name variants
+                # that preserve StatTrak/Souvenir identity.
+                requested_is_st = bool(re.match(r'^StatTrak(?:™|\u2122)?\s+', canonical_name, re.I))
+                requested_is_souvenir = bool(re.match(r'^Souvenir\s+', canonical_name, re.I))
+                requested_base = re.sub(r'^(?:StatTrak(?:™|\u2122)?|Souvenir)\s+', '', canonical_name, flags=re.I)
+                requested_base = re.sub(r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', requested_base, flags=re.I)
+                for catalog_key, catalog_url in image_map.items():
+                    catalog_name = str(catalog_key)
+                    catalog_is_st = catalog_name.startswith('stattrak ')
+                    catalog_is_souvenir = catalog_name.startswith('souvenir ')
+                    if catalog_is_st != requested_is_st or catalog_is_souvenir != requested_is_souvenir:
+                        continue
+                    catalog_base = re.sub(r'\s+\((factory new|minimal wear|field-tested|well-worn|battle-scarred)\)$', '', catalog_name, flags=re.I)
+                    if catalog_base == normalize_skin_image_name(requested_base):
+                        mapped = catalog_url
+                        break
+            if mapped and mapped.startswith(('https://','http://','/static/')):
+                if mapped.startswith('/static/'):
+                    local_path = (WEB_DIR / mapped.removeprefix('/static/')).resolve()
+                    if local_path.is_relative_to(WEB_DIR.resolve()) and local_path.is_file() and local_path.stat().st_size >= 256:
+                        body = local_path.read_bytes()
+                        mime = mimetypes.guess_type(str(local_path))[0] or 'image/png'
+                        await _store_skin_image_blob(normalized, requested_name, mime, body, mapped)
+                        return Response(content=body, media_type=mime, headers={'Cache-Control':'public, max-age=604800','X-Content-Type-Options':'nosniff','X-JAKONI-Image-Proxy':'1','X-JAKONI-Image-Cache':'CATALOG_LOCAL'})
+                else:
+                    image_url = mapped
         except Exception as exc:
             print(f'[JAKONI_IMAGE_FEED_LOOKUP] {type(exc).__name__}')
 
@@ -7540,15 +7581,20 @@ async def _crash_advance(con, now=None):
         elapsed = max(0.0, now - started_at)
         current_multiplier = _crash_live_multiplier(crash_at, elapsed)
 
-        # Auto cashout is settled server-side. A threshold at/above the
-        # committed crash point cannot cash out before the crash.
-        cur = await con.execute(
-            """SELECT user_id,remaining_stake_cents,bet_kind,inventory_item_id,auto_cashout_multiplier
-               FROM crash_bets WHERE round_id=? AND status='active'
-               AND auto_cashout_multiplier>0 AND auto_cashout_multiplier< ?""",
-            (round_id, current_multiplier)
-        )
-        auto_rows = await cur.fetchall()
+        # The server's crash deadline is authoritative. Never settle an
+        # automatic cashout on a request that arrives at/after the crash time,
+        # even though the displayed multiplier is capped at crash_at.
+        crash_deadline = started_at + max(0.0, duration)
+        if now < crash_deadline and current_multiplier < crash_at:
+            cur = await con.execute(
+                """SELECT user_id,remaining_stake_cents,bet_kind,inventory_item_id,auto_cashout_multiplier
+                   FROM crash_bets WHERE round_id=? AND status='active'
+                   AND auto_cashout_multiplier>0 AND auto_cashout_multiplier<= ?""",
+                (round_id, current_multiplier)
+            )
+            auto_rows = await cur.fetchall()
+        else:
+            auto_rows = []
         for bet in auto_rows:
             uid, remaining, kind, inventory_id, auto_mult = bet
             auto_mult = float(auto_mult or 0)
@@ -7615,6 +7661,47 @@ async def _crash_advance(con, now=None):
     }
 
 
+# Crash settlement must not depend on clients polling /api/crash/state.
+# This worker advances the shared round on server time and settles auto-cashouts
+# even when every Telegram WebApp is closed. SQLite BEGIN IMMEDIATE in
+# _crash_advance serializes concurrent workers/requests and updates are guarded
+# by status='active' to prevent duplicate payouts.
+_crash_worker_task = None
+
+async def _crash_background_worker():
+    while True:
+        try:
+            now = time.time()
+            async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+                await ensure_crash_schema(con)
+                await con.commit()
+                await con.execute('BEGIN IMMEDIATE')
+                await _crash_advance(con, now)
+                await con.commit()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f'[JAKONI_CRASH_WORKER] error={type(exc).__name__}: {exc}')
+        await asyncio.sleep(0.10)
+
+@app.on_event('startup')
+async def start_crash_background_worker():
+    global _crash_worker_task
+    if _crash_worker_task is None or _crash_worker_task.done():
+        _crash_worker_task = asyncio.create_task(_crash_background_worker(), name='jakoni-crash-settlement')
+
+@app.on_event('shutdown')
+async def stop_crash_background_worker():
+    global _crash_worker_task
+    if _crash_worker_task is not None:
+        _crash_worker_task.cancel()
+        try:
+            await _crash_worker_task
+        except asyncio.CancelledError:
+            pass
+        _crash_worker_task = None
+
+
 @app.get('/api/crash/state')
 async def crash_state(user=Depends(authorized_user)):
     uid = int(user['id'])
@@ -7661,11 +7748,15 @@ async def crash_state(user=Depends(authorized_user)):
             'payout_item_value_cents':int(bet[13] or 0),
             'auto_cashout_multiplier':float(bet[14] or 0),
         }
+    # Never disclose the committed crash point or its derived duration while
+    # the round is live. Both values allow a client to predict the exact end.
+    public_crash_at = rd['crash_at'] if rd['status'] == 'crashed' else None
+    public_crash_duration = rd['duration'] if rd['status'] == 'crashed' else None
     return {
         'round': {
             'id':rd['id'], 'status':rd['status'], 'betting_until':rd['betting_until'],
-            'started_at':rd['started_at'], 'crash_at':rd['crash_at'],
-            'crash_duration':rd['duration'], 'multiplier':rd['multiplier'],
+            'started_at':rd['started_at'], 'crash_at':public_crash_at,
+            'crash_duration':public_crash_duration, 'multiplier':rd['multiplier'],
             'server_time':rd['server_time'],
             'betting_seconds':max(0, round(rd['betting_until']-now, 1)) if rd['status']=='betting' else 0,
             'players':int(count_row[0] or 0), 'total_stake_cents':int(count_row[1] or 0),
