@@ -11,6 +11,7 @@ import secrets
 import random
 import base64
 import mimetypes
+import codecs
 import asyncio
 import aiohttp
 from collections import OrderedDict
@@ -21,7 +22,7 @@ from decimal import Decimal
 
 import aiosqlite
 from fastapi import FastAPI, Header, HTTPException, Depends
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, RedirectResponse
 from pydantic import BaseModel
 
 
@@ -71,11 +72,12 @@ async def image_route_diagnostics(request, call_next):
 
 WEB_DIR.mkdir(parents=True, exist_ok=True)
 
-# Локальная база изображений предметов. Найденные изображения сохраняются
-# в webapp/skins и далее отдаются самим приложением, а не с чужого CDN.
+# Постоянный файловый кэш изображений. При наличии Railway Volume он хранится
+# в отдельном каталоге Volume, а не внутри исходников webapp.
 _VOLUME_MOUNT_PATH = os.getenv('RAILWAY_VOLUME_MOUNT_PATH', '').strip()
 SKIN_IMAGE_DIR = (Path(_VOLUME_MOUNT_PATH).expanduser() / 'jakoni_skin_images') if _VOLUME_MOUNT_PATH else (WEB_DIR / 'skins')
 SKIN_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+SKIN_CATALOG_INDEX_PATH = (Path(_VOLUME_MOUNT_PATH).expanduser() / 'jakoni_skin_catalog_index.json') if _VOLUME_MOUNT_PATH else (BASE_DIR / '.jakoni_skin_catalog_index.json')
 
 def _skin_image_file_from_url(url):
     value = str(url or '').strip()
@@ -90,7 +92,6 @@ def _skin_image_file_from_url(url):
 _skin_image_locks = OrderedDict()
 _SKIN_IMAGE_LOCK_LIMIT = 256
 _skin_image_download_semaphore = asyncio.Semaphore(8)
-_skin_image_proxy_semaphore = asyncio.Semaphore(6)
 _last_memory_log_at = 0.0
 
 
@@ -268,33 +269,23 @@ DAILY_FREE_CASE = {'id': 'daily_free',
 
 STEAM_APP_ID = 730
 IMAGE_CACHE_TTL = 12 * 60 * 60
+IMAGE_CATALOG_FAILURE_RETRY = 5 * 60
 
-# Public CS2 artwork feeds. These are used ONLY to resolve images; the test
-# bot's fixed LIS-SKINS names, prices and ordering remain untouched.
-STEAM_CATALOG_URL = (
-    'https://raw.githubusercontent.com/ByMykel/CSGO-API/'
-    'main/public/api/en/skins_not_grouped.json'
-)
-STEAM_CATALOG_GROUPED_URL = (
-    'https://raw.githubusercontent.com/ByMykel/CSGO-API/'
-    'main/public/api/en/skins.json'
+# One authoritative item-image catalogue: exact Steam market names, including wear
+# and StatTrak/Souvenir variants. The second URL is only a mirror of the same feed.
+SKIN_IMAGE_FEED_URLS = (
+    'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/skins_not_grouped.json',
+    'https://cdn.jsdelivr.net/gh/ByMykel/CSGO-API@main/public/api/en/skins_not_grouped.json',
 )
 STEAM_CASE_CATALOG_URL = (
     'https://raw.githubusercontent.com/ByMykel/CSGO-API/'
     'main/public/api/en/crates.json'
-)
-STEAM_CATALOG_FALLBACK_URL = (
-    'https://raw.githubusercontent.com/ByMykel/CSGO-API/'
-    'main/public/api/en/all.json'
 )
 
 
 _catalog_lock = asyncio.Lock()
 _catalog_loaded_at = 0
 _catalog_images = {}
-# Keep the in-process image index bounded; the durable SQLite/local-file cache
-# remains the source of truth for images outside this hot lookup set.
-_CATALOG_IMAGE_MAP_LIMIT = 50000
 _case_images = {}
 # Кэш изображений кейсов: обязательно объявляем до первого запроса /api/cases.
 _case_catalog_loaded_at = 0
@@ -635,26 +626,125 @@ def pick_item(case, previous_name=None, exclude_names=None, force_name=None):
     }
 
 
-async def load_image_catalog(force=False):
-    """Build one canonical Steam market-name -> image URL index.
+async def _iter_json_array_objects(response):
+    """Incrementally decode a top-level JSON array without retaining the 34 MB feed."""
+    decoder = json.JSONDecoder()
+    buffer = ''
+    utf8_decoder = codecs.getincrementaldecoder('utf-8')('strict')
+    position = 0
+    started = False
+    async for chunk in response.content.iter_chunked(256 * 1024):
+        buffer += utf8_decoder.decode(chunk)
+        while True:
+            while position < len(buffer) and (buffer[position].isspace() or buffer[position] == ','):
+                position += 1
+            if not started:
+                if position >= len(buffer):
+                    break
+                if buffer[position] != '[':
+                    raise ValueError('CS2 image feed is not a JSON array')
+                position += 1
+                started = True
+                continue
+            if position >= len(buffer):
+                break
+            if buffer[position] == ']':
+                return
+            try:
+                item, next_position = decoder.raw_decode(buffer, position)
+            except json.JSONDecodeError:
+                break
+            position = next_position
+            yield item
+        if position:
+            buffer = buffer[position:]
+            position = 0
+    buffer += utf8_decoder.decode(b'', final=True)
+    # Parse a final object if the response ended immediately after its bytes.
+    tail = buffer[position:].strip()
+    if tail and tail not in (']', '[]'):
+        if tail.endswith(','):
+            tail = tail[:-1]
+        if tail.startswith('['):
+            tail = tail[1:].strip()
+        if tail.endswith(']'):
+            tail = tail[:-1].strip()
+        if tail:
+            try:
+                yield json.loads(tail)
+            except Exception:
+                raise ValueError('Truncated JSON in CS2 image feed')
 
-    Primary source mirrors the proven legacy implementation: skins_not_grouped.json,
-    where each row represents an individual item/finish and carries its own image.
-    Grouped feeds are only fallback sources for entries absent from the exact feed.
-    Prices and item catalogue rows are never modified here.
+
+async def load_image_catalog(force=False):
+    """Load one exact-name image index and persist its compact form on Railway Volume.
+
+    Source of truth is ByMykel's ungrouped CS2 feed: one row per market listing
+    variant. LIS-SKINS export images already stored in upgrade_catalog are used
+    only as a secondary source for names absent from that canonical feed.
+    No fuzzy name matching and no per-skin Steam search are performed.
     """
     global _catalog_loaded_at, _catalog_images
     now = time.time()
-    if not force and _catalog_images and now - _catalog_loaded_at < IMAGE_CACHE_TTL:
+    if not force and _catalog_loaded_at and now - _catalog_loaded_at < (IMAGE_CACHE_TTL if _catalog_images else IMAGE_CATALOG_FAILURE_RETRY):
         return _catalog_images
 
     async with _catalog_lock:
         now = time.time()
-        if not force and _catalog_images and now - _catalog_loaded_at < IMAGE_CACHE_TTL:
+        if not force and _catalog_loaded_at and now - _catalog_loaded_at < (IMAGE_CACHE_TTL if _catalog_images else IMAGE_CATALOG_FAILURE_RETRY):
             return _catalog_images
 
+        # A compact index on the persistent Volume avoids downloading/parsing the
+        # large source file after every Railway restart.
+        try:
+            if not force and SKIN_CATALOG_INDEX_PATH.is_file():
+                age = now - SKIN_CATALOG_INDEX_PATH.stat().st_mtime
+                if age < IMAGE_CACHE_TTL:
+                    with SKIN_CATALOG_INDEX_PATH.open('r', encoding='utf-8') as fp:
+                        cached = json.load(fp)
+                    if isinstance(cached, dict) and len(cached) > 1000:
+                        _catalog_images = {str(k): str(v) for k, v in cached.items() if isinstance(k, str) and isinstance(v, str) and v}
+                        _catalog_loaded_at = now
+                        print(f'[JAKONI_SKIN_CATALOG_CACHE] loaded={len(_catalog_images)} age_seconds={int(age)} path={SKIN_CATALOG_INDEX_PATH}')
+                        return _catalog_images
+        except Exception as exc:
+            print(f'[JAKONI_SKIN_CATALOG_CACHE_INVALID] {type(exc).__name__}: {exc}')
+
         images = {}
-        # Existing local image paths from the canonical catalogue have priority.
+        feed_rows = 0
+        exact_images = 0
+        timeout = aiohttp.ClientTimeout(total=180, connect=15, sock_read=45)
+        headers = {'User-Agent': 'JAKONI-UP/11.0 skin-catalog-sync', 'Accept': 'application/json'}
+        last_error = ''
+        for feed_url in SKIN_IMAGE_FEED_URLS:
+            try:
+                async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+                    async with session.get(feed_url) as response:
+                        if response.status != 200:
+                            last_error = f'HTTP {response.status} from {feed_url}'
+                            continue
+                        async for item in _iter_json_array_objects(response):
+                            if not isinstance(item, dict):
+                                continue
+                            feed_rows += 1
+                            market_name = str(item.get('market_hash_name') or '').strip()
+                            image_url = str(item.get('image') or '').strip()
+                            if not market_name or not image_url.startswith('https://'):
+                                continue
+                            key = normalize_skin_image_name(market_name)
+                            if key and key not in images:
+                                images[key] = image_url
+                                exact_images += 1
+                if exact_images:
+                    break
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                last_error = f'{type(exc).__name__}: {exc}'
+                print(f'[JAKONI_SKIN_FEED_ERROR] source={feed_url} error={last_error}')
+
+        # LIS-SKINS export images already saved in upgrade_catalog are secondary
+        # exact-name entries. They are still useful if the public CS2 feed is down.
         try:
             async with aiosqlite.connect(DB_PATH, timeout=20) as con:
                 cur = await con.execute("""
@@ -662,112 +752,34 @@ async def load_image_catalog(force=False):
                     FROM upgrade_catalog
                     WHERE TRIM(COALESCE(image_url,''))<>''
                 """)
-                stale_rows = []
                 async for market_name, display_name, image_url in cur:
-                    image = str(image_url or '').strip()
-                    if not image:
+                    value = str(image_url or '').strip()
+                    if not value.startswith('https://'):
                         continue
-                    if image.startswith('/static/skins/'):
-                        local_file = _skin_image_file_from_url(image)
-                        if not local_file or not local_file.is_file() or local_file.stat().st_size <= 256:
-                            stale_rows.append(str(market_name or ''))
-                            continue
-                    elif not image.startswith(('https://', 'http://', '/static/')):
-                        continue
-                    for item_name in (market_name, display_name):
-                        key = normalize_skin_image_name(item_name)
+                    for candidate in (market_name, display_name):
+                        key = normalize_skin_image_name(candidate)
                         if key:
-                            if image.startswith('/static/'):
-                                images[key] = image
-                            else:
-                                images.setdefault(key, image)
-                if stale_rows:
-                    await con.executemany(
-                        "UPDATE upgrade_catalog SET image_url='' WHERE market_hash_name=? AND image_url LIKE '/static/skins/%'",
-                        [(name,) for name in stale_rows if name]
-                    )
-                    await con.commit()
-                    print(f'[JAKONI_IMAGE_STALE_CACHE_CLEARED] rows={len(stale_rows)}')
+                            images.setdefault(key, value)
         except Exception as exc:
-            print(f'[JAKONI_IMAGE_CATALOG_DB] {type(exc).__name__}: {exc}')
+            print(f'[JAKONI_LIS_IMAGE_INDEX] {type(exc).__name__}: {exc}')
 
-        timeout = aiohttp.ClientTimeout(total=45, connect=10, sock_read=30)
-        headers = {'User-Agent': 'Mozilla/5.0 JAKONI-UP/legacy-image-loader'}
-        exact_count = 0
-        grouped_count = 0
-        try:
-            async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-                # Legacy working path: exact, ungrouped Steam item records first.
-                exact_feed_mirror = 'https://cdn.jsdelivr.net/gh/ByMykel/CSGO-API@main/public/api/en/skins_not_grouped.json'
-                for catalog_url in (exact_feed_mirror, STEAM_CATALOG_URL, STEAM_CATALOG_GROUPED_URL, STEAM_CATALOG_FALLBACK_URL):
-                    try:
-                        async with session.get(catalog_url) as resp:
-                            if resp.status != 200:
-                                print(f'[JAKONI_IMAGE_FEED_HTTP] status={resp.status} url={catalog_url}')
-                                continue
-                            data = await resp.json(content_type=None)
-                    except Exception as exc:
-                        print(f'[JAKONI_IMAGE_FEED_ERROR] url={catalog_url} error={type(exc).__name__}: {exc}')
-                        continue
+        if not images:
+            _catalog_images = {}
+            _catalog_loaded_at = time.time()
+            print(f'[JAKONI_SKIN_FEED_EMPTY] rows={feed_rows} error={last_error or "no valid image rows"}; retry_in={IMAGE_CATALOG_FAILURE_RETRY}s')
+        else:
+            try:
+                SKIN_CATALOG_INDEX_PATH.parent.mkdir(parents=True, exist_ok=True)
+                tmp_path = SKIN_CATALOG_INDEX_PATH.with_suffix('.tmp')
+                with tmp_path.open('w', encoding='utf-8') as fp:
+                    json.dump(images, fp, ensure_ascii=False, separators=(',', ':'))
+                tmp_path.replace(SKIN_CATALOG_INDEX_PATH)
+            except Exception as exc:
+                print(f'[JAKONI_SKIN_CATALOG_CACHE_WRITE] {type(exc).__name__}: {exc}')
 
-                    if isinstance(data, list):
-                        rows = data
-                    elif isinstance(data, dict):
-                        # Support the old direct dictionary shape and common wrapped feeds.
-                        rows = data.get('data') or data.get('items') or data.get('skins') or data.get('results')
-                        if not isinstance(rows, (list, dict)):
-                            rows = data
-                        rows = rows.values() if isinstance(rows, dict) else rows
-                    else:
-                        continue
-
-                    is_exact_feed = 'skins_not_grouped.json' in catalog_url
-                    source_rows = 0
-                    for item in rows:
-                        if not isinstance(item, dict):
-                            continue
-                        source_rows += 1
-                        # Keep original market hash name byte-for-byte apart from whitespace.
-                        item_name = str(item.get('market_hash_name') or item.get('name') or '').strip()
-                        item_image = str(item.get('image') or item.get('image_url') or item.get('thumbnail') or '').strip()
-                        if item_name and item_image.startswith(('https://', 'http://', '/static/')):
-                            key = normalize_skin_image_name(item_name)
-                            if key and (key in images or len(images) < 50000):
-                                images.setdefault(key, item_image)
-                                if is_exact_feed:
-                                    exact_count += 1
-                                else:
-                                    grouped_count += 1
-
-                        # Grouped records may contain wear-specific images; use only the
-                        # explicit image supplied for that wear, never borrow another wear.
-                        if not is_exact_feed:
-                            wears = item.get('wears') or []
-                            if isinstance(wears, list):
-                                for wear in wears:
-                                    if not isinstance(wear, dict):
-                                        continue
-                                    wear_name = str(wear.get('market_hash_name') or wear.get('name') or '').strip()
-                                    wear_image = str(wear.get('image') or wear.get('image_url') or '').strip()
-                                    if not wear_name or not wear_image.startswith(('https://', 'http://', '/static/')):
-                                        continue
-                                    if '(' not in wear_name and item_name:
-                                        wear_name = f'{item_name} ({wear_name})'
-                                    key = normalize_skin_image_name(wear_name)
-                                    if key and (key in images or len(images) < 50000):
-                                        images.setdefault(key, wear_image)
-                                        grouped_count += 1
-                    print(f'[JAKONI_IMAGE_FEED_LOADED] exact={int(is_exact_feed)} rows={source_rows} exact_images={exact_count} grouped_images={grouped_count} keys={len(images)}')
-                    del data, rows
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            print(f'[JAKONI_IMAGE_CATALOG_ERROR] {type(exc).__name__}: {exc}')
-
-        if images:
             _catalog_images = images
             _catalog_loaded_at = time.time()
-        print(f'[JAKONI_IMAGE_CATALOG_READY] keys={len(_catalog_images)} exact_images={exact_count} grouped_images={grouped_count} cap=50000')
+            print(f'[JAKONI_SKIN_CATALOG_READY] feed_rows={feed_rows} exact_images={exact_images} total_keys={len(images)} index={SKIN_CATALOG_INDEX_PATH} volume={bool(_VOLUME_MOUNT_PATH)}')
         return _catalog_images
 
 
@@ -825,7 +837,7 @@ async def get_case_image(case_name):
             hash_name = f'{alias}'
             timeout = aiohttp.ClientTimeout(total=12)
             async with aiohttp.ClientSession(timeout=timeout, headers={'User-Agent': 'Mozilla/5.0'}) as session:
-                image = await fetch_steam_image(session, hash_name)
+                image = await fetch_steam_case_image(session, hash_name)
             if image:
                 return await cache_skin_image(image, alias)
         except Exception:
@@ -833,7 +845,7 @@ async def get_case_image(case_name):
     return ''
 
 
-async def fetch_steam_image(session, hash_name, app_id=STEAM_APP_ID):
+async def fetch_steam_case_image(session, hash_name, app_id=STEAM_APP_ID):
     # Сначала используем публичный Steam Market search/render API.
     # Он возвращает icon_url даже тогда, когда HTML карточки не содержит og:image.
     try:
@@ -897,14 +909,15 @@ async def fetch_steam_image(session, hash_name, app_id=STEAM_APP_ID):
 
 
 async def get_catalog_image(hash_name):
-    """Resolve one exact Steam item name using the legacy feed -> local cache -> Steam chain."""
+    """Resolve one exact market_hash_name through the unified catalog and Volume cache."""
     raw_name = re.sub(r'\s+', ' ', str(hash_name or '').strip())
     if not raw_name:
         return ''
 
-    # Exact canonical catalogue row first. Never substitute StatTrak/Souvenir or wear.
+    # Existing local cache is trusted only if the physical file is present on
+    # the configured image directory (normally the Railway Volume).
     try:
-        async with aiosqlite.connect(DB_PATH, timeout=20) as con:
+        async with aiosqlite.connect(DB_PATH, timeout=15) as con:
             cur = await con.execute(
                 'SELECT image_url FROM upgrade_catalog WHERE market_hash_name=? LIMIT 1',
                 (raw_name,)
@@ -915,59 +928,36 @@ async def get_catalog_image(hash_name):
             local_path = _skin_image_file_from_url(stored)
             if local_path and local_path.is_file() and local_path.stat().st_size > 256:
                 return stored
-            async with aiosqlite.connect(DB_PATH, timeout=20) as con:
-                await con.execute("UPDATE upgrade_catalog SET image_url='' WHERE market_hash_name=? AND image_url=?", (raw_name, stored))
-                await con.commit()
-            print(f'[JAKONI_IMAGE_STALE_DB_PATH] name={raw_name[:100]}')
         elif stored.startswith('/static/'):
             local_path = (WEB_DIR / stored.removeprefix('/static/')).resolve()
             if local_path.is_relative_to(WEB_DIR.resolve()) and local_path.is_file() and local_path.stat().st_size > 256:
                 return stored
-        elif stored.startswith(('https://', 'http://')):
+        elif stored.startswith('https://'):
             local = await cache_skin_image(stored, raw_name)
             if local.startswith('/static/'):
                 return local
     except Exception as exc:
-        print(f'[JAKONI_IMAGE_EXACT_DB] name={raw_name[:100]} error={type(exc).__name__}')
+        print(f'[JAKONI_IMAGE_DB_LOOKUP] name={raw_name[:90]} error={type(exc).__name__}')
 
     images = await load_image_catalog()
     image_url = images.get(normalize_skin_image_name(raw_name), '')
-    if image_url:
-        local = await cache_skin_image(image_url, raw_name)
-        if local.startswith('/static/'):
-            try:
-                async with aiosqlite.connect(DB_PATH, timeout=20) as con:
-                    await con.execute('UPDATE upgrade_catalog SET image_url=? WHERE market_hash_name=?', (local, raw_name))
-                    await con.commit()
-            except Exception:
-                pass
-            return local
-        if local.startswith(('https://', 'http://')):
-            image_url = local
+    if not image_url:
+        print(f'[JAKONI_IMAGE_NOT_FOUND] name={raw_name!r} normalized={normalize_skin_image_name(raw_name)!r} catalog_keys={len(images)}')
+        return ''
 
-    # Final fallback follows the legacy Steam lookup, but accepts exact hash-name matches only.
-    try:
-        timeout = aiohttp.ClientTimeout(total=14, connect=5, sock_read=9)
-        async with aiohttp.ClientSession(timeout=timeout, headers={'User-Agent': 'Mozilla/5.0 JAKONI-UP/legacy-image-loader'}) as session:
-            steam_url = await fetch_steam_image(session, raw_name)
-        if steam_url:
-            local = await cache_skin_image(steam_url, raw_name)
-            if local.startswith('/static/'):
-                try:
-                    async with aiosqlite.connect(DB_PATH, timeout=20) as con:
-                        await con.execute('UPDATE upgrade_catalog SET image_url=? WHERE market_hash_name=?', (local, raw_name))
-                        await con.commit()
-                except Exception:
-                    pass
-                return local
-            return local or steam_url
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        print(f'[JAKONI_IMAGE_STEAM_FALLBACK] name={raw_name[:100]} error={type(exc).__name__}')
-
-    print(f'[JAKONI_IMAGE_NOT_FOUND] requested={raw_name!r} exact_feed_key={normalize_skin_image_name(raw_name)!r}')
-    return image_url or ''
+    local = await cache_skin_image(image_url, raw_name)
+    resolved = local or image_url
+    if resolved.startswith('/static/'):
+        try:
+            async with aiosqlite.connect(DB_PATH, timeout=15) as con:
+                await con.execute(
+                    'UPDATE upgrade_catalog SET image_url=? WHERE market_hash_name=?',
+                    (resolved, raw_name)
+                )
+                await con.commit()
+        except Exception:
+            pass
+    return resolved
 
 
 # =========================================================
@@ -1080,7 +1070,7 @@ async def authorized_user(
 @app.on_event('startup')
 async def startup():
     WEB_DIR.mkdir(parents=True, exist_ok=True)
-    print(f'[JAKONI_STORAGE] db_path={Path(DB_PATH).expanduser().resolve()} volume_mount={_VOLUME_MOUNT_PATH or "<not-set>"} skin_image_dir={SKIN_IMAGE_DIR.resolve()} writable={os.access(SKIN_IMAGE_DIR, os.W_OK)}')
+    print(f'[JAKONI_STORAGE] db_path={Path(DB_PATH).expanduser().resolve()} volume_mount={_VOLUME_MOUNT_PATH or "<not-set>"} skin_image_dir={SKIN_IMAGE_DIR.resolve()} skin_index={SKIN_CATALOG_INDEX_PATH.resolve()} writable={os.access(SKIN_IMAGE_DIR, os.W_OK)}')
 
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         # WAL lets balance/profile reads continue while background catalogue,
@@ -1088,8 +1078,6 @@ async def startup():
         await con.execute('PRAGMA journal_mode=WAL')
         await con.execute('PRAGMA synchronous=NORMAL')
         await con.execute('PRAGMA busy_timeout=5000')
-        # The old SQLite BLOB image cache is obsolete; images now use one bounded filesystem cache.
-        await con.execute('DROP TABLE IF EXISTS skin_image_cache')
 
         # Не удаляем game_sessions при перезапуске: прогресс игроков должен сохраняться.
 
@@ -2767,7 +2755,7 @@ async def cancel_market_listing(listing_id:int,user=Depends(authorized_user)):
 @app.get('/api/skin-image')
 @app.get('/api/skin-image/')
 async def skin_image_proxy(name: str):
-    """Single image route: exact catalogue name -> shared feed -> local cache -> exact Steam."""
+    """Single image route: exact market name -> catalog -> persistent local cache."""
     requested_name = re.sub(r'\s+', ' ', str(name or '').strip())
     if not requested_name:
         raise HTTPException(400, 'Не указано название предмета')
@@ -2837,7 +2825,7 @@ async def cases(user=Depends(authorized_user)):
         try:
             timeout = aiohttp.ClientTimeout(total=10)
             async with aiohttp.ClientSession(timeout=timeout) as session:
-                image = await fetch_steam_image(session, key)
+                image = await fetch_steam_case_image(session, key)
             if image:
                 image = await cache_skin_image(image, key)
                 _case_images[key] = image
