@@ -277,6 +277,8 @@ SKIN_IMAGE_FEED_URLS = (
     'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/skins_not_grouped.json',
     'https://cdn.jsdelivr.net/gh/ByMykel/CSGO-API@main/public/api/en/skins_not_grouped.json',
 )
+# Stickers are a separate official dataset; they are not included in skins_not_grouped.json.
+STICKER_IMAGE_FEED_URL = 'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/stickers.json'
 STEAM_CASE_CATALOG_URL = (
     'https://raw.githubusercontent.com/ByMykel/CSGO-API/'
     'main/public/api/en/crates.json'
@@ -286,6 +288,9 @@ STEAM_CASE_CATALOG_URL = (
 _catalog_lock = asyncio.Lock()
 _catalog_loaded_at = 0
 _catalog_images = {}
+_sticker_catalog_images = {}
+_sticker_catalog_loaded_at = 0.0
+_sticker_catalog_lock = asyncio.Lock()
 _catalog_last_missing_refresh = 0.0
 _case_images = {}
 # Кэш изображений кейсов: обязательно объявляем до первого запроса /api/cases.
@@ -786,6 +791,47 @@ async def load_image_catalog(force=False):
         return _catalog_images
 
 
+async def load_sticker_image_catalog(force=False):
+    """Load exact sticker market names and artwork from ByMykel's sticker feed."""
+    global _sticker_catalog_images, _sticker_catalog_loaded_at
+    now = time.time()
+    if not force and _sticker_catalog_images and now - _sticker_catalog_loaded_at < IMAGE_CACHE_TTL:
+        return _sticker_catalog_images
+    async with _sticker_catalog_lock:
+        now = time.time()
+        if not force and _sticker_catalog_images and now - _sticker_catalog_loaded_at < IMAGE_CACHE_TTL:
+            return _sticker_catalog_images
+        images = {}
+        timeout = aiohttp.ClientTimeout(total=150, connect=15, sock_read=45)
+        headers = {'User-Agent': 'JAKONI-UP/19.0 sticker-image-sync', 'Accept': 'application/json'}
+        try:
+            async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+                async with session.get(STICKER_IMAGE_FEED_URL) as response:
+                    if response.status != 200:
+                        raise RuntimeError(f'HTTP {response.status}')
+                    async for item in _iter_json_array_objects(response):
+                        if not isinstance(item, dict):
+                            continue
+                        image = str(item.get('image') or '').strip()
+                        if not image.startswith('https://'):
+                            continue
+                        # market_hash_name is the exact Steam listing name; name is
+                        # retained as a secondary exact key for game-data variants.
+                        for candidate in (item.get('market_hash_name'), item.get('name')):
+                            key = normalize_skin_image_name(candidate)
+                            if key:
+                                images.setdefault(key, image)
+            if images:
+                _sticker_catalog_images = images
+                _sticker_catalog_loaded_at = time.time()
+                print(f'[JAKONI_STICKER_CATALOG_READY] exact_images={len(images)}')
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f'[JAKONI_STICKER_CATALOG_ERROR] {type(exc).__name__}: {exc}')
+        return _sticker_catalog_images
+
+
 async def load_case_image_catalog(force=False):
     global _case_catalog_loaded_at
     global _case_catalog_images
@@ -964,6 +1010,17 @@ async def get_catalog_image(hash_name):
     images = await load_image_catalog()
     image_key = normalize_skin_image_name(raw_name)
     image_url = images.get(image_key, '')
+
+    # Sticker art lives in stickers.json, not skins_not_grouped.json. Load this
+    # feed only for sticker requests so ordinary skin requests stay lightweight.
+    if not image_url and raw_name.casefold().startswith('sticker |'):
+        sticker_images = await load_sticker_image_catalog()
+        image_url = sticker_images.get(image_key, '')
+        if not image_url and sticker_images and time.time() - _sticker_catalog_loaded_at > 1800:
+            sticker_images = await load_sticker_image_catalog(force=True)
+            image_url = sticker_images.get(image_key, '')
+        if image_url:
+            _catalog_images[image_key] = image_url
 
     # A cached catalogue can be valid but incomplete after an upstream feed
     # update. Refresh it once per process window when a requested exact item is
