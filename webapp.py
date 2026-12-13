@@ -2276,7 +2276,6 @@ async def _finish_battle(con, battle_id):
     if not case:
         raise HTTPException(400, 'Кейс батла больше не существует')
 
-    image_map = await load_image_catalog()
     results = []
     for uid, name, stake, is_bot in players:
         drops = []
@@ -2284,11 +2283,12 @@ async def _finish_battle(con, battle_id):
         for _ in range(int(b[4])):
             drop = pick_item(case)
             value = int(drop.get('value', 0))
-            image = image_map.get(normalize_item_name(drop['name']), '')
+            exact_hash = market_hash_name(drop['name'], drop.get('kind', ''))
+            image = await get_catalog_image(exact_hash)
             if not image:
-                image = await get_catalog_image(drop['name'])
+                image = '/api/skin-image?name=' + quote(exact_hash, safe='')
             item = {'name': drop['name'], 'kind': drop.get('kind', ''),
-                    'value_cents': value, 'image_url': image or ''}
+                    'market_hash_name': exact_hash, 'value_cents': value, 'image_url': image}
             score += value
             drops.append(item)
         results.append({'user_id': int(uid), 'name': name or ('JAKONI BOT' if is_bot else 'Игрок'),
@@ -2388,11 +2388,13 @@ async def get_battle_room(battle_id:int,user=Depends(authorized_user)):
             FROM battle_players WHERE battle_id=? ORDER BY joined_at,id""",(battle_id,))
         rows=await cur.fetchall()
     case=_battle_case(b[2]) or {}
-    image_map = await load_image_catalog()
     case_items = []
     for case_item in (case.get('items') or []):
         item_name = str(case_item[0])
-        case_items.append({'name': item_name, 'image_url': image_map.get(normalize_item_name(item_name), '')})
+        item_kind = str(case_item[1] or '')
+        exact_hash = market_hash_name(item_name, item_kind)
+        case_items.append({'name': item_name, 'market_hash_name': exact_hash,
+                           'image_url': '/api/skin-image?name=' + quote(exact_hash, safe='')})
     players=[]
     for row in rows:
         try: items=json.loads(row[4] or '[]')
@@ -2886,24 +2888,22 @@ async def case_detail(
     # call Steam/Market.CSGO here: the case page must render even when an
     # external market is slow or unavailable.
     records = []
-    free_display_names = {}
-    free_images = {}
-    if case['id'] in ('promo_free', 'daily_free'):
-        names = [str(item[0]) for item in case['items']]
-        for market_name in names:
-            cached = _FREE_CASE_META.get(market_name) or {}
-            if cached.get('display_name'):
-                free_display_names[market_name] = cached['display_name']
-            if cached.get('image_url'):
-                free_images[market_name] = cached['image_url']
     for item in case['items']:
         name = str(item[0])
+        kind = str(item[1] or '')
+        exact_hash = market_hash_name(name, kind)
+        display_name = name
+        if case['id'] in ('promo_free', 'daily_free'):
+            cached_meta = _FREE_CASE_META.get(name) or {}
+            display_name = str(cached_meta.get('display_name') or re.sub(
+                r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$',
+                '', name, flags=re.IGNORECASE))
         records.append({
             'name': name,
-            # The actual catalogue display name is used; the exact market hash stays attached for image lookup.
-            'display_name': (free_display_names.get(name) or re.sub(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', name, flags=re.IGNORECASE)
-                             if case['id'] in ('promo_free', 'daily_free') else name),
-            'image_url': (free_images.get(name) or '/api/skin-image?name=' + quote(name, safe='')),
+            'market_hash_name': exact_hash,
+            'display_name': display_name,
+            # All case items use the same exact-name resolver as upgrades/inventory.
+            'image_url': '/api/skin-image?name=' + quote(exact_hash, safe=''),
             'price_cents': fallback_value(item),
             'price_text': 'LIS-SKINS fixed RUB v6',
             'price_source': 'lis_skins_fixed_rub'
@@ -3004,9 +3004,9 @@ async def open_case(
         value = int(drop['value'])
         price_source = 'lis_skins_case_snapshot'
         price_text = 'Фиксированная награда кейса'
-        image = await get_catalog_image(hash_name) or await get_catalog_image(drop['name'])
-        if image and not image.startswith('/static/skins/'):
-            image = await cache_skin_image(image, drop['name'])
+        image = await get_catalog_image(hash_name)
+        if not image:
+            image = '/api/skin-image?name=' + quote(hash_name, safe='')
         drops.append({
             'name': drop['name'], 'kind': drop['kind'], 'market_hash_name': hash_name,
             'value_cents': value, 'image_url': image,
@@ -3112,7 +3112,7 @@ async def inventory(user=Depends(authorized_user)):
                 created_at
             FROM user_inventory
             WHERE user_id=? AND status IN ('available','withdraw_requested','withdraw_processing','withdraw_review','trade_accepted')
-            ORDER BY id DESC
+            ORDER BY value_cents DESC, id DESC
             LIMIT 100
             ''',
             (int(user['id']),)
@@ -6264,11 +6264,12 @@ async def referral_race(mode: str = 'weekly', user=Depends(authorized_user)):
             FROM race_participants rp
             JOIN users u ON u.user_id=rp.user_id AND u.is_active=1
             LEFT JOIN app_user_profiles p ON p.user_id=rp.user_id
-            LEFT JOIN users r ON r.referrer_id=rp.user_id AND r.is_active=1 {date_filter}
+            LEFT JOIN users r ON r.referrer_id=rp.user_id AND r.is_active=1
+                AND EXISTS (SELECT 1 FROM app_user_profiles rprof WHERE rprof.user_id=r.user_id AND rprof.last_seen_at>=?) {date_filter}
             GROUP BY rp.user_id,p.display_name,p.username,p.photo_url,rp.extra_referrals,rp.extra_points
             ORDER BY (refs+COALESCE(rp.extra_referrals,0)) DESC,
                      (refs*100+COALESCE(rp.extra_referrals,0)*100+COALESCE(rp.extra_points,0)) DESC,
-                     rp.joined_at ASC LIMIT 50""", date_params)
+                     rp.joined_at ASC LIMIT 50""", (now - 3*86400,) + date_params)
         rows = await cur.fetchall()
         cur = await con.execute('SELECT place,reward_cents,prize_type,skin_name,skin_image_url FROM race_prizes ORDER BY place LIMIT 10')
         prizes = await cur.fetchall()
@@ -7267,9 +7268,13 @@ async def _crash_advance(con, now=None):
 
         if now >= started_at + duration or current_multiplier >= crash_at:
             status = 'crashed'
+            # Persist the deterministic crossing timestamp. The worker may wake
+            # slightly late, but the displayed curve and the result refer to the
+            # same server-defined point in time.
+            crash_time = started_at + max(0.0, duration)
             await con.execute(
                 "UPDATE crash_rounds SET status='crashed',crashed_at=? WHERE id=? AND status='running'",
-                (now, round_id)
+                (crash_time, round_id)
             )
             # A losing skin stake is consumed; no refund or balance credit.
             cur = await con.execute(
@@ -7914,6 +7919,119 @@ async def admin_create_giveaway(payload:dict,user=Depends(authorized_user)):
 
 
 
+@app.get('/api/admin/race/completions')
+async def admin_race_completions(user=Depends(authorized_user)):
+    require_admin(user)
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        await ensure_race_completion_schema(con)
+        cur=await con.execute("SELECT id,started_at,ended_at,winners_json,status,created_at FROM race_completions ORDER BY id DESC LIMIT 10")
+        rows=await cur.fetchall()
+        output=[]
+        for row in rows:
+            try: winners=json.loads(row[3] or '[]')
+            except Exception: winners=[]
+            cur2=await con.execute("SELECT place,user_id,action,reason,decided_at,telegram_sent FROM race_completion_decisions WHERE completion_id=? ORDER BY place",(int(row[0]),))
+            decisions=[{'place':int(x[0]),'user_id':int(x[1]),'action':x[2],'reason':x[3],'decided_at':float(x[4]),'telegram_sent':bool(x[5])} for x in await cur2.fetchall()]
+            decided={x['place']:x for x in decisions}
+            for w in winners: w['decision']=decided.get(int(w.get('place',0)))
+            output.append({'id':int(row[0]),'started_at':float(row[1]),'ended_at':float(row[2]),'status':row[4],'winners':winners})
+    return {'completions':output}
+
+
+@app.post('/api/admin/race/completions/{completion_id}/decision')
+async def admin_race_completion_decision(completion_id:int,payload:dict,user=Depends(authorized_user)):
+    require_admin(user)
+    place=int(payload.get('place',0) or 0)
+    action=str(payload.get('action','')).lower().strip()
+    reason=str(payload.get('reason','')).strip()[:500]
+    if not 1<=place<=10 or action not in ('award','cancel'):
+        raise HTTPException(400,'Некорректное решение по призу')
+    if not reason:
+        raise HTTPException(400,'Укажи причину решения — она будет отправлена пользователю')
+    now=time.time(); uid=0; winner=None; message=''
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await ensure_race_completion_schema(con)
+        await con.execute('BEGIN IMMEDIATE')
+        cur=await con.execute('SELECT winners_json,status FROM race_completions WHERE id=?',(completion_id,))
+        comp=await cur.fetchone()
+        if not comp:
+            await con.rollback(); raise HTTPException(404,'Завершённая гонка не найдена')
+        try: winners=json.loads(comp[0] or '[]')
+        except Exception: winners=[]
+        winner=next((w for w in winners if int(w.get('place',0))==place),None)
+        if not winner:
+            await con.rollback(); raise HTTPException(404,'Победитель этого места не найден')
+        uid=int(winner['user_id'])
+        cur=await con.execute('SELECT 1 FROM race_completion_decisions WHERE completion_id=? AND place=?',(completion_id,place))
+        if await cur.fetchone():
+            await con.rollback(); raise HTTPException(409,'Решение по этому призу уже принято')
+        if action=='award':
+            if winner.get('prize_type')=='skin' and winner.get('skin_name'):
+                cur=await con.execute('SELECT image_url,price_cents FROM upgrade_catalog WHERE market_hash_name=? OR display_name=? LIMIT 1',(winner['skin_name'],winner['skin_name']))
+                item=await cur.fetchone()
+                image=str((item[0] if item else '') or winner.get('skin_image_url') or '')
+                value=int((item[1] if item else 0) or winner.get('reward_cents') or 0)
+                await con.execute("INSERT INTO user_inventory(user_id,item_name,item_image,value_cents,status,source) VALUES(?,?,?,?, 'available',?)",(uid,winner['skin_name'],image,value,f'referral_race:{completion_id}:{place}'))
+                prize_text='скин «'+str(winner['skin_name'])+'»'
+            else:
+                amount=int(winner.get('reward_cents') or 0)
+                if amount>0:
+                    cur=await con.execute('UPDATE users SET balance_cents=balance_cents+?,total_earned_cents=total_earned_cents+? WHERE user_id=?',(amount,amount,uid))
+                    if cur.rowcount!=1:
+                        await con.rollback(); raise HTTPException(404,'Пользователь не найден')
+                    await con.execute('INSERT INTO ledger(user_id,amount_cents,reason) VALUES(?,?,?)',(uid,amount,f'Приз реферальной гонки #{completion_id}, место {place}'))
+                prize_text=f'{amount/100:.2f} 🌑'
+            message=f'🏁 Реферальная гонка завершена!\n\nТы занял(а) {place} место. Администратор подтвердил выдачу твоего приза: {prize_text}.\n\nКомментарий: {reason}'
+        else:
+            message=f'🏁 Реферальная гонка завершена.\n\nТы занял(а) {place} место, но выдача приза отменена администратором.\n\nПричина: {reason}'
+        await con.execute('INSERT INTO race_completion_decisions(completion_id,place,user_id,action,reason,decided_at,telegram_sent) VALUES(?,?,?,?,?,?,0)',(completion_id,place,uid,action,reason,now))
+        cur=await con.execute('SELECT COUNT(*) FROM race_completion_decisions WHERE completion_id=?',(completion_id,)); decided=int((await cur.fetchone())[0])
+        if decided>=len(winners): await con.execute("UPDATE race_completions SET status='processed' WHERE id=?",(completion_id,))
+        await con.commit()
+    try:
+        await telegram_bot_api('sendMessage',{'chat_id':uid,'text':message})
+        async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+            await con.execute('UPDATE race_completion_decisions SET telegram_sent=1 WHERE completion_id=? AND place=?',(completion_id,place)); await con.commit()
+    except Exception as exc:
+        print(f'[JAKONI_RACE_DM_FAILED] user={uid} completion={completion_id} place={place} error={type(exc).__name__}')
+    return {'ok':True,'user_id':uid,'action':action}
+
+
+@app.post('/api/admin/race/completions/{completion_id}/retry-notification')
+async def admin_retry_race_notification(completion_id:int,payload:dict,user=Depends(authorized_user)):
+    require_admin(user)
+    place=int(payload.get('place',0) or 0)
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await ensure_race_completion_schema(con)
+        cur=await con.execute("""SELECT w.winners_json,d.user_id,d.action,d.reason,d.telegram_sent
+            FROM race_completions w JOIN race_completion_decisions d ON d.completion_id=w.id
+            WHERE w.id=? AND d.place=?""",(completion_id,place))
+        row=await cur.fetchone()
+        if not row:
+            raise HTTPException(404,'Решение по этому месту не найдено')
+        try: winners=json.loads(row[0] or '[]')
+        except Exception: winners=[]
+        winner=next((x for x in winners if int(x.get('place',0))==place),None)
+        if not winner: raise HTTPException(404,'Победитель не найден')
+        uid=int(row[1]); action=str(row[2]); reason=str(row[3] or '')
+        if bool(row[4]): return {'ok':True,'already_sent':True}
+    if action=='award':
+        prize_text=('скин «'+str(winner.get('skin_name') or 'предмет')+'»'
+                    if winner.get('prize_type')=='skin' and winner.get('skin_name')
+                    else f"{int(winner.get('reward_cents') or 0)/100:.2f} 🌑")
+        message=f'🏁 Реферальная гонка завершена!\n\nТы занял(а) {place} место. Администратор подтвердил выдачу твоего приза: {prize_text}.\n\nКомментарий: {reason}'
+    else:
+        message=f'🏁 Реферальная гонка завершена.\n\nТы занял(а) {place} место, но выдача приза отменена администратором.\n\nПричина: {reason}'
+    try:
+        await telegram_bot_api('sendMessage',{'chat_id':uid,'text':message})
+    except Exception as exc:
+        raise HTTPException(502,'Telegram не принял сообщение: '+type(exc).__name__)
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await con.execute('UPDATE race_completion_decisions SET telegram_sent=1 WHERE completion_id=? AND place=?',(completion_id,place))
+        await con.commit()
+    return {'ok':True,'sent':True}
+
+
 @app.put('/api/admin/race/user')
 async def admin_set_race_user(payload:dict,user=Depends(authorized_user)):
     require_admin(user)
@@ -8332,7 +8450,7 @@ def _build_market_lot_rows(rows, settings, cycle_id, now):
     for slot, (row, premium_only, category) in enumerate(chosen):
         markup = random.randint(int(settings['market_markup_min_pct']), int(settings['market_markup_max_pct']))
         base = int(row[3])
-        price = max(1, int(round(base * (100 + markup) / 100)))
+        price = max(1, int(round(base * (100 + markup) / 100 * 1.20)))  # requested additional +20% bot-market markup
         if premium_only:
             stock = random.randint(int(settings['market_premium_slot_stock_min']), int(settings['market_premium_slot_stock_max']))
         elif category == 'cheap':
@@ -8420,13 +8538,106 @@ async def _market_preview_and_notify(con):
     return pending
 
 
+async def apply_bot_market_price_increase_once(con):
+    """Apply the requested +20% to already-published lots exactly once."""
+    await con.execute("CREATE TABLE IF NOT EXISTS app_local_migrations (migration_key TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
+    cur=await con.execute("SELECT 1 FROM app_local_migrations WHERE migration_key='bot_market_plus_20_percent_v1'")
+    if await cur.fetchone():
+        return False
+    await con.execute("UPDATE app_bot_market_lots SET price_cents=CAST(ROUND(price_cents*1.20) AS INTEGER)")
+    cur=await con.execute("SELECT id,preview_json FROM app_bot_market_state WHERE id=1")
+    state=await cur.fetchone()
+    if state:
+        try:
+            preview=json.loads(state[1] or '[]')
+            for lot in preview:
+                if isinstance(lot,dict) and 'price_cents' in lot:
+                    lot['price_cents']=int(round(int(lot.get('price_cents') or 0)*1.20))
+            await con.execute('UPDATE app_bot_market_state SET preview_json=? WHERE id=1',(json.dumps(preview,ensure_ascii=False),))
+        except Exception as exc:
+            print('[JAKONI_MARKET_PRICE_MIGRATION] preview skipped:',type(exc).__name__)
+    await con.execute("INSERT INTO app_local_migrations(migration_key,applied_at) VALUES('bot_market_plus_20_percent_v1',?)",(time.time(),))
+    print('[JAKONI_MARKET_PRICE] applied additional +20% to existing lots')
+    return True
+
+
+async def ensure_race_completion_schema(con):
+    await con.execute("""CREATE TABLE IF NOT EXISTS race_completions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        started_at REAL NOT NULL,
+        ended_at REAL NOT NULL,
+        winners_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at REAL NOT NULL,
+        UNIQUE(started_at)
+    )""")
+    await con.execute("""CREATE TABLE IF NOT EXISTS race_completion_decisions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        completion_id INTEGER NOT NULL,
+        place INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        action TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        decided_at REAL NOT NULL,
+        telegram_sent INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(completion_id, place)
+    )""")
+
+
+async def finalize_expired_referral_race(con, now=None):
+    """Freeze the final leaderboard exactly once when the seven-day race expires."""
+    now = float(now or time.time())
+    await ensure_race_completion_schema(con)
+    cur = await con.execute('SELECT started_at,ends_at,active FROM race_settings WHERE id=1')
+    cfg = await cur.fetchone()
+    if not cfg or not float(cfg[0] or 0) or not float(cfg[1] or 0) or now < float(cfg[1]):
+        return None
+    started_at, ends_at = float(cfg[0]), float(cfg[1])
+    cur = await con.execute('SELECT id FROM race_completions WHERE started_at=?', (started_at,))
+    if await cur.fetchone():
+        if int(cfg[2] or 0):
+            await con.execute('UPDATE race_settings SET active=0 WHERE id=1')
+        return None
+    cur = await con.execute("""SELECT rp.user_id,
+        COALESCE(NULLIF(p.display_name,''),NULLIF(p.username,''),'Участник'),
+        COALESCE(p.username,''), COUNT(r.user_id) + COALESCE(rp.extra_referrals,0) AS refs,
+        (COUNT(r.user_id)+COALESCE(rp.extra_referrals,0))*100+COALESCE(rp.extra_points,0) AS points
+        FROM race_participants rp
+        JOIN users u ON u.user_id=rp.user_id AND u.is_active=1
+        LEFT JOIN app_user_profiles p ON p.user_id=rp.user_id
+        LEFT JOIN users r ON r.referrer_id=rp.user_id AND r.is_active=1
+          AND EXISTS (SELECT 1 FROM app_user_profiles rprof WHERE rprof.user_id=r.user_id AND rprof.last_seen_at>=?)
+          AND CAST(strftime('%s',r.created_at) AS INTEGER)<=?
+          AND CAST(strftime('%s',r.created_at) AS INTEGER)>=MAX(?,CAST(rp.joined_at AS INTEGER))
+        GROUP BY rp.user_id,p.display_name,p.username,rp.extra_referrals,rp.extra_points
+        ORDER BY refs DESC, points DESC, rp.joined_at ASC LIMIT 10""", (now - 3*86400, int(ends_at), int(started_at)))
+    rows = await cur.fetchall()
+    cur = await con.execute('SELECT place,reward_cents,prize_type,skin_name,skin_image_url FROM race_prizes ORDER BY place')
+    prize_map = {int(r[0]): r for r in await cur.fetchall()}
+    winners=[]
+    for place,row in enumerate(rows,1):
+        prize=prize_map.get(place,(place,0,'coins','',''))
+        winners.append({'place':place,'user_id':int(row[0]),'name':str(row[1] or 'Участник'),
+            'username':str(row[2] or ''),'referrals':int(row[3] or 0),'points':int(row[4] or 0),
+            'reward_cents':int(prize[1] or 0),'prize_type':str(prize[2] or 'coins'),
+            'skin_name':str(prize[3] or ''),'skin_image_url':str(prize[4] or '')})
+    await con.execute('INSERT INTO race_completions(started_at,ended_at,winners_json,status,created_at) VALUES(?,?,?,\'pending\',?)',
+        (started_at, now, json.dumps(winners,ensure_ascii=False), now))
+    await con.execute('UPDATE race_settings SET active=0 WHERE id=1')
+    print(f'[JAKONI_RACE_FINISHED] started_at={started_at} winners={len(winners)}')
+    return winners
+
+
 async def bot_market_worker():
     while True:
         try:
             async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                 await ensure_feature_schema(con)
+                await ensure_race_completion_schema(con)
                 await con.commit()
                 await con.execute('BEGIN IMMEDIATE')
+                await finalize_expired_referral_race(con)
+                await apply_bot_market_price_increase_once(con)
                 await _ensure_bot_market_cycle(con)
                 pending_notifications = await _market_preview_and_notify(con)
                 await con.commit()
@@ -8463,8 +8674,10 @@ async def start_jakoni_feature_workers():
     global _feature_market_task
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_feature_schema(con)
+        await ensure_race_completion_schema(con)
         await con.commit()
         await con.execute('BEGIN IMMEDIATE')
+        await apply_bot_market_price_increase_once(con)
         await _ensure_bot_market_cycle(con)
         await con.commit()
     if _feature_market_task is None or _feature_market_task.done():
