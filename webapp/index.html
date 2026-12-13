@@ -1998,11 +1998,13 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
       <option value="telegram_subscription">Проверка подписки на Telegram-канал</option>
       <option value="telegram_vote">Голос за канал (ссылка + ручная проверка)</option>
       <option value="telegram_boost">Буст канала (автопроверка)</option>
-      <option value="giveaway">Принять участие в розыгрыше (регистрация в JAKONI)</option>
+      <option value="giveaway">Внутренний розыгрыш JAKONI</option>
+      <option value="concu_giveaway">Розыгрыш ConcuBot (код + проверка администратором)</option>
     </select>
     <input class="trade-input" id="adminTaskChannel" placeholder="ID для проверки: @username или -100..." style="display:none">
     <input class="trade-input" id="adminTaskSponsorUrl" placeholder="Ссылка спонсора для кнопки «Подписаться»: https://t.me/..." style="display:none">
     <input class="trade-input" id="adminTaskLink" placeholder="Ссылка для перехода / голосования (https://...)" style="display:block">
+    <input class="trade-input" id="adminConcuCode" placeholder="Индивидуальный код розыгрыша ConcuBot" style="display:none">
     <div id="adminTaskAvatarBox" style="display:block;margin:8px 0">
       <label class="small-label" for="adminTaskAvatar">АВАТАРКА КАНАЛА / ЗАДАНИЯ · PNG/JPG ДО 3 МБ</label>
       <input class="trade-input" id="adminTaskAvatar" type="file" accept="image/png,image/jpeg">
@@ -2012,7 +2014,7 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
     <button class="primary-btn" onclick="adminCreateTask()">ДОБАВИТЬ ЗАДАНИЕ</button>
     <div class="small-label" style="margin-top:16px">УПРАВЛЕНИЕ ЗАДАНИЯМИ</div>
     <div id="adminTaskList" class="admin-task-list"></div>
-    <div class="small-label" style="margin-top:14px">ЗАЯВКИ НА ПРОВЕРКУ ГОЛОСОВ</div><div id="adminTaskSubmissions" class="admin-task-list">Загрузка...</div>
+    <div class="small-label" style="margin-top:14px">ЗАЯВКИ НА ПРОВЕРКУ ЗАДАНИЙ И CONCUBOT</div><div id="adminTaskSubmissions" class="admin-task-list">Загрузка...</div>
     <hr style="border:0;border-top:1px solid var(--border);margin:16px 0">
     <hr style="border:0;border-top:1px solid var(--border);margin:16px 0">
     <h3 style="margin:0 0 10px">🎟️ ПРОМОКОДЫ · БЕСПЛАТНЫЙ КЕЙС</h3>
@@ -3040,6 +3042,7 @@ function showPage(name) {
     const avatarMenu = document.getElementById('avatarMenu');
     if (avatarMenu) avatarMenu.classList.remove('open');
     if (name === 'admin' && !profile?.is_admin) { notify('Нет доступа'); return; }
+    if(name!=='admin' && !profile?.is_admin){const adminButton=document.getElementById('avatarAdminButton');if(adminButton)adminButton.style.display='none';}
 
     if (name === 'cases') switchCaseBattle('cases');
     else {
@@ -4664,7 +4667,8 @@ function toggleTaskChannel() {
     const type = document.getElementById('adminTaskType')?.value;
     const field = document.getElementById('adminTaskChannel');
     if (field) field.style.display = ['telegram_subscription','telegram_vote','telegram_boost'].includes(type) ? 'block' : 'none';
-    const reward=document.getElementById('adminTaskReward'); if(reward){reward.disabled=type==='giveaway'; reward.placeholder=type==='giveaway'?'Для розыгрыша награда не начисляется':'Награда, 🌑'; if(type==='giveaway')reward.value='0'; else if(reward.value==='0')reward.value='';}
+    const concu=document.getElementById('adminConcuCode'); if(concu) concu.style.display=type==='concu_giveaway'?'block':'none';
+    const reward=document.getElementById('adminTaskReward'); if(reward){reward.disabled=type==='giveaway'; reward.placeholder=type==='giveaway'?'Для внутреннего розыгрыша награда не начисляется':'Награда, 🌑'; if(type==='giveaway')reward.value='0'; else if(reward.value==='0')reward.value='';}
     const link=document.getElementById('adminTaskLink'); if(link) link.style.display=type==='telegram_subscription'?'none':'block';
     const sponsor=document.getElementById('adminTaskSponsorUrl'); if(sponsor) sponsor.style.display=type==='telegram_subscription'?'block':'none';
     const avatarBox=document.getElementById('adminTaskAvatarBox'); if(avatarBox) avatarBox.style.display='block';
@@ -4689,7 +4693,7 @@ function setTaskStatus(status,button){
     renderJakoniTasks();
 }
 function taskTypeLabel(t){
-    const labels={telegram_subscription:'ПОДПИСКА НА КАНАЛ',telegram_vote:'ГОЛОСОВАНИЕ',telegram_boost:'БУСТ TELEGRAM',giveaway:'РОЗЫГРЫШ',manual:t.task_link?'ПЕРЕХОД ПО ССЫЛКЕ':'ЗАДАНИЕ'};
+    const labels={telegram_subscription:'ПОДПИСКА НА КАНАЛ',telegram_vote:'ГОЛОСОВАНИЕ',telegram_boost:'БУСТ TELEGRAM',giveaway:'РОЗЫГРЫШ JAKONI',concu_giveaway:'РОЗЫГРЫШ CONCUBOT',manual:t.task_link?'ПЕРЕХОД ПО ССЫЛКЕ':'ЗАДАНИЕ'};
     return labels[t.task_type]||'ЗАДАНИЕ';
 }
 function taskFallbackIcon(t){
@@ -4706,12 +4710,13 @@ function renderJakoniTasks(){
     if(!rows.length){el.innerHTML=`<div class="tasks-empty-state"><span>✦</span><b>Заданий пока нет</b><small>Загляни позже — новые задания появятся совсем скоро.</small></div>`;return;}
     el.innerHTML=rows.map(t=>{
         const verified=['telegram_subscription','telegram_boost'].includes(t.task_type);
-        const reviewRequired=['manual','telegram_vote'].includes(t.task_type);
+        const reviewRequired=['manual','telegram_vote','concu_giveaway'].includes(t.task_type);
         const isGiveaway=t.task_type==='giveaway';
+        const isConcuGiveaway=t.task_type==='concu_giveaway';
         const channel=String(t.channel_username||'').replace(/^@/,'');
         const link=t.task_link||(channel?`https://t.me/${encodeURIComponent(channel)}`:'');
         const status=t.completed?'ГОТОВО':(t.pending?'НА ПРОВЕРКЕ':'');
-        const action=t.completed?'<span class="task-complete-badge">✓ ГОТОВО</span>':(t.pending?'<span class="task-pending-badge">НА ПРОВЕРКЕ</span>':`<button class="task-action-btn" onclick="claimTask(${Number(t.id)},this)">${isGiveaway?'УЧАСТВОВАТЬ':(reviewRequired?'ОТПРАВИТЬ НА ПРОВЕРКУ':(verified?'ПРОВЕРИТЬ':'ЗАБРАТЬ'))} <span>›</span></button>`);
+        const action=t.completed?'<span class="task-complete-badge">✓ ГОТОВО</span>':(t.pending?'<span class="task-pending-badge">НА ПРОВЕРКЕ</span>':`<button class="task-action-btn" onclick="claimTask(${Number(t.id)},this)">${isGiveaway?'УЧАСТВОВАТЬ':(isConcuGiveaway?'ПОДТВЕРДИТЬ УЧАСТИЕ':(reviewRequired?'ОТПРАВИТЬ НА ПРОВЕРКУ':(verified?'ПРОВЕРИТЬ':'ЗАБРАТЬ')))} <span>›</span></button>`);
         const avatar=`<div class="task-avatar-wrap">${taskFallbackIcon(t)}${t.channel_photo_url?`<img src="${escapeHtml(t.channel_photo_url)}" class="task-channel-avatar task-channel-photo" alt="" loading="lazy" decoding="async" onerror="this.remove()">`:''}</div>`;
         return `<article class="task-card task-card-premium ${t.completed?'is-completed':''} ${t.pending?'is-pending':''}">
           <div class="task-card-main">${avatar}<div class="task-card-copy"><span class="task-type-chip">${taskTypeLabel(t)}</span><b>${escapeHtml(t.title)}</b><p>${escapeHtml(t.description||'Выполни условие и получи награду.')}</p>${link?`<button type="button" class="task-open-link" data-task-url="${escapeHtml(link)}" data-task-id="${Number(t.id)}" onclick="openTaskTelegramLink(event,this)">${t.task_type==='telegram_subscription'?'ПОДПИСАТЬСЯ НА КАНАЛ':'ОТКРЫТЬ ССЫЛКУ'} <span>↗</span></button>`:''}</div>
@@ -5000,6 +5005,7 @@ async function adminCreateTask() {
             description: document.getElementById('adminTaskDescription').value,
             task_type: type,
             channel_username: document.getElementById('adminTaskChannel').value,
+            concu_giveaway_code: document.getElementById('adminConcuCode')?.value||'',
             task_link: type === 'telegram_subscription' ? (document.getElementById('adminTaskSponsorUrl')?.value||'').trim() : document.getElementById('adminTaskLink').value,
             channel_photo_base64: avatarData,
             reward_cents: type === 'giveaway' ? 0 : Math.round(Number(document.getElementById('adminTaskReward').value) * 100)
@@ -5009,6 +5015,7 @@ async function adminCreateTask() {
         document.getElementById('adminTaskDescription').value = '';
         document.getElementById('adminTaskChannel').value = '';
         document.getElementById('adminTaskLink').value = '';
+        const concuCode=document.getElementById('adminConcuCode');if(concuCode)concuCode.value='';
         const sponsorTask=document.getElementById('adminTaskSponsorUrl');if(sponsorTask)sponsorTask.value='';
         document.getElementById('adminTaskReward').value = '';
         const avatarInput=document.getElementById('adminTaskAvatar'); if(avatarInput) avatarInput.value='';
