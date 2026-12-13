@@ -1470,7 +1470,7 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
 
 <style id="premium-drop-no-modal">#subscriptionCaseModal{display:none!important}</style><style id="jakoni-requested-rarity-live-drop-final">
 /* Rarity frame colors: official CS2 grades only. */
-.item-card[data-jakoni-rarity],.upgrade-item[data-jakoni-rarity],.inventory-card[data-jakoni-rarity],.live-item[data-jakoni-rarity],.result-batch-card[data-jakoni-rarity],.roulette-card[data-jakoni-rarity]{position:relative!important;border-width:1.5px!important}
+.item-card[data-jakoni-rarity],.upgrade-item[data-jakoni-rarity],.inventory-card[data-jakoni-rarity],.live-item[data-jakoni-rarity],.result-batch-card[data-jakoni-rarity],.roulette-card[data-jakoni-rarity],.battle-reel-card[data-jakoni-rarity],.battle-room-drop[data-jakoni-rarity]{position:relative!important;border-width:1.5px!important}
 [data-jakoni-rarity="covert"]{border-color:#eb3d55!important;box-shadow:0 0 0 1px #eb3d5540,0 0 17px #eb3d5526!important}
 [data-jakoni-rarity="classified"]{border-color:#d94ce8!important;box-shadow:0 0 0 1px #d94ce840,0 0 17px #d94ce826!important}
 [data-jakoni-rarity="restricted"]{border-color:#9254ed!important;box-shadow:0 0 0 1px #9254ed40,0 0 17px #9254ed26!important}
@@ -9941,12 +9941,17 @@ function jakoniRarityKey(value){
  return v.replace(/\s+/g,' ').toLocaleLowerCase();
 }
 function jakoniCardName(card){
- const node=card.querySelector('.inventory-details b,.item-card b,.upgrade-item b,.live-item b,.result-batch-card b,.roulette-card b,b');
+ // Prefer the exact market name carried by the image resolver. This avoids
+ // accidentally reading a price, badge, or button label as the skin name.
+ const image=card.querySelector('[data-skin-name]');
+ const exact=image?.getAttribute('data-skin-name')?.trim();
+ if(exact)return exact;
+ const node=card.querySelector('.inventory-details b,.item-card b,.upgrade-item b,.live-item b,.result-batch-card b,.roulette-card b,.battle-reel-card small,.battle-room-drop span,b');
  return node?.textContent?.trim()||'';
 }
 function applyJakoniRarity(root=document){
  if(!jakoniRarityMap)return;
- const selectors='.item-card,.upgrade-item,.inventory-card,.live-item,.result-batch-card,.roulette-card';
+ const selectors='.item-card,.upgrade-item,.inventory-card,.live-item,.result-batch-card,.roulette-card,.battle-reel-card,.battle-room-drop';
  root.querySelectorAll?.(selectors).forEach(card=>{
   if(card.closest('#page-giveaways,#page-race,.giveaway-card,.race-prize-card'))return;
   const name=jakoniCardName(card); if(!name)return;
