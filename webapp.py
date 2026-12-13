@@ -10,6 +10,8 @@ from zoneinfo import ZoneInfo
 import secrets
 import random
 import base64
+import copy
+import copy
 import mimetypes
 import codecs
 import asyncio
@@ -262,6 +264,8 @@ DAILY_FREE_CASE = {'id': 'daily_free',
  'case_market_name': 'Snakebite Case',
  'items': []}
 
+_CASES_BASELINE = copy.deepcopy(CASES)
+
 
 # =========================================================
 # STEAM И КАТАЛОГ ИЗОБРАЖЕНИЙ CS2
@@ -275,10 +279,13 @@ IMAGE_CATALOG_FAILURE_RETRY = 5 * 60
 # and StatTrak/Souvenir variants. The second URL is only a mirror of the same feed.
 SKIN_IMAGE_FEED_URLS = (
     'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/skins_not_grouped.json',
-    'https://cdn.jsdelivr.net/gh/ByMykel/CSGO-API@main/public/api/en/skins_not_grouped.json',
+    'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/stickers.json',
+    'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/agents.json',
+    'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/patches.json',
+    'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/collectibles.json',
+    'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/graffiti.json',
+    'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/music_kits.json',
 )
-# Stickers are a separate official dataset; they are not included in skins_not_grouped.json.
-STICKER_IMAGE_FEED_URL = 'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/stickers.json'
 STEAM_CASE_CATALOG_URL = (
     'https://raw.githubusercontent.com/ByMykel/CSGO-API/'
     'main/public/api/en/crates.json'
@@ -288,9 +295,6 @@ STEAM_CASE_CATALOG_URL = (
 _catalog_lock = asyncio.Lock()
 _catalog_loaded_at = 0
 _catalog_images = {}
-_sticker_catalog_images = {}
-_sticker_catalog_loaded_at = 0.0
-_sticker_catalog_lock = asyncio.Lock()
 _catalog_last_missing_refresh = 0.0
 _case_images = {}
 # Кэш изображений кейсов: обязательно объявляем до первого запроса /api/cases.
@@ -551,7 +555,7 @@ def market_hash_name(name, kind):
     if re.search(r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', clean, re.I):
         return clean
     # Stickers and graffiti do not have weapon-wear suffixes in Steam market names.
-    if str(kind or '').lower() in ('sticker', 'graffiti'):
+    if str(kind or '').lower() in ('sticker', 'graffiti', 'agents', 'agent', 'patches', 'collectibles'):
         return clean
 
     clean = re.sub(
@@ -735,7 +739,7 @@ async def load_image_catalog(force=False):
                             if not isinstance(item, dict):
                                 continue
                             feed_rows += 1
-                            market_name = str(item.get('market_hash_name') or '').strip()
+                            market_name = str(item.get('market_hash_name') or item.get('name') or '').strip()
                             image_url = str(item.get('image') or '').strip()
                             if not market_name or not image_url.startswith('https://'):
                                 continue
@@ -743,8 +747,8 @@ async def load_image_catalog(force=False):
                             if key and key not in images:
                                 images[key] = image_url
                                 exact_images += 1
-                if exact_images:
-                    break
+                # Continue through all category feeds: stickers and agents are
+                # separate datasets, not part of skins_not_grouped.json.
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -789,47 +793,6 @@ async def load_image_catalog(force=False):
             _catalog_loaded_at = time.time()
             print(f'[JAKONI_SKIN_CATALOG_READY] feed_rows={feed_rows} exact_images={exact_images} total_keys={len(images)} index={SKIN_CATALOG_INDEX_PATH} volume={bool(_VOLUME_MOUNT_PATH)}')
         return _catalog_images
-
-
-async def load_sticker_image_catalog(force=False):
-    """Load exact sticker market names and artwork from ByMykel's sticker feed."""
-    global _sticker_catalog_images, _sticker_catalog_loaded_at
-    now = time.time()
-    if not force and _sticker_catalog_images and now - _sticker_catalog_loaded_at < IMAGE_CACHE_TTL:
-        return _sticker_catalog_images
-    async with _sticker_catalog_lock:
-        now = time.time()
-        if not force and _sticker_catalog_images and now - _sticker_catalog_loaded_at < IMAGE_CACHE_TTL:
-            return _sticker_catalog_images
-        images = {}
-        timeout = aiohttp.ClientTimeout(total=150, connect=15, sock_read=45)
-        headers = {'User-Agent': 'JAKONI-UP/19.0 sticker-image-sync', 'Accept': 'application/json'}
-        try:
-            async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-                async with session.get(STICKER_IMAGE_FEED_URL) as response:
-                    if response.status != 200:
-                        raise RuntimeError(f'HTTP {response.status}')
-                    async for item in _iter_json_array_objects(response):
-                        if not isinstance(item, dict):
-                            continue
-                        image = str(item.get('image') or '').strip()
-                        if not image.startswith('https://'):
-                            continue
-                        # market_hash_name is the exact Steam listing name; name is
-                        # retained as a secondary exact key for game-data variants.
-                        for candidate in (item.get('market_hash_name'), item.get('name')):
-                            key = normalize_skin_image_name(candidate)
-                            if key:
-                                images.setdefault(key, image)
-            if images:
-                _sticker_catalog_images = images
-                _sticker_catalog_loaded_at = time.time()
-                print(f'[JAKONI_STICKER_CATALOG_READY] exact_images={len(images)}')
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            print(f'[JAKONI_STICKER_CATALOG_ERROR] {type(exc).__name__}: {exc}')
-        return _sticker_catalog_images
 
 
 async def load_case_image_catalog(force=False):
@@ -1010,17 +973,27 @@ async def get_catalog_image(hash_name):
     images = await load_image_catalog()
     image_key = normalize_skin_image_name(raw_name)
     image_url = images.get(image_key, '')
-
-    # Sticker art lives in stickers.json, not skins_not_grouped.json. Load this
-    # feed only for sticker requests so ordinary skin requests stay lightweight.
-    if not image_url and raw_name.casefold().startswith('sticker |'):
-        sticker_images = await load_sticker_image_catalog()
-        image_url = sticker_images.get(image_key, '')
-        if not image_url and sticker_images and time.time() - _sticker_catalog_loaded_at > 1800:
-            sticker_images = await load_sticker_image_catalog(force=True)
-            image_url = sticker_images.get(image_key, '')
-        if image_url:
-            _catalog_images[image_key] = image_url
+    # Known legacy/display-name variants. Resolve only explicit aliases; never
+    # substitute an unrelated item or a fuzzy first search result.
+    alias_source = re.sub(
+        r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$',
+        '', raw_name, flags=re.IGNORECASE
+    )
+    alias_key = normalize_skin_image_name(alias_source)
+    explicit_aliases = {
+        normalize_skin_image_name('Desert Eagle | Cobalt Rust'): 'Desert Eagle | Cobalt Disruption',
+        normalize_skin_image_name('Desert Eagle | Cobalt Rush'): 'Desert Eagle | Cobalt Disruption',
+        normalize_skin_image_name('Glock-18 | Gold Tooth'): 'Glock-18 | Gold Toof',
+        normalize_skin_image_name('M4A1-S | Wash Me Please'): 'M4A1-S | Wash me plz',
+    }
+    alias_target = explicit_aliases.get(alias_key)
+    if not image_url and alias_target:
+        wear_match = re.search(
+            r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$',
+            raw_name, flags=re.IGNORECASE
+        )
+        candidate = alias_target + (f' ({wear_match.group(1)})' if wear_match else '')
+        image_url = images.get(normalize_skin_image_name(candidate), '') or images.get(normalize_skin_image_name(alias_target), '')
 
     # A cached catalogue can be valid but incomplete after an upstream feed
     # update. Refresh it once per process window when a requested exact item is
@@ -1192,9 +1165,206 @@ async def authorized_user(
 # DATABASE STARTUP
 # =========================================================
 
+
+# =========================================================
+# CASE BUILDER — persistent custom cases and complete CS2 item catalogue
+# =========================================================
+_CASE_BUILDER_CATALOG_CACHE = {}
+_CASE_BUILDER_CATALOG_AT = 0.0
+_CASE_BUILDER_CATALOG_LOCK = asyncio.Lock()
+
+async def ensure_case_builder_schema():
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        await con.execute("""CREATE TABLE IF NOT EXISTS custom_cases (
+            id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at REAL NOT NULL,
+            updated_at REAL NOT NULL)""")
+        await con.commit()
+
+async def load_custom_cases():
+    """Restore built-in defaults, apply persisted edits, then append custom cases."""
+    await ensure_case_builder_schema()
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        cur = await con.execute("SELECT payload FROM custom_cases ORDER BY created_at ASC")
+        rows = await cur.fetchall()
+    saved = []
+    for (raw,) in rows:
+        try:
+            item = json.loads(raw)
+            if isinstance(item, dict) and item.get('id'):
+                saved.append(item)
+        except Exception:
+            continue
+    global CASES
+    CASES[:] = copy.deepcopy(_CASES_BASELINE)
+    builtins = {c['id']:c for c in CASES}
+    custom = []
+    for item in saved:
+        if item['id'] in builtins:
+            builtins[item['id']].update(item)
+        elif str(item['id']).startswith('custom_'):
+            custom.append(item)
+    CASES.extend(custom)
+    return custom
+
+@app.get('/api/admin/case-builder/catalog')
+async def admin_case_builder_catalog(category: str = 'all', q: str = '', limit: int = 250, user=Depends(authorized_user)):
+    require_admin(user)
+    global _CASE_BUILDER_CATALOG_CACHE, _CASE_BUILDER_CATALOG_AT
+    now = time.time()
+    if not _CASE_BUILDER_CATALOG_CACHE or now - _CASE_BUILDER_CATALOG_AT > IMAGE_CACHE_TTL:
+        async with _CASE_BUILDER_CATALOG_LOCK:
+            if not _CASE_BUILDER_CATALOG_CACHE or time.time() - _CASE_BUILDER_CATALOG_AT > IMAGE_CACHE_TTL:
+                feeds = {
+                    'skins': 'skins.json', 'stickers': 'stickers.json', 'agents': 'agents.json',
+                    'knives_gloves': 'skins.json', 'patches': 'patches.json',
+                    'collectibles': 'collectibles.json'
+                }
+                merged = {}
+                timeout = aiohttp.ClientTimeout(total=90, connect=12, sock_read=30)
+                async with aiohttp.ClientSession(timeout=timeout, headers={'User-Agent':'JAKONI-UP/CaseBuilder'}) as session:
+                    for cat, filename in feeds.items():
+                        if cat in ('skins','knives_gloves') and filename == 'skins.json' and 'skins' in merged:
+                            continue
+                        url = f'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/{filename}'
+                        try:
+                            async with session.get(url) as resp:
+                                if resp.status != 200: continue
+                                payload = await resp.json(content_type=None)
+                            if not isinstance(payload, list): continue
+                            for row in payload:
+                                if not isinstance(row, dict): continue
+                                name = str(row.get('market_hash_name') or row.get('name') or '').strip()
+                                image = str(row.get('image') or '').strip()
+                                if not name or not image.startswith('https://'): continue
+                                rarity = row.get('rarity') or {}
+                                if isinstance(rarity, dict): rarity = rarity.get('name','')
+                                kind = cat
+                                if cat == 'skins':
+                                    weapon = row.get('weapon') or {}
+                                    wname = str(weapon.get('name') if isinstance(weapon,dict) else weapon)
+                                    if 'knife' in wname.lower() or 'glove' in wname.lower(): kind='knives_gloves'
+                                    else: kind='skins'
+                                merged.setdefault(kind, []).append({
+                                    'id':str(row.get('id') or normalize_skin_image_name(name)),
+                                    'name':name, 'image':image, 'rarity':str(rarity or ''),
+                                    'kind':kind
+                                })
+                        except Exception as exc:
+                            print(f'[CASE_BUILDER_CATALOG] {filename}: {type(exc).__name__}: {exc}')
+                for key in ('skins','knives_gloves','stickers','agents','patches','collectibles'):
+                    merged.setdefault(key, [])
+                _CASE_BUILDER_CATALOG_CACHE = merged
+                _CASE_BUILDER_CATALOG_AT = time.time()
+                # Populate shared image map so selected agents/stickers resolve
+                # identically in case detail, roulette and drop feed.
+                for records in merged.values():
+                    for row in records:
+                        k = normalize_skin_image_name(row['name'])
+                        if k: _catalog_images[k] = row['image']
+    allowed = {'all':None,'skins':'skins','knives_gloves':'knives_gloves','stickers':'stickers','agents':'agents','patches':'patches','collectibles':'collectibles'}
+    selected = allowed.get(category, None)
+    records = []
+    for key, items in _CASE_BUILDER_CATALOG_CACHE.items():
+        if selected and key != selected: continue
+        records.extend(items)
+    query = normalize_skin_image_name(q)
+    if query:
+        records = [x for x in records if query in normalize_skin_image_name(x['name'])]
+    records.sort(key=lambda x:x['name'].casefold())
+    limit = max(1,min(500,int(limit or 250)))
+    return {'items':records[:limit], 'total':len(records), 'categories':{k:len(v) for k,v in _CASE_BUILDER_CATALOG_CACHE.items()}}
+
+@app.get('/api/admin/case-builder/cases')
+async def admin_case_builder_cases(user=Depends(authorized_user)):
+    require_admin(user)
+    custom = await load_custom_cases()
+    builtins = [dict(c, builtin=True) for c in CASES if not str(c.get('id','')).startswith('custom_')]
+    return {'cases':builtins + [dict(c, builtin=False) for c in custom]}
+
+@app.post('/api/admin/case-builder/cases')
+async def admin_case_builder_save(payload: dict, user=Depends(authorized_user)):
+    require_admin(user)
+    await ensure_case_builder_schema()
+    case_id = str(payload.get('id') or '').strip()
+    if not case_id:
+        case_id = 'custom_' + secrets.token_hex(6)
+    builtin_ids = {str(c.get('id')) for c in _CASES_BASELINE}
+    if case_id not in builtin_ids and not re.fullmatch(r'custom_[a-f0-9]{6,24}',case_id):
+        raise HTTPException(400,'Некорректный ID кейса')
+    name = re.sub(r'\s+',' ',str(payload.get('name') or '').strip())[:64]
+    if not name: raise HTTPException(400,'Укажи название кейса')
+    try:
+        price = int(payload.get('price_cents',0))
+    except Exception: raise HTTPException(400,'Некорректная цена')
+    if not 0 <= price <= 100000000: raise HTTPException(400,'Цена вне допустимого диапазона')
+    incoming = payload.get('items')
+    if not isinstance(incoming,list) or not incoming: raise HTTPException(400,'Добавь хотя бы один предмет')
+    items=[]
+    for row in incoming[:300]:
+        if not isinstance(row,dict): continue
+        item_name=str(row.get('name') or '').strip()[:180]
+        kind=str(row.get('kind') or 'Other')[:32]
+        value=int(row.get('value_cents') or 0)
+        if not item_name or value < 0: continue
+        # The catalog item ID/name is retained exactly; this is also the resolver key.
+        items.append((item_name,kind,value,value))
+    if not items: raise HTTPException(400,'Нет корректных предметов')
+    cover = str(payload.get('case_image_url') or '').strip()[:1000]
+    if cover and not (cover.startswith('https://') or cover.startswith('/static/')):
+        raise HTTPException(400,'Обложка должна быть HTTPS-ссылкой или локальным файлом')
+    previous = next((c for c in _CASES_BASELINE if c['id']==case_id), {})
+    case = {'id':case_id,'name':name.upper(),'emoji':str(payload.get('emoji') or previous.get('emoji') or '🎁'),
+            'case_market_name':str(previous.get('case_market_name') or ''),
+            'case_image_url':cover or previous.get('case_image_url',''),
+            'price':price,'lo':min(x[2] for x in items),
+            'hi':max(x[3] for x in items),'color':str(payload.get('color') or previous.get('color') or '#8065ff')[:16],
+            'items':items,'is_custom':case_id.startswith('custom_')}
+    now=time.time()
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await con.execute('INSERT INTO custom_cases(id,payload,created_at,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at',
+                          (case_id,json.dumps(case,ensure_ascii=False),now,now))
+        await con.commit()
+    await load_custom_cases()
+    return {'ok':True,'case':case}
+
+@app.delete('/api/admin/case-builder/cases/{case_id}')
+async def admin_case_builder_delete(case_id: str, user=Depends(authorized_user)):
+    require_admin(user)
+    if not case_id.startswith('custom_'): raise HTTPException(400,'Стандартные кейсы нельзя удалить')
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await con.execute('DELETE FROM custom_cases WHERE id=?',(case_id,))
+        await con.commit()
+    await load_custom_cases()
+    return {'ok':True}
+
+@app.post('/api/admin/case-builder/upload-cover')
+async def admin_case_builder_upload_cover(payload: dict, user=Depends(authorized_user)):
+    require_admin(user)
+    data=str(payload.get('data') or '')
+    if ',' in data: data=data.split(',',1)[1]
+    try: raw=base64.b64decode(data,validate=True)
+    except Exception: raise HTTPException(400,'Некорректное изображение')
+    if len(raw)>5*1024*1024: raise HTTPException(413,'Максимальный размер обложки — 5 МБ')
+    ext=str(payload.get('ext') or 'png').lower()
+    if ext not in ('png','jpg','jpeg','webp'): raise HTTPException(400,'Формат: PNG, JPG или WEBP')
+    folder=WEB_DIR/'assets'/'cases'/'custom'
+    folder.mkdir(parents=True,exist_ok=True)
+    filename='case-'+secrets.token_hex(8)+'.'+('jpg' if ext=='jpeg' else ext)
+    (folder/filename).write_bytes(raw)
+    return {'ok':True,'url':'/static/assets/cases/custom/'+filename}
+
+@app.get('/api/admin/case-builder/image-check')
+async def admin_case_builder_image_check(name: str, user=Depends(authorized_user)):
+    require_admin(user)
+    url=await get_catalog_image(name)
+    return {'name':name,'image_url':url,'found':bool(url)}
+
+
 @app.on_event('startup')
 async def startup():
     WEB_DIR.mkdir(parents=True, exist_ok=True)
+    await ensure_case_builder_schema()
+    await load_custom_cases()
     print(f'[JAKONI_STORAGE] db_path={Path(DB_PATH).expanduser().resolve()} volume_mount={_VOLUME_MOUNT_PATH or "<not-set>"} skin_image_dir={SKIN_IMAGE_DIR.resolve()} skin_index={SKIN_CATALOG_INDEX_PATH.resolve()} writable={os.access(SKIN_IMAGE_DIR, os.W_OK)}')
 
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
@@ -1907,6 +2077,194 @@ async def cashback_settlement_worker():
 
 _cashback_settlement_task = None
 
+
+# =========================================================
+# CASE BUILDER — persistent custom cases and complete CS2 item catalogue
+# =========================================================
+_CASE_BUILDER_CATALOG_CACHE = {}
+_CASE_BUILDER_CATALOG_AT = 0.0
+_CASE_BUILDER_CATALOG_LOCK = asyncio.Lock()
+
+async def ensure_case_builder_schema():
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        await con.execute("""CREATE TABLE IF NOT EXISTS custom_cases (
+            id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at REAL NOT NULL,
+            updated_at REAL NOT NULL)""")
+        await con.commit()
+
+async def load_custom_cases():
+    """Merge persistent admin-created cases into the existing live case list."""
+    await ensure_case_builder_schema()
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        cur = await con.execute("SELECT payload FROM custom_cases ORDER BY created_at ASC")
+        rows = await cur.fetchall()
+    custom = []
+    for (raw,) in rows:
+        try:
+            item = json.loads(raw)
+            if isinstance(item, dict) and item.get('id','').startswith('custom_'):
+                custom.append(item)
+        except Exception:
+            continue
+    global CASES
+    CASES[:] = [c for c in CASES if not str(c.get('id','')).startswith('custom_')]
+    CASES.extend(custom)
+    return custom
+
+@app.get('/api/admin/case-builder/catalog')
+async def admin_case_builder_catalog(category: str = 'all', q: str = '', limit: int = 250, user=Depends(authorized_user)):
+    require_admin(user)
+    global _CASE_BUILDER_CATALOG_CACHE, _CASE_BUILDER_CATALOG_AT
+    now = time.time()
+    if not _CASE_BUILDER_CATALOG_CACHE or now - _CASE_BUILDER_CATALOG_AT > IMAGE_CACHE_TTL:
+        async with _CASE_BUILDER_CATALOG_LOCK:
+            if not _CASE_BUILDER_CATALOG_CACHE or time.time() - _CASE_BUILDER_CATALOG_AT > IMAGE_CACHE_TTL:
+                feeds = {
+                    'skins': 'skins.json', 'stickers': 'stickers.json', 'agents': 'agents.json',
+                    'knives_gloves': 'skins.json', 'patches': 'patches.json',
+                    'collectibles': 'collectibles.json'
+                }
+                merged = {}
+                timeout = aiohttp.ClientTimeout(total=90, connect=12, sock_read=30)
+                async with aiohttp.ClientSession(timeout=timeout, headers={'User-Agent':'JAKONI-UP/CaseBuilder'}) as session:
+                    for cat, filename in feeds.items():
+                        if cat in ('skins','knives_gloves') and filename == 'skins.json' and 'skins' in merged:
+                            continue
+                        url = f'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/{filename}'
+                        try:
+                            async with session.get(url) as resp:
+                                if resp.status != 200: continue
+                                payload = await resp.json(content_type=None)
+                            if not isinstance(payload, list): continue
+                            for row in payload:
+                                if not isinstance(row, dict): continue
+                                name = str(row.get('market_hash_name') or row.get('name') or '').strip()
+                                image = str(row.get('image') or '').strip()
+                                if not name or not image.startswith('https://'): continue
+                                rarity = row.get('rarity') or {}
+                                if isinstance(rarity, dict): rarity = rarity.get('name','')
+                                kind = cat
+                                if cat == 'skins':
+                                    weapon = row.get('weapon') or {}
+                                    wname = str(weapon.get('name') if isinstance(weapon,dict) else weapon)
+                                    if 'knife' in wname.lower() or 'glove' in wname.lower(): kind='knives_gloves'
+                                    else: kind='skins'
+                                merged.setdefault(kind, []).append({
+                                    'id':str(row.get('id') or normalize_skin_image_name(name)),
+                                    'name':name, 'image':image, 'rarity':str(rarity or ''),
+                                    'kind':kind
+                                })
+                        except Exception as exc:
+                            print(f'[CASE_BUILDER_CATALOG] {filename}: {type(exc).__name__}: {exc}')
+                for key in ('skins','knives_gloves','stickers','agents','patches','collectibles'):
+                    merged.setdefault(key, [])
+                _CASE_BUILDER_CATALOG_CACHE = merged
+                _CASE_BUILDER_CATALOG_AT = time.time()
+                # Populate shared image map so selected agents/stickers resolve
+                # identically in case detail, roulette and drop feed.
+                for records in merged.values():
+                    for row in records:
+                        k = normalize_skin_image_name(row['name'])
+                        if k: _catalog_images[k] = row['image']
+    allowed = {'all':None,'skins':'skins','knives_gloves':'knives_gloves','stickers':'stickers','agents':'agents','patches':'patches','collectibles':'collectibles'}
+    selected = allowed.get(category, None)
+    records = []
+    for key, items in _CASE_BUILDER_CATALOG_CACHE.items():
+        if selected and key != selected: continue
+        records.extend(items)
+    query = normalize_skin_image_name(q)
+    if query:
+        records = [x for x in records if query in normalize_skin_image_name(x['name'])]
+    records.sort(key=lambda x:x['name'].casefold())
+    limit = max(1,min(500,int(limit or 250)))
+    return {'items':records[:limit], 'total':len(records), 'categories':{k:len(v) for k,v in _CASE_BUILDER_CATALOG_CACHE.items()}}
+
+@app.get('/api/admin/case-builder/cases')
+async def admin_case_builder_cases(user=Depends(authorized_user)):
+    require_admin(user)
+    custom = await load_custom_cases()
+    builtins = [dict(c, builtin=True) for c in CASES if not str(c.get('id','')).startswith('custom_')]
+    return {'cases':builtins + [dict(c, builtin=False) for c in custom]}
+
+@app.post('/api/admin/case-builder/cases')
+async def admin_case_builder_save(payload: dict, user=Depends(authorized_user)):
+    require_admin(user)
+    await ensure_case_builder_schema()
+    case_id = str(payload.get('id') or '').strip()
+    if not case_id:
+        case_id = 'custom_' + secrets.token_hex(6)
+    builtin_ids = {str(c.get('id')) for c in _CASES_BASELINE}
+    if case_id not in builtin_ids and not re.fullmatch(r'custom_[a-f0-9]{6,24}',case_id):
+        raise HTTPException(400,'Некорректный ID кейса')
+    name = re.sub(r'\s+',' ',str(payload.get('name') or '').strip())[:64]
+    if not name: raise HTTPException(400,'Укажи название кейса')
+    try:
+        price = int(payload.get('price_cents',0))
+    except Exception: raise HTTPException(400,'Некорректная цена')
+    if not 0 <= price <= 100000000: raise HTTPException(400,'Цена вне допустимого диапазона')
+    incoming = payload.get('items')
+    if not isinstance(incoming,list) or not incoming: raise HTTPException(400,'Добавь хотя бы один предмет')
+    items=[]
+    for row in incoming[:300]:
+        if not isinstance(row,dict): continue
+        item_name=str(row.get('name') or '').strip()[:180]
+        kind=str(row.get('kind') or 'Other')[:32]
+        value=int(row.get('value_cents') or 0)
+        if not item_name or value < 0: continue
+        # The catalog item ID/name is retained exactly; this is also the resolver key.
+        items.append((item_name,kind,value,value))
+    if not items: raise HTTPException(400,'Нет корректных предметов')
+    cover = str(payload.get('case_image_url') or '').strip()[:1000]
+    if cover and not (cover.startswith('https://') or cover.startswith('/static/')):
+        raise HTTPException(400,'Обложка должна быть HTTPS-ссылкой или локальным файлом')
+    previous = next((c for c in _CASES_BASELINE if c['id']==case_id), {})
+    case = {'id':case_id,'name':name.upper(),'emoji':str(payload.get('emoji') or previous.get('emoji') or '🎁'),
+            'case_market_name':str(previous.get('case_market_name') or ''),
+            'case_image_url':cover or previous.get('case_image_url',''),
+            'price':price,'lo':min(x[2] for x in items),
+            'hi':max(x[3] for x in items),'color':str(payload.get('color') or previous.get('color') or '#8065ff')[:16],
+            'items':items,'is_custom':case_id.startswith('custom_')}
+    now=time.time()
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await con.execute('INSERT INTO custom_cases(id,payload,created_at,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at',
+                          (case_id,json.dumps(case,ensure_ascii=False),now,now))
+        await con.commit()
+    await load_custom_cases()
+    return {'ok':True,'case':case}
+
+@app.delete('/api/admin/case-builder/cases/{case_id}')
+async def admin_case_builder_delete(case_id: str, user=Depends(authorized_user)):
+    require_admin(user)
+    if not case_id.startswith('custom_'): raise HTTPException(400,'Стандартные кейсы нельзя удалить')
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await con.execute('DELETE FROM custom_cases WHERE id=?',(case_id,))
+        await con.commit()
+    await load_custom_cases()
+    return {'ok':True}
+
+@app.post('/api/admin/case-builder/upload-cover')
+async def admin_case_builder_upload_cover(payload: dict, user=Depends(authorized_user)):
+    require_admin(user)
+    data=str(payload.get('data') or '')
+    if ',' in data: data=data.split(',',1)[1]
+    try: raw=base64.b64decode(data,validate=True)
+    except Exception: raise HTTPException(400,'Некорректное изображение')
+    if len(raw)>5*1024*1024: raise HTTPException(413,'Максимальный размер обложки — 5 МБ')
+    ext=str(payload.get('ext') or 'png').lower()
+    if ext not in ('png','jpg','jpeg','webp'): raise HTTPException(400,'Формат: PNG, JPG или WEBP')
+    folder=WEB_DIR/'assets'/'cases'/'custom'
+    folder.mkdir(parents=True,exist_ok=True)
+    filename='case-'+secrets.token_hex(8)+'.'+('jpg' if ext=='jpeg' else ext)
+    (folder/filename).write_bytes(raw)
+    return {'ok':True,'url':'/static/assets/cases/custom/'+filename}
+
+@app.get('/api/admin/case-builder/image-check')
+async def admin_case_builder_image_check(name: str, user=Depends(authorized_user)):
+    require_admin(user)
+    url=await get_catalog_image(name)
+    return {'name':name,'image_url':url,'found':bool(url)}
+
+
 @app.on_event('startup')
 async def start_cashback_settlement_worker():
     global _cashback_settlement_task
@@ -2362,6 +2720,194 @@ async def battle_expiry_worker():
         except Exception as exc:
             print('battle expiry worker:',exc)
         await asyncio.sleep(30)
+
+
+
+# =========================================================
+# CASE BUILDER — persistent custom cases and complete CS2 item catalogue
+# =========================================================
+_CASE_BUILDER_CATALOG_CACHE = {}
+_CASE_BUILDER_CATALOG_AT = 0.0
+_CASE_BUILDER_CATALOG_LOCK = asyncio.Lock()
+
+async def ensure_case_builder_schema():
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        await con.execute("""CREATE TABLE IF NOT EXISTS custom_cases (
+            id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at REAL NOT NULL,
+            updated_at REAL NOT NULL)""")
+        await con.commit()
+
+async def load_custom_cases():
+    """Merge persistent admin-created cases into the existing live case list."""
+    await ensure_case_builder_schema()
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        cur = await con.execute("SELECT payload FROM custom_cases ORDER BY created_at ASC")
+        rows = await cur.fetchall()
+    custom = []
+    for (raw,) in rows:
+        try:
+            item = json.loads(raw)
+            if isinstance(item, dict) and item.get('id','').startswith('custom_'):
+                custom.append(item)
+        except Exception:
+            continue
+    global CASES
+    CASES[:] = [c for c in CASES if not str(c.get('id','')).startswith('custom_')]
+    CASES.extend(custom)
+    return custom
+
+@app.get('/api/admin/case-builder/catalog')
+async def admin_case_builder_catalog(category: str = 'all', q: str = '', limit: int = 250, user=Depends(authorized_user)):
+    require_admin(user)
+    global _CASE_BUILDER_CATALOG_CACHE, _CASE_BUILDER_CATALOG_AT
+    now = time.time()
+    if not _CASE_BUILDER_CATALOG_CACHE or now - _CASE_BUILDER_CATALOG_AT > IMAGE_CACHE_TTL:
+        async with _CASE_BUILDER_CATALOG_LOCK:
+            if not _CASE_BUILDER_CATALOG_CACHE or time.time() - _CASE_BUILDER_CATALOG_AT > IMAGE_CACHE_TTL:
+                feeds = {
+                    'skins': 'skins.json', 'stickers': 'stickers.json', 'agents': 'agents.json',
+                    'knives_gloves': 'skins.json', 'patches': 'patches.json',
+                    'collectibles': 'collectibles.json'
+                }
+                merged = {}
+                timeout = aiohttp.ClientTimeout(total=90, connect=12, sock_read=30)
+                async with aiohttp.ClientSession(timeout=timeout, headers={'User-Agent':'JAKONI-UP/CaseBuilder'}) as session:
+                    for cat, filename in feeds.items():
+                        if cat in ('skins','knives_gloves') and filename == 'skins.json' and 'skins' in merged:
+                            continue
+                        url = f'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/{filename}'
+                        try:
+                            async with session.get(url) as resp:
+                                if resp.status != 200: continue
+                                payload = await resp.json(content_type=None)
+                            if not isinstance(payload, list): continue
+                            for row in payload:
+                                if not isinstance(row, dict): continue
+                                name = str(row.get('market_hash_name') or row.get('name') or '').strip()
+                                image = str(row.get('image') or '').strip()
+                                if not name or not image.startswith('https://'): continue
+                                rarity = row.get('rarity') or {}
+                                if isinstance(rarity, dict): rarity = rarity.get('name','')
+                                kind = cat
+                                if cat == 'skins':
+                                    weapon = row.get('weapon') or {}
+                                    wname = str(weapon.get('name') if isinstance(weapon,dict) else weapon)
+                                    if 'knife' in wname.lower() or 'glove' in wname.lower(): kind='knives_gloves'
+                                    else: kind='skins'
+                                merged.setdefault(kind, []).append({
+                                    'id':str(row.get('id') or normalize_skin_image_name(name)),
+                                    'name':name, 'image':image, 'rarity':str(rarity or ''),
+                                    'kind':kind
+                                })
+                        except Exception as exc:
+                            print(f'[CASE_BUILDER_CATALOG] {filename}: {type(exc).__name__}: {exc}')
+                for key in ('skins','knives_gloves','stickers','agents','patches','collectibles'):
+                    merged.setdefault(key, [])
+                _CASE_BUILDER_CATALOG_CACHE = merged
+                _CASE_BUILDER_CATALOG_AT = time.time()
+                # Populate shared image map so selected agents/stickers resolve
+                # identically in case detail, roulette and drop feed.
+                for records in merged.values():
+                    for row in records:
+                        k = normalize_skin_image_name(row['name'])
+                        if k: _catalog_images[k] = row['image']
+    allowed = {'all':None,'skins':'skins','knives_gloves':'knives_gloves','stickers':'stickers','agents':'agents','patches':'patches','collectibles':'collectibles'}
+    selected = allowed.get(category, None)
+    records = []
+    for key, items in _CASE_BUILDER_CATALOG_CACHE.items():
+        if selected and key != selected: continue
+        records.extend(items)
+    query = normalize_skin_image_name(q)
+    if query:
+        records = [x for x in records if query in normalize_skin_image_name(x['name'])]
+    records.sort(key=lambda x:x['name'].casefold())
+    limit = max(1,min(500,int(limit or 250)))
+    return {'items':records[:limit], 'total':len(records), 'categories':{k:len(v) for k,v in _CASE_BUILDER_CATALOG_CACHE.items()}}
+
+@app.get('/api/admin/case-builder/cases')
+async def admin_case_builder_cases(user=Depends(authorized_user)):
+    require_admin(user)
+    custom = await load_custom_cases()
+    builtins = [dict(c, builtin=True) for c in CASES if not str(c.get('id','')).startswith('custom_')]
+    return {'cases':builtins + [dict(c, builtin=False) for c in custom]}
+
+@app.post('/api/admin/case-builder/cases')
+async def admin_case_builder_save(payload: dict, user=Depends(authorized_user)):
+    require_admin(user)
+    await ensure_case_builder_schema()
+    case_id = str(payload.get('id') or '').strip()
+    if not case_id:
+        case_id = 'custom_' + secrets.token_hex(6)
+    builtin_ids = {str(c.get('id')) for c in _CASES_BASELINE}
+    if case_id not in builtin_ids and not re.fullmatch(r'custom_[a-f0-9]{6,24}',case_id):
+        raise HTTPException(400,'Некорректный ID кейса')
+    name = re.sub(r'\s+',' ',str(payload.get('name') or '').strip())[:64]
+    if not name: raise HTTPException(400,'Укажи название кейса')
+    try:
+        price = int(payload.get('price_cents',0))
+    except Exception: raise HTTPException(400,'Некорректная цена')
+    if not 0 <= price <= 100000000: raise HTTPException(400,'Цена вне допустимого диапазона')
+    incoming = payload.get('items')
+    if not isinstance(incoming,list) or not incoming: raise HTTPException(400,'Добавь хотя бы один предмет')
+    items=[]
+    for row in incoming[:300]:
+        if not isinstance(row,dict): continue
+        item_name=str(row.get('name') or '').strip()[:180]
+        kind=str(row.get('kind') or 'Other')[:32]
+        value=int(row.get('value_cents') or 0)
+        if not item_name or value < 0: continue
+        # The catalog item ID/name is retained exactly; this is also the resolver key.
+        items.append((item_name,kind,value,value))
+    if not items: raise HTTPException(400,'Нет корректных предметов')
+    cover = str(payload.get('case_image_url') or '').strip()[:1000]
+    if cover and not (cover.startswith('https://') or cover.startswith('/static/')):
+        raise HTTPException(400,'Обложка должна быть HTTPS-ссылкой или локальным файлом')
+    previous = next((c for c in _CASES_BASELINE if c['id']==case_id), {})
+    case = {'id':case_id,'name':name.upper(),'emoji':str(payload.get('emoji') or previous.get('emoji') or '🎁'),
+            'case_market_name':str(previous.get('case_market_name') or ''),
+            'case_image_url':cover or previous.get('case_image_url',''),
+            'price':price,'lo':min(x[2] for x in items),
+            'hi':max(x[3] for x in items),'color':str(payload.get('color') or previous.get('color') or '#8065ff')[:16],
+            'items':items,'is_custom':case_id.startswith('custom_')}
+    now=time.time()
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await con.execute('INSERT INTO custom_cases(id,payload,created_at,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at',
+                          (case_id,json.dumps(case,ensure_ascii=False),now,now))
+        await con.commit()
+    await load_custom_cases()
+    return {'ok':True,'case':case}
+
+@app.delete('/api/admin/case-builder/cases/{case_id}')
+async def admin_case_builder_delete(case_id: str, user=Depends(authorized_user)):
+    require_admin(user)
+    if not case_id.startswith('custom_'): raise HTTPException(400,'Стандартные кейсы нельзя удалить')
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await con.execute('DELETE FROM custom_cases WHERE id=?',(case_id,))
+        await con.commit()
+    await load_custom_cases()
+    return {'ok':True}
+
+@app.post('/api/admin/case-builder/upload-cover')
+async def admin_case_builder_upload_cover(payload: dict, user=Depends(authorized_user)):
+    require_admin(user)
+    data=str(payload.get('data') or '')
+    if ',' in data: data=data.split(',',1)[1]
+    try: raw=base64.b64decode(data,validate=True)
+    except Exception: raise HTTPException(400,'Некорректное изображение')
+    if len(raw)>5*1024*1024: raise HTTPException(413,'Максимальный размер обложки — 5 МБ')
+    ext=str(payload.get('ext') or 'png').lower()
+    if ext not in ('png','jpg','jpeg','webp'): raise HTTPException(400,'Формат: PNG, JPG или WEBP')
+    folder=WEB_DIR/'assets'/'cases'/'custom'
+    folder.mkdir(parents=True,exist_ok=True)
+    filename='case-'+secrets.token_hex(8)+'.'+('jpg' if ext=='jpeg' else ext)
+    (folder/filename).write_bytes(raw)
+    return {'ok':True,'url':'/static/assets/cases/custom/'+filename}
+
+@app.get('/api/admin/case-builder/image-check')
+async def admin_case_builder_image_check(name: str, user=Depends(authorized_user)):
+    require_admin(user)
+    url=await get_catalog_image(name)
+    return {'name':name,'image_url':url,'found':bool(url)}
 
 
 @app.on_event('startup')
@@ -3017,6 +3563,7 @@ async def skin_image_proxy(name: str):
 
 @app.get('/api/cases')
 async def cases(user=Depends(authorized_user)):
+    await load_custom_cases()
     if _upgrade_population_task is not None and not _upgrade_population_task.done():
         # The catalogue is populated in the background. The case page has
         # built-in fallback pools and should render immediately on cold start.
@@ -3068,7 +3615,7 @@ async def cases(user=Depends(authorized_user)):
 
     # Always render both free cases. Their item pool has an independent
     # fallback and must not disappear when the upgrade catalogue is filtered.
-    storefront_cases = CASES + [PROMO_FREE_CASE, DAILY_FREE_CASE]
+    storefront_cases = [PROMO_FREE_CASE, DAILY_FREE_CASE] + CASES
     images = await asyncio.gather(*(resolve_case_image(c) for c in storefront_cases))
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute('SELECT claimed_at FROM daily_case_claims WHERE user_id=?', (int(user['id']),))
@@ -3098,6 +3645,7 @@ async def case_detail(
     case_id: str,
     user=Depends(authorized_user)
 ):
+    await load_custom_cases()
     await ensure_paid_case_catalog()
     case = next(
         (c for c in (CASES + [PROMO_FREE_CASE, DAILY_FREE_CASE]) if c['id'] == case_id),
@@ -3174,6 +3722,7 @@ async def open_case(
     user=Depends(authorized_user)
 ):
     """Open 1/3/5 paid cases in one atomic server transaction."""
+    await load_custom_cases()
     await ensure_paid_case_catalog()
     uid = int(user['id'])
     cid = str(payload.get('case_id', '')).strip()
@@ -7601,6 +8150,194 @@ async def _crash_background_worker():
             print(f'[JAKONI_CRASH_WORKER] error={type(exc).__name__}: {exc}')
         await asyncio.sleep(0.10)
 
+
+# =========================================================
+# CASE BUILDER — persistent custom cases and complete CS2 item catalogue
+# =========================================================
+_CASE_BUILDER_CATALOG_CACHE = {}
+_CASE_BUILDER_CATALOG_AT = 0.0
+_CASE_BUILDER_CATALOG_LOCK = asyncio.Lock()
+
+async def ensure_case_builder_schema():
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        await con.execute("""CREATE TABLE IF NOT EXISTS custom_cases (
+            id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at REAL NOT NULL,
+            updated_at REAL NOT NULL)""")
+        await con.commit()
+
+async def load_custom_cases():
+    """Merge persistent admin-created cases into the existing live case list."""
+    await ensure_case_builder_schema()
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        cur = await con.execute("SELECT payload FROM custom_cases ORDER BY created_at ASC")
+        rows = await cur.fetchall()
+    custom = []
+    for (raw,) in rows:
+        try:
+            item = json.loads(raw)
+            if isinstance(item, dict) and item.get('id','').startswith('custom_'):
+                custom.append(item)
+        except Exception:
+            continue
+    global CASES
+    CASES[:] = [c for c in CASES if not str(c.get('id','')).startswith('custom_')]
+    CASES.extend(custom)
+    return custom
+
+@app.get('/api/admin/case-builder/catalog')
+async def admin_case_builder_catalog(category: str = 'all', q: str = '', limit: int = 250, user=Depends(authorized_user)):
+    require_admin(user)
+    global _CASE_BUILDER_CATALOG_CACHE, _CASE_BUILDER_CATALOG_AT
+    now = time.time()
+    if not _CASE_BUILDER_CATALOG_CACHE or now - _CASE_BUILDER_CATALOG_AT > IMAGE_CACHE_TTL:
+        async with _CASE_BUILDER_CATALOG_LOCK:
+            if not _CASE_BUILDER_CATALOG_CACHE or time.time() - _CASE_BUILDER_CATALOG_AT > IMAGE_CACHE_TTL:
+                feeds = {
+                    'skins': 'skins.json', 'stickers': 'stickers.json', 'agents': 'agents.json',
+                    'knives_gloves': 'skins.json', 'patches': 'patches.json',
+                    'collectibles': 'collectibles.json'
+                }
+                merged = {}
+                timeout = aiohttp.ClientTimeout(total=90, connect=12, sock_read=30)
+                async with aiohttp.ClientSession(timeout=timeout, headers={'User-Agent':'JAKONI-UP/CaseBuilder'}) as session:
+                    for cat, filename in feeds.items():
+                        if cat in ('skins','knives_gloves') and filename == 'skins.json' and 'skins' in merged:
+                            continue
+                        url = f'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/{filename}'
+                        try:
+                            async with session.get(url) as resp:
+                                if resp.status != 200: continue
+                                payload = await resp.json(content_type=None)
+                            if not isinstance(payload, list): continue
+                            for row in payload:
+                                if not isinstance(row, dict): continue
+                                name = str(row.get('market_hash_name') or row.get('name') or '').strip()
+                                image = str(row.get('image') or '').strip()
+                                if not name or not image.startswith('https://'): continue
+                                rarity = row.get('rarity') or {}
+                                if isinstance(rarity, dict): rarity = rarity.get('name','')
+                                kind = cat
+                                if cat == 'skins':
+                                    weapon = row.get('weapon') or {}
+                                    wname = str(weapon.get('name') if isinstance(weapon,dict) else weapon)
+                                    if 'knife' in wname.lower() or 'glove' in wname.lower(): kind='knives_gloves'
+                                    else: kind='skins'
+                                merged.setdefault(kind, []).append({
+                                    'id':str(row.get('id') or normalize_skin_image_name(name)),
+                                    'name':name, 'image':image, 'rarity':str(rarity or ''),
+                                    'kind':kind
+                                })
+                        except Exception as exc:
+                            print(f'[CASE_BUILDER_CATALOG] {filename}: {type(exc).__name__}: {exc}')
+                for key in ('skins','knives_gloves','stickers','agents','patches','collectibles'):
+                    merged.setdefault(key, [])
+                _CASE_BUILDER_CATALOG_CACHE = merged
+                _CASE_BUILDER_CATALOG_AT = time.time()
+                # Populate shared image map so selected agents/stickers resolve
+                # identically in case detail, roulette and drop feed.
+                for records in merged.values():
+                    for row in records:
+                        k = normalize_skin_image_name(row['name'])
+                        if k: _catalog_images[k] = row['image']
+    allowed = {'all':None,'skins':'skins','knives_gloves':'knives_gloves','stickers':'stickers','agents':'agents','patches':'patches','collectibles':'collectibles'}
+    selected = allowed.get(category, None)
+    records = []
+    for key, items in _CASE_BUILDER_CATALOG_CACHE.items():
+        if selected and key != selected: continue
+        records.extend(items)
+    query = normalize_skin_image_name(q)
+    if query:
+        records = [x for x in records if query in normalize_skin_image_name(x['name'])]
+    records.sort(key=lambda x:x['name'].casefold())
+    limit = max(1,min(500,int(limit or 250)))
+    return {'items':records[:limit], 'total':len(records), 'categories':{k:len(v) for k,v in _CASE_BUILDER_CATALOG_CACHE.items()}}
+
+@app.get('/api/admin/case-builder/cases')
+async def admin_case_builder_cases(user=Depends(authorized_user)):
+    require_admin(user)
+    custom = await load_custom_cases()
+    builtins = [dict(c, builtin=True) for c in CASES if not str(c.get('id','')).startswith('custom_')]
+    return {'cases':builtins + [dict(c, builtin=False) for c in custom]}
+
+@app.post('/api/admin/case-builder/cases')
+async def admin_case_builder_save(payload: dict, user=Depends(authorized_user)):
+    require_admin(user)
+    await ensure_case_builder_schema()
+    case_id = str(payload.get('id') or '').strip()
+    if not case_id:
+        case_id = 'custom_' + secrets.token_hex(6)
+    builtin_ids = {str(c.get('id')) for c in _CASES_BASELINE}
+    if case_id not in builtin_ids and not re.fullmatch(r'custom_[a-f0-9]{6,24}',case_id):
+        raise HTTPException(400,'Некорректный ID кейса')
+    name = re.sub(r'\s+',' ',str(payload.get('name') or '').strip())[:64]
+    if not name: raise HTTPException(400,'Укажи название кейса')
+    try:
+        price = int(payload.get('price_cents',0))
+    except Exception: raise HTTPException(400,'Некорректная цена')
+    if not 0 <= price <= 100000000: raise HTTPException(400,'Цена вне допустимого диапазона')
+    incoming = payload.get('items')
+    if not isinstance(incoming,list) or not incoming: raise HTTPException(400,'Добавь хотя бы один предмет')
+    items=[]
+    for row in incoming[:300]:
+        if not isinstance(row,dict): continue
+        item_name=str(row.get('name') or '').strip()[:180]
+        kind=str(row.get('kind') or 'Other')[:32]
+        value=int(row.get('value_cents') or 0)
+        if not item_name or value < 0: continue
+        # The catalog item ID/name is retained exactly; this is also the resolver key.
+        items.append((item_name,kind,value,value))
+    if not items: raise HTTPException(400,'Нет корректных предметов')
+    cover = str(payload.get('case_image_url') or '').strip()[:1000]
+    if cover and not (cover.startswith('https://') or cover.startswith('/static/')):
+        raise HTTPException(400,'Обложка должна быть HTTPS-ссылкой или локальным файлом')
+    previous = next((c for c in _CASES_BASELINE if c['id']==case_id), {})
+    case = {'id':case_id,'name':name.upper(),'emoji':str(payload.get('emoji') or previous.get('emoji') or '🎁'),
+            'case_market_name':str(previous.get('case_market_name') or ''),
+            'case_image_url':cover or previous.get('case_image_url',''),
+            'price':price,'lo':min(x[2] for x in items),
+            'hi':max(x[3] for x in items),'color':str(payload.get('color') or previous.get('color') or '#8065ff')[:16],
+            'items':items,'is_custom':case_id.startswith('custom_')}
+    now=time.time()
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await con.execute('INSERT INTO custom_cases(id,payload,created_at,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at',
+                          (case_id,json.dumps(case,ensure_ascii=False),now,now))
+        await con.commit()
+    await load_custom_cases()
+    return {'ok':True,'case':case}
+
+@app.delete('/api/admin/case-builder/cases/{case_id}')
+async def admin_case_builder_delete(case_id: str, user=Depends(authorized_user)):
+    require_admin(user)
+    if not case_id.startswith('custom_'): raise HTTPException(400,'Стандартные кейсы нельзя удалить')
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await con.execute('DELETE FROM custom_cases WHERE id=?',(case_id,))
+        await con.commit()
+    await load_custom_cases()
+    return {'ok':True}
+
+@app.post('/api/admin/case-builder/upload-cover')
+async def admin_case_builder_upload_cover(payload: dict, user=Depends(authorized_user)):
+    require_admin(user)
+    data=str(payload.get('data') or '')
+    if ',' in data: data=data.split(',',1)[1]
+    try: raw=base64.b64decode(data,validate=True)
+    except Exception: raise HTTPException(400,'Некорректное изображение')
+    if len(raw)>5*1024*1024: raise HTTPException(413,'Максимальный размер обложки — 5 МБ')
+    ext=str(payload.get('ext') or 'png').lower()
+    if ext not in ('png','jpg','jpeg','webp'): raise HTTPException(400,'Формат: PNG, JPG или WEBP')
+    folder=WEB_DIR/'assets'/'cases'/'custom'
+    folder.mkdir(parents=True,exist_ok=True)
+    filename='case-'+secrets.token_hex(8)+'.'+('jpg' if ext=='jpeg' else ext)
+    (folder/filename).write_bytes(raw)
+    return {'ok':True,'url':'/static/assets/cases/custom/'+filename}
+
+@app.get('/api/admin/case-builder/image-check')
+async def admin_case_builder_image_check(name: str, user=Depends(authorized_user)):
+    require_admin(user)
+    url=await get_catalog_image(name)
+    return {'name':name,'image_url':url,'found':bool(url)}
+
+
 @app.on_event('startup')
 async def start_crash_background_worker():
     global _crash_worker_task
@@ -8550,6 +9287,194 @@ async def giveaway_expiry_worker():
 
 
 _giveaway_expiry_task=None
+
+# =========================================================
+# CASE BUILDER — persistent custom cases and complete CS2 item catalogue
+# =========================================================
+_CASE_BUILDER_CATALOG_CACHE = {}
+_CASE_BUILDER_CATALOG_AT = 0.0
+_CASE_BUILDER_CATALOG_LOCK = asyncio.Lock()
+
+async def ensure_case_builder_schema():
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        await con.execute("""CREATE TABLE IF NOT EXISTS custom_cases (
+            id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at REAL NOT NULL,
+            updated_at REAL NOT NULL)""")
+        await con.commit()
+
+async def load_custom_cases():
+    """Merge persistent admin-created cases into the existing live case list."""
+    await ensure_case_builder_schema()
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        cur = await con.execute("SELECT payload FROM custom_cases ORDER BY created_at ASC")
+        rows = await cur.fetchall()
+    custom = []
+    for (raw,) in rows:
+        try:
+            item = json.loads(raw)
+            if isinstance(item, dict) and item.get('id','').startswith('custom_'):
+                custom.append(item)
+        except Exception:
+            continue
+    global CASES
+    CASES[:] = [c for c in CASES if not str(c.get('id','')).startswith('custom_')]
+    CASES.extend(custom)
+    return custom
+
+@app.get('/api/admin/case-builder/catalog')
+async def admin_case_builder_catalog(category: str = 'all', q: str = '', limit: int = 250, user=Depends(authorized_user)):
+    require_admin(user)
+    global _CASE_BUILDER_CATALOG_CACHE, _CASE_BUILDER_CATALOG_AT
+    now = time.time()
+    if not _CASE_BUILDER_CATALOG_CACHE or now - _CASE_BUILDER_CATALOG_AT > IMAGE_CACHE_TTL:
+        async with _CASE_BUILDER_CATALOG_LOCK:
+            if not _CASE_BUILDER_CATALOG_CACHE or time.time() - _CASE_BUILDER_CATALOG_AT > IMAGE_CACHE_TTL:
+                feeds = {
+                    'skins': 'skins.json', 'stickers': 'stickers.json', 'agents': 'agents.json',
+                    'knives_gloves': 'skins.json', 'patches': 'patches.json',
+                    'collectibles': 'collectibles.json'
+                }
+                merged = {}
+                timeout = aiohttp.ClientTimeout(total=90, connect=12, sock_read=30)
+                async with aiohttp.ClientSession(timeout=timeout, headers={'User-Agent':'JAKONI-UP/CaseBuilder'}) as session:
+                    for cat, filename in feeds.items():
+                        if cat in ('skins','knives_gloves') and filename == 'skins.json' and 'skins' in merged:
+                            continue
+                        url = f'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/{filename}'
+                        try:
+                            async with session.get(url) as resp:
+                                if resp.status != 200: continue
+                                payload = await resp.json(content_type=None)
+                            if not isinstance(payload, list): continue
+                            for row in payload:
+                                if not isinstance(row, dict): continue
+                                name = str(row.get('market_hash_name') or row.get('name') or '').strip()
+                                image = str(row.get('image') or '').strip()
+                                if not name or not image.startswith('https://'): continue
+                                rarity = row.get('rarity') or {}
+                                if isinstance(rarity, dict): rarity = rarity.get('name','')
+                                kind = cat
+                                if cat == 'skins':
+                                    weapon = row.get('weapon') or {}
+                                    wname = str(weapon.get('name') if isinstance(weapon,dict) else weapon)
+                                    if 'knife' in wname.lower() or 'glove' in wname.lower(): kind='knives_gloves'
+                                    else: kind='skins'
+                                merged.setdefault(kind, []).append({
+                                    'id':str(row.get('id') or normalize_skin_image_name(name)),
+                                    'name':name, 'image':image, 'rarity':str(rarity or ''),
+                                    'kind':kind
+                                })
+                        except Exception as exc:
+                            print(f'[CASE_BUILDER_CATALOG] {filename}: {type(exc).__name__}: {exc}')
+                for key in ('skins','knives_gloves','stickers','agents','patches','collectibles'):
+                    merged.setdefault(key, [])
+                _CASE_BUILDER_CATALOG_CACHE = merged
+                _CASE_BUILDER_CATALOG_AT = time.time()
+                # Populate shared image map so selected agents/stickers resolve
+                # identically in case detail, roulette and drop feed.
+                for records in merged.values():
+                    for row in records:
+                        k = normalize_skin_image_name(row['name'])
+                        if k: _catalog_images[k] = row['image']
+    allowed = {'all':None,'skins':'skins','knives_gloves':'knives_gloves','stickers':'stickers','agents':'agents','patches':'patches','collectibles':'collectibles'}
+    selected = allowed.get(category, None)
+    records = []
+    for key, items in _CASE_BUILDER_CATALOG_CACHE.items():
+        if selected and key != selected: continue
+        records.extend(items)
+    query = normalize_skin_image_name(q)
+    if query:
+        records = [x for x in records if query in normalize_skin_image_name(x['name'])]
+    records.sort(key=lambda x:x['name'].casefold())
+    limit = max(1,min(500,int(limit or 250)))
+    return {'items':records[:limit], 'total':len(records), 'categories':{k:len(v) for k,v in _CASE_BUILDER_CATALOG_CACHE.items()}}
+
+@app.get('/api/admin/case-builder/cases')
+async def admin_case_builder_cases(user=Depends(authorized_user)):
+    require_admin(user)
+    custom = await load_custom_cases()
+    builtins = [dict(c, builtin=True) for c in CASES if not str(c.get('id','')).startswith('custom_')]
+    return {'cases':builtins + [dict(c, builtin=False) for c in custom]}
+
+@app.post('/api/admin/case-builder/cases')
+async def admin_case_builder_save(payload: dict, user=Depends(authorized_user)):
+    require_admin(user)
+    await ensure_case_builder_schema()
+    case_id = str(payload.get('id') or '').strip()
+    if not case_id:
+        case_id = 'custom_' + secrets.token_hex(6)
+    builtin_ids = {str(c.get('id')) for c in _CASES_BASELINE}
+    if case_id not in builtin_ids and not re.fullmatch(r'custom_[a-f0-9]{6,24}',case_id):
+        raise HTTPException(400,'Некорректный ID кейса')
+    name = re.sub(r'\s+',' ',str(payload.get('name') or '').strip())[:64]
+    if not name: raise HTTPException(400,'Укажи название кейса')
+    try:
+        price = int(payload.get('price_cents',0))
+    except Exception: raise HTTPException(400,'Некорректная цена')
+    if not 0 <= price <= 100000000: raise HTTPException(400,'Цена вне допустимого диапазона')
+    incoming = payload.get('items')
+    if not isinstance(incoming,list) or not incoming: raise HTTPException(400,'Добавь хотя бы один предмет')
+    items=[]
+    for row in incoming[:300]:
+        if not isinstance(row,dict): continue
+        item_name=str(row.get('name') or '').strip()[:180]
+        kind=str(row.get('kind') or 'Other')[:32]
+        value=int(row.get('value_cents') or 0)
+        if not item_name or value < 0: continue
+        # The catalog item ID/name is retained exactly; this is also the resolver key.
+        items.append((item_name,kind,value,value))
+    if not items: raise HTTPException(400,'Нет корректных предметов')
+    cover = str(payload.get('case_image_url') or '').strip()[:1000]
+    if cover and not (cover.startswith('https://') or cover.startswith('/static/')):
+        raise HTTPException(400,'Обложка должна быть HTTPS-ссылкой или локальным файлом')
+    previous = next((c for c in _CASES_BASELINE if c['id']==case_id), {})
+    case = {'id':case_id,'name':name.upper(),'emoji':str(payload.get('emoji') or previous.get('emoji') or '🎁'),
+            'case_market_name':str(previous.get('case_market_name') or ''),
+            'case_image_url':cover or previous.get('case_image_url',''),
+            'price':price,'lo':min(x[2] for x in items),
+            'hi':max(x[3] for x in items),'color':str(payload.get('color') or previous.get('color') or '#8065ff')[:16],
+            'items':items,'is_custom':case_id.startswith('custom_')}
+    now=time.time()
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await con.execute('INSERT INTO custom_cases(id,payload,created_at,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at',
+                          (case_id,json.dumps(case,ensure_ascii=False),now,now))
+        await con.commit()
+    await load_custom_cases()
+    return {'ok':True,'case':case}
+
+@app.delete('/api/admin/case-builder/cases/{case_id}')
+async def admin_case_builder_delete(case_id: str, user=Depends(authorized_user)):
+    require_admin(user)
+    if not case_id.startswith('custom_'): raise HTTPException(400,'Стандартные кейсы нельзя удалить')
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await con.execute('DELETE FROM custom_cases WHERE id=?',(case_id,))
+        await con.commit()
+    await load_custom_cases()
+    return {'ok':True}
+
+@app.post('/api/admin/case-builder/upload-cover')
+async def admin_case_builder_upload_cover(payload: dict, user=Depends(authorized_user)):
+    require_admin(user)
+    data=str(payload.get('data') or '')
+    if ',' in data: data=data.split(',',1)[1]
+    try: raw=base64.b64decode(data,validate=True)
+    except Exception: raise HTTPException(400,'Некорректное изображение')
+    if len(raw)>5*1024*1024: raise HTTPException(413,'Максимальный размер обложки — 5 МБ')
+    ext=str(payload.get('ext') or 'png').lower()
+    if ext not in ('png','jpg','jpeg','webp'): raise HTTPException(400,'Формат: PNG, JPG или WEBP')
+    folder=WEB_DIR/'assets'/'cases'/'custom'
+    folder.mkdir(parents=True,exist_ok=True)
+    filename='case-'+secrets.token_hex(8)+'.'+('jpg' if ext=='jpeg' else ext)
+    (folder/filename).write_bytes(raw)
+    return {'ok':True,'url':'/static/assets/cases/custom/'+filename}
+
+@app.get('/api/admin/case-builder/image-check')
+async def admin_case_builder_image_check(name: str, user=Depends(authorized_user)):
+    require_admin(user)
+    url=await get_catalog_image(name)
+    return {'name':name,'image_url':url,'found':bool(url)}
+
+
 @app.on_event('startup')
 async def start_giveaway_expiry_worker():
     global _giveaway_expiry_task
@@ -8937,6 +9862,194 @@ async def bot_market_worker():
 
 
 _feature_market_task = None
+
+
+
+# =========================================================
+# CASE BUILDER — persistent custom cases and complete CS2 item catalogue
+# =========================================================
+_CASE_BUILDER_CATALOG_CACHE = {}
+_CASE_BUILDER_CATALOG_AT = 0.0
+_CASE_BUILDER_CATALOG_LOCK = asyncio.Lock()
+
+async def ensure_case_builder_schema():
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        await con.execute("""CREATE TABLE IF NOT EXISTS custom_cases (
+            id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at REAL NOT NULL,
+            updated_at REAL NOT NULL)""")
+        await con.commit()
+
+async def load_custom_cases():
+    """Merge persistent admin-created cases into the existing live case list."""
+    await ensure_case_builder_schema()
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        cur = await con.execute("SELECT payload FROM custom_cases ORDER BY created_at ASC")
+        rows = await cur.fetchall()
+    custom = []
+    for (raw,) in rows:
+        try:
+            item = json.loads(raw)
+            if isinstance(item, dict) and item.get('id','').startswith('custom_'):
+                custom.append(item)
+        except Exception:
+            continue
+    global CASES
+    CASES[:] = [c for c in CASES if not str(c.get('id','')).startswith('custom_')]
+    CASES.extend(custom)
+    return custom
+
+@app.get('/api/admin/case-builder/catalog')
+async def admin_case_builder_catalog(category: str = 'all', q: str = '', limit: int = 250, user=Depends(authorized_user)):
+    require_admin(user)
+    global _CASE_BUILDER_CATALOG_CACHE, _CASE_BUILDER_CATALOG_AT
+    now = time.time()
+    if not _CASE_BUILDER_CATALOG_CACHE or now - _CASE_BUILDER_CATALOG_AT > IMAGE_CACHE_TTL:
+        async with _CASE_BUILDER_CATALOG_LOCK:
+            if not _CASE_BUILDER_CATALOG_CACHE or time.time() - _CASE_BUILDER_CATALOG_AT > IMAGE_CACHE_TTL:
+                feeds = {
+                    'skins': 'skins.json', 'stickers': 'stickers.json', 'agents': 'agents.json',
+                    'knives_gloves': 'skins.json', 'patches': 'patches.json',
+                    'collectibles': 'collectibles.json'
+                }
+                merged = {}
+                timeout = aiohttp.ClientTimeout(total=90, connect=12, sock_read=30)
+                async with aiohttp.ClientSession(timeout=timeout, headers={'User-Agent':'JAKONI-UP/CaseBuilder'}) as session:
+                    for cat, filename in feeds.items():
+                        if cat in ('skins','knives_gloves') and filename == 'skins.json' and 'skins' in merged:
+                            continue
+                        url = f'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/{filename}'
+                        try:
+                            async with session.get(url) as resp:
+                                if resp.status != 200: continue
+                                payload = await resp.json(content_type=None)
+                            if not isinstance(payload, list): continue
+                            for row in payload:
+                                if not isinstance(row, dict): continue
+                                name = str(row.get('market_hash_name') or row.get('name') or '').strip()
+                                image = str(row.get('image') or '').strip()
+                                if not name or not image.startswith('https://'): continue
+                                rarity = row.get('rarity') or {}
+                                if isinstance(rarity, dict): rarity = rarity.get('name','')
+                                kind = cat
+                                if cat == 'skins':
+                                    weapon = row.get('weapon') or {}
+                                    wname = str(weapon.get('name') if isinstance(weapon,dict) else weapon)
+                                    if 'knife' in wname.lower() or 'glove' in wname.lower(): kind='knives_gloves'
+                                    else: kind='skins'
+                                merged.setdefault(kind, []).append({
+                                    'id':str(row.get('id') or normalize_skin_image_name(name)),
+                                    'name':name, 'image':image, 'rarity':str(rarity or ''),
+                                    'kind':kind
+                                })
+                        except Exception as exc:
+                            print(f'[CASE_BUILDER_CATALOG] {filename}: {type(exc).__name__}: {exc}')
+                for key in ('skins','knives_gloves','stickers','agents','patches','collectibles'):
+                    merged.setdefault(key, [])
+                _CASE_BUILDER_CATALOG_CACHE = merged
+                _CASE_BUILDER_CATALOG_AT = time.time()
+                # Populate shared image map so selected agents/stickers resolve
+                # identically in case detail, roulette and drop feed.
+                for records in merged.values():
+                    for row in records:
+                        k = normalize_skin_image_name(row['name'])
+                        if k: _catalog_images[k] = row['image']
+    allowed = {'all':None,'skins':'skins','knives_gloves':'knives_gloves','stickers':'stickers','agents':'agents','patches':'patches','collectibles':'collectibles'}
+    selected = allowed.get(category, None)
+    records = []
+    for key, items in _CASE_BUILDER_CATALOG_CACHE.items():
+        if selected and key != selected: continue
+        records.extend(items)
+    query = normalize_skin_image_name(q)
+    if query:
+        records = [x for x in records if query in normalize_skin_image_name(x['name'])]
+    records.sort(key=lambda x:x['name'].casefold())
+    limit = max(1,min(500,int(limit or 250)))
+    return {'items':records[:limit], 'total':len(records), 'categories':{k:len(v) for k,v in _CASE_BUILDER_CATALOG_CACHE.items()}}
+
+@app.get('/api/admin/case-builder/cases')
+async def admin_case_builder_cases(user=Depends(authorized_user)):
+    require_admin(user)
+    custom = await load_custom_cases()
+    builtins = [dict(c, builtin=True) for c in CASES if not str(c.get('id','')).startswith('custom_')]
+    return {'cases':builtins + [dict(c, builtin=False) for c in custom]}
+
+@app.post('/api/admin/case-builder/cases')
+async def admin_case_builder_save(payload: dict, user=Depends(authorized_user)):
+    require_admin(user)
+    await ensure_case_builder_schema()
+    case_id = str(payload.get('id') or '').strip()
+    if not case_id:
+        case_id = 'custom_' + secrets.token_hex(6)
+    builtin_ids = {str(c.get('id')) for c in _CASES_BASELINE}
+    if case_id not in builtin_ids and not re.fullmatch(r'custom_[a-f0-9]{6,24}',case_id):
+        raise HTTPException(400,'Некорректный ID кейса')
+    name = re.sub(r'\s+',' ',str(payload.get('name') or '').strip())[:64]
+    if not name: raise HTTPException(400,'Укажи название кейса')
+    try:
+        price = int(payload.get('price_cents',0))
+    except Exception: raise HTTPException(400,'Некорректная цена')
+    if not 0 <= price <= 100000000: raise HTTPException(400,'Цена вне допустимого диапазона')
+    incoming = payload.get('items')
+    if not isinstance(incoming,list) or not incoming: raise HTTPException(400,'Добавь хотя бы один предмет')
+    items=[]
+    for row in incoming[:300]:
+        if not isinstance(row,dict): continue
+        item_name=str(row.get('name') or '').strip()[:180]
+        kind=str(row.get('kind') or 'Other')[:32]
+        value=int(row.get('value_cents') or 0)
+        if not item_name or value < 0: continue
+        # The catalog item ID/name is retained exactly; this is also the resolver key.
+        items.append((item_name,kind,value,value))
+    if not items: raise HTTPException(400,'Нет корректных предметов')
+    cover = str(payload.get('case_image_url') or '').strip()[:1000]
+    if cover and not (cover.startswith('https://') or cover.startswith('/static/')):
+        raise HTTPException(400,'Обложка должна быть HTTPS-ссылкой или локальным файлом')
+    previous = next((c for c in _CASES_BASELINE if c['id']==case_id), {})
+    case = {'id':case_id,'name':name.upper(),'emoji':str(payload.get('emoji') or previous.get('emoji') or '🎁'),
+            'case_market_name':str(previous.get('case_market_name') or ''),
+            'case_image_url':cover or previous.get('case_image_url',''),
+            'price':price,'lo':min(x[2] for x in items),
+            'hi':max(x[3] for x in items),'color':str(payload.get('color') or previous.get('color') or '#8065ff')[:16],
+            'items':items,'is_custom':case_id.startswith('custom_')}
+    now=time.time()
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await con.execute('INSERT INTO custom_cases(id,payload,created_at,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at',
+                          (case_id,json.dumps(case,ensure_ascii=False),now,now))
+        await con.commit()
+    await load_custom_cases()
+    return {'ok':True,'case':case}
+
+@app.delete('/api/admin/case-builder/cases/{case_id}')
+async def admin_case_builder_delete(case_id: str, user=Depends(authorized_user)):
+    require_admin(user)
+    if not case_id.startswith('custom_'): raise HTTPException(400,'Стандартные кейсы нельзя удалить')
+    async with aiosqlite.connect(DB_PATH,timeout=30) as con:
+        await con.execute('DELETE FROM custom_cases WHERE id=?',(case_id,))
+        await con.commit()
+    await load_custom_cases()
+    return {'ok':True}
+
+@app.post('/api/admin/case-builder/upload-cover')
+async def admin_case_builder_upload_cover(payload: dict, user=Depends(authorized_user)):
+    require_admin(user)
+    data=str(payload.get('data') or '')
+    if ',' in data: data=data.split(',',1)[1]
+    try: raw=base64.b64decode(data,validate=True)
+    except Exception: raise HTTPException(400,'Некорректное изображение')
+    if len(raw)>5*1024*1024: raise HTTPException(413,'Максимальный размер обложки — 5 МБ')
+    ext=str(payload.get('ext') or 'png').lower()
+    if ext not in ('png','jpg','jpeg','webp'): raise HTTPException(400,'Формат: PNG, JPG или WEBP')
+    folder=WEB_DIR/'assets'/'cases'/'custom'
+    folder.mkdir(parents=True,exist_ok=True)
+    filename='case-'+secrets.token_hex(8)+'.'+('jpg' if ext=='jpeg' else ext)
+    (folder/filename).write_bytes(raw)
+    return {'ok':True,'url':'/static/assets/cases/custom/'+filename}
+
+@app.get('/api/admin/case-builder/image-check')
+async def admin_case_builder_image_check(name: str, user=Depends(authorized_user)):
+    require_admin(user)
+    url=await get_catalog_image(name)
+    return {'name':name,'image_url':url,'found':bool(url)}
 
 
 @app.on_event('startup')
