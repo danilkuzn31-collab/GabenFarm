@@ -79,6 +79,7 @@ SKIN_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
 _skin_image_locks = OrderedDict()
 _SKIN_IMAGE_LOCK_LIMIT = 256
 _skin_image_download_semaphore = asyncio.Semaphore(8)
+_skin_image_proxy_semaphore = asyncio.Semaphore(6)
 _last_memory_log_at = 0.0
 
 
@@ -691,14 +692,15 @@ async def load_image_catalog(force=False):
                     FROM upgrade_catalog
                     WHERE TRIM(COALESCE(image_url,''))<>''
                 """)
-                rows = await cur.fetchall()
-            for market_name, display_name, image_url in rows:
-                image = str(image_url or '').strip()
-                if not image:
-                    continue
-                images.setdefault(normalize_item_name(market_name), image)
-                if display_name:
-                    images.setdefault(normalize_item_name(display_name), image)
+                # Stream rows instead of materializing the full upgrade catalogue
+                # as a second large Python list on the 1 GB Railway instance.
+                async for market_name, display_name, image_url in cur:
+                    image = str(image_url or '').strip()
+                    if not image:
+                        continue
+                    images.setdefault(normalize_skin_image_name(market_name), image)
+                    if display_name:
+                        images.setdefault(normalize_skin_image_name(display_name), image)
         except Exception as exc:
             print(f'[JAKONI] local image catalog read failed: {type(exc).__name__}: {exc}')
 
@@ -723,21 +725,28 @@ async def load_image_catalog(force=False):
                         continue
 
                     if isinstance(data, list):
-                        feed_rows = data
+                        feed_rows = iter(data)
+                        feed_count = len(data)
                     elif isinstance(data, dict):
-                        feed_rows = []
-                        for container_key in ('data', 'items', 'skins', 'results'):
-                            container = data.get(container_key)
-                            if isinstance(container, list):
-                                feed_rows.extend(container)
-                            elif isinstance(container, dict):
-                                feed_rows.extend(v for v in container.values() if isinstance(v, dict))
-                        if not feed_rows:
-                            feed_rows = [v for v in data.values() if isinstance(v, dict)]
+                        # Iterate nested feed containers lazily; extending one
+                        # giant list duplicated references and increased peak RSS.
+                        containers = [data.get(k) for k in ('data', 'items', 'skins', 'results')]
+                        containers = [c for c in containers if isinstance(c, (list, dict))]
+                        if containers:
+                            def iter_feed_rows(containers=containers):
+                                for container in containers:
+                                    values = container if isinstance(container, list) else container.values()
+                                    for value in values:
+                                        if isinstance(value, dict):
+                                            yield value
+                            feed_rows = iter_feed_rows()
+                        else:
+                            feed_rows = (v for v in data.values() if isinstance(v, dict))
+                        feed_count = -1
                     else:
                         continue
 
-                    print(f'[JAKONI_IMAGE_FEED] source={catalog_url} rows={len(feed_rows)}')
+                    print(f'[JAKONI_IMAGE_FEED] source={catalog_url} rows={feed_count if feed_count >= 0 else "stream"}')
                     for item in feed_rows:
                         if len(images) >= _CATALOG_IMAGE_MAP_LIMIT:
                             break
@@ -752,12 +761,12 @@ async def load_image_catalog(force=False):
                         # contains one base name + wears + StatTrak flag, whereas
                         # skins_not_grouped.json contains exact market names.
                         # Index every exact Steam hash-name variant from either shape.
-                        images.setdefault(normalize_item_name(name), image)
+                        images.setdefault(normalize_skin_image_name(name), image)
                         short_name = re.sub(
                             r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$',
                             '', name, flags=re.IGNORECASE
                         )
-                        images.setdefault(normalize_item_name(short_name), image)
+                        images.setdefault(normalize_skin_image_name(short_name), image)
                         wears = item.get('wears') or []
                         wear_names = []
                         if isinstance(wears, list):
@@ -771,11 +780,11 @@ async def load_image_catalog(force=False):
                                 if wear_name and wear_image:
                                     wear_names.append((wear_name, wear_image))
                                     variant = wear_name if '(' in wear_name else f'{short_name} ({wear_name})'
-                                    images.setdefault(normalize_item_name(variant), wear_image)
+                                    images.setdefault(normalize_skin_image_name(variant), wear_image)
                                     if item.get('stattrak'):
-                                        images.setdefault(normalize_item_name(f'StatTrak™ {variant}'), wear_image)
+                                        images.setdefault(normalize_skin_image_name(f'StatTrak™ {variant}'), wear_image)
                                     if item.get('souvenir'):
-                                        images.setdefault(normalize_item_name(f'Souvenir {variant}'), wear_image)
+                                        images.setdefault(normalize_skin_image_name(f'Souvenir {variant}'), wear_image)
 
                         # Some feed revisions expose a single wear object instead
                         # of a wears array.
@@ -784,16 +793,16 @@ async def load_image_catalog(force=False):
                             wear_name = str(wear_obj.get('name') or '').strip()
                             if wear_name:
                                 variant = f'{short_name} ({wear_name})'
-                                images.setdefault(normalize_item_name(variant), image)
+                                images.setdefault(normalize_skin_image_name(variant), image)
                                 if item.get('stattrak'):
-                                    images.setdefault(normalize_item_name(f'StatTrak™ {variant}'), image)
+                                    images.setdefault(normalize_skin_image_name(f'StatTrak™ {variant}'), image)
 
                         # Knife inventory labels sometimes prepend a decorative ★;
                         # Steam market names and LIS/CSGO-API names do not.
-                        images.setdefault(normalize_item_name('★ ' + name), image)
+                        images.setdefault(normalize_skin_image_name('★ ' + name), image)
                         for wear_name, wear_image in wear_names:
                             variant = wear_name if '(' in wear_name else f'{short_name} ({wear_name})'
-                            images.setdefault(normalize_item_name('★ ' + variant), wear_image)
+                            images.setdefault(normalize_skin_image_name('★ ' + variant), wear_image)
 
                         # Index every common Steam market-name spelling. Grouped
                         # CSGO-API entries expose one base image and a list of wears;
@@ -997,20 +1006,24 @@ async def get_catalog_image(hash_name):
     images = await load_image_catalog()
     key = normalize_skin_image_name(raw_name)
     image = images.get(key, '')
-    base = re.sub(r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', raw_name, flags=re.IGNORECASE)
-    candidates = [
-        base,
-        re.sub(r'^(?:StatTrak™?\s+|Souvenir\s+)', '', base, flags=re.IGNORECASE),
-        re.sub(r'^StatTrak™?\s+', '', raw_name, flags=re.IGNORECASE),
-        re.sub(r'^Souvenir\s+', '', raw_name, flags=re.IGNORECASE)
-    ]
+    # Preserve item identity while resolving wear variants. In particular, a
+    # missing StatTrak/Souvenir image must never silently become the ordinary
+    # finish's image; that creates visually incorrect inventory and prizes.
+    clean_name = re.sub(r'^(?:★|☆)\s*', '', raw_name).strip()
+    identity = ''
+    identity_match = re.match(r'^(StatTrak(?:™|\u2122)?|Souvenir)\s+', clean_name, re.I)
+    if identity_match:
+        identity = identity_match.group(1) + ' '
+        clean_name = clean_name[identity_match.end():]
+    base = re.sub(r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', clean_name, flags=re.IGNORECASE)
+    candidates = [identity + base]
     for candidate in candidates:
         if image:
             break
         image = images.get(normalize_skin_image_name(candidate), '')
 
     if not image:
-        wanted = normalize_skin_image_name(candidates[0])
+        wanted = normalize_skin_image_name(identity + base)
         for catalog_name, catalog_image in images.items():
             if catalog_name == wanted or catalog_name.startswith(wanted + ' ('):
                 image = catalog_image
@@ -3105,14 +3118,17 @@ async def skin_image_proxy(name: str, retry: int = 0):
 
     timeout = aiohttp.ClientTimeout(total=18, connect=5, sock_read=12)
     try:
-        async with aiohttp.ClientSession(timeout=timeout, headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36','Accept':'image/avif,image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8','Referer':'https://steamcommunity.com/'}) as session:
-            async with session.get(image_url, allow_redirects=True) as resp:
-                content_type = (resp.headers.get('Content-Type') or '').split(';')[0].strip().lower()
-                body = await resp.read()
-                if resp.status != 200 or not content_type.startswith('image/') or not (256 <= len(body) <= 5*1024*1024):
-                    raise HTTPException(404, f'Источник изображения вернул HTTP {resp.status}')
-                await _store_skin_image_blob(normalized, requested_name, content_type, body, image_url)
-                return Response(content=body, media_type=content_type, headers={'Cache-Control':'public, max-age=604800, stale-while-revalidate=2592000','X-Content-Type-Options':'nosniff','X-JAKONI-Image-Proxy':'1','X-JAKONI-Image-Cache':'MISS','ETag':'"'+hashlib.sha256(body).hexdigest()[:24]+'"'})
+        async with _skin_image_proxy_semaphore:
+            async with aiohttp.ClientSession(timeout=timeout, headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36','Accept':'image/avif,image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8','Referer':'https://steamcommunity.com/'}) as session:
+                async with session.get(image_url, allow_redirects=True) as resp:
+                    content_type = (resp.headers.get('Content-Type') or '').split(';')[0].strip().lower()
+                    if resp.status != 200 or not content_type.startswith('image/'):
+                        raise HTTPException(404, f'Источник изображения вернул HTTP {resp.status}')
+                    body = await resp.content.read(5*1024*1024 + 1)
+                    if not (256 <= len(body) <= 5*1024*1024):
+                        raise HTTPException(404, 'Источник изображения вернул пустой или слишком большой файл')
+                    await _store_skin_image_blob(normalized, requested_name, content_type, body, image_url)
+                    return Response(content=body, media_type=content_type, headers={'Cache-Control':'public, max-age=604800, stale-while-revalidate=2592000','X-Content-Type-Options':'nosniff','X-JAKONI-Image-Proxy':'1','X-JAKONI-Image-Cache':'MISS','ETag':'"'+hashlib.sha256(body).hexdigest()[:24]+'"'})
     except HTTPException:
         raise
     except Exception as exc:
@@ -7581,36 +7597,43 @@ async def _crash_advance(con, now=None):
         elapsed = max(0.0, now - started_at)
         current_multiplier = _crash_live_multiplier(crash_at, elapsed)
 
-        # The server's crash deadline is authoritative. Never settle an
-        # automatic cashout on a request that arrives at/after the crash time,
-        # even though the displayed multiplier is capped at crash_at.
+        # Automatic cashout is evaluated against the *scheduled server time*
+        # at which its target multiplier was crossed, not against the worker's
+        # sampled multiplier. A 100 ms worker tick can otherwise jump from below
+        # the target to after the crash and incorrectly lose a valid auto-cashout.
+        # A target is valid only when it is strictly below the committed crash
+        # point; the WebApp never participates in this decision.
         crash_deadline = started_at + max(0.0, duration)
-        if now < crash_deadline and current_multiplier < crash_at:
-            cur = await con.execute(
-                """SELECT user_id,remaining_stake_cents,bet_kind,inventory_item_id,auto_cashout_multiplier
-                   FROM crash_bets WHERE round_id=? AND status='active'
-                   AND auto_cashout_multiplier>0 AND auto_cashout_multiplier<= ?""",
-                (round_id, current_multiplier)
-            )
-            auto_rows = await cur.fetchall()
-        else:
-            auto_rows = []
+        cur = await con.execute(
+            """SELECT user_id,remaining_stake_cents,bet_kind,inventory_item_id,auto_cashout_multiplier
+               FROM crash_bets WHERE round_id=? AND status='active'
+               AND auto_cashout_multiplier>0""",
+            (round_id,)
+        )
+        auto_rows = await cur.fetchall()
         for bet in auto_rows:
             uid, remaining, kind, inventory_id, auto_mult = bet
-            auto_mult = float(auto_mult or 0)
-            if auto_mult < 1.0 or auto_mult >= crash_at:
+            try:
+                auto_mult = float(auto_mult or 0)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(auto_mult) or auto_mult < 1.0 or auto_mult >= crash_at:
+                continue
+            target_elapsed = math.log(auto_mult) / 0.12
+            target_at = started_at + target_elapsed
+            if now + 1e-9 < target_at or target_at >= crash_deadline:
                 continue
             payout = int(int(remaining or 0) * auto_mult)
             cur2 = await con.execute(
                 """UPDATE crash_bets SET status='cashed',cashout_multiplier=?,
                    payout_cents=payout_cents+?,remaining_stake_cents=0,cashed_at=?
                    WHERE round_id=? AND user_id=? AND status='active'""",
-                (auto_mult, payout, now, round_id, int(uid))
+                (auto_mult, payout, target_at, round_id, int(uid))
             )
             if cur2.rowcount != 1:
                 continue
             reward = await _crash_settle_payout(
-                con, int(uid), payout, str(kind or 'balance'), round_id, auto_mult, now
+                con, int(uid), payout, str(kind or 'balance'), round_id, auto_mult, target_at
             )
             if str(kind or 'balance') == 'item' and int(inventory_id or 0):
                 await con.execute(
