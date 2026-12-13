@@ -294,7 +294,7 @@ _catalog_loaded_at = 0
 _catalog_images = {}
 # Keep the in-process image index bounded; the durable SQLite/local-file cache
 # remains the source of truth for images outside this hot lookup set.
-_CATALOG_IMAGE_MAP_LIMIT = 12000
+_CATALOG_IMAGE_MAP_LIMIT = 24000
 _case_images = {}
 # Кэш изображений кейсов: обязательно объявляем до первого запроса /api/cases.
 _case_catalog_loaded_at = 0
@@ -707,7 +707,10 @@ async def load_image_catalog(force=False):
         # Public feeds provide artwork for case skins that are not in the
         # user's fixed upgrade snapshot (e.g. stickers, knives and older skins).
         timeout = aiohttp.ClientTimeout(total=40, connect=10, sock_read=25)
-        urls = (STEAM_CATALOG_GROUPED_URL, STEAM_CATALOG_URL, STEAM_CATALOG_FALLBACK_URL)
+        # Exact per-item rows must be indexed before grouped rows. The grouped feed
+        # expands each skin into many aliases and could previously consume the
+        # bounded map before later ordinary market-hash names were reached.
+        urls = (STEAM_CATALOG_URL, STEAM_CATALOG_GROUPED_URL, STEAM_CATALOG_FALLBACK_URL)
         try:
             async with aiohttp.ClientSession(
                 timeout=timeout,
@@ -754,19 +757,23 @@ async def load_image_catalog(force=False):
                             continue
                         name = str(item.get('market_hash_name') or item.get('name') or '').strip()
                         image = str(item.get('image') or item.get('image_url') or item.get('thumbnail') or '').strip()
-                        if not name or not image or not image.startswith(('https://', 'http://', '/static/')):
+                        if not name:
                             continue
+                        if image and not image.startswith(('https://', 'http://', '/static/')):
+                            image = ''
 
                         # ByMykel grouped skins.json is the fast primary feed. It
                         # contains one base name + wears + StatTrak flag, whereas
                         # skins_not_grouped.json contains exact market names.
                         # Index every exact Steam hash-name variant from either shape.
-                        images.setdefault(normalize_skin_image_name(name), image)
+                        if image:
+                            images.setdefault(normalize_skin_image_name(name), image)
                         short_name = re.sub(
                             r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$',
                             '', name, flags=re.IGNORECASE
                         )
-                        images.setdefault(normalize_skin_image_name(short_name), image)
+                        if image:
+                            images.setdefault(normalize_skin_image_name(short_name), image)
                         wears = item.get('wears') or []
                         wear_names = []
                         if isinstance(wears, list):
@@ -788,18 +795,26 @@ async def load_image_catalog(force=False):
 
                         # Some feed revisions expose a single wear object instead
                         # of a wears array.
+                        # A grouped feed row may have no top-level image while
+                        # its individual wear entries do. Do not discard those rows.
+                        if not image and wear_names:
+                            image = wear_names[0][1]
                         wear_obj = item.get('wear')
                         if isinstance(wear_obj, dict):
-                            wear_name = str(wear_obj.get('name') or '').strip()
-                            if wear_name:
-                                variant = f'{short_name} ({wear_name})'
-                                images.setdefault(normalize_skin_image_name(variant), image)
+                            wear_name = str(wear_obj.get('name') or wear_obj.get('market_hash_name') or '').strip()
+                            wear_image = str(wear_obj.get('image') or image).strip()
+                            if wear_name and wear_image.startswith(('https://', 'http://', '/static/')):
+                                variant = wear_name if '(' in wear_name else f'{short_name} ({wear_name})'
+                                images.setdefault(normalize_skin_image_name(variant), wear_image)
                                 if item.get('stattrak'):
-                                    images.setdefault(normalize_skin_image_name(f'StatTrak™ {variant}'), image)
+                                    images.setdefault(normalize_skin_image_name(f'StatTrak™ {variant}'), wear_image)
+                                if not image:
+                                    image = wear_image
 
                         # Knife inventory labels sometimes prepend a decorative ★;
                         # Steam market names and LIS/CSGO-API names do not.
-                        images.setdefault(normalize_skin_image_name('★ ' + name), image)
+                        if image:
+                            images.setdefault(normalize_skin_image_name('★ ' + name), image)
                         for wear_name, wear_image in wear_names:
                             variant = wear_name if '(' in wear_name else f'{short_name} ({wear_name})'
                             images.setdefault(normalize_skin_image_name('★ ' + variant), wear_image)
@@ -808,12 +823,13 @@ async def load_image_catalog(force=False):
                         # CSGO-API entries expose one base image and a list of wears;
                         # they do not always expose per-wear image URLs.
                         alias_wears = item.get('wears') or []
-                        for alias in _skin_image_aliases(
-                            name, alias_wears,
-                            bool(item.get('stattrak')), bool(item.get('souvenir'))
-                        ):
-                            if len(images) < _CATALOG_IMAGE_MAP_LIMIT:
-                                images.setdefault(normalize_skin_image_name(alias), image)
+                        if image:
+                            for alias in _skin_image_aliases(
+                                name, alias_wears,
+                                bool(item.get('stattrak')), bool(item.get('souvenir'))
+                            ):
+                                if len(images) < _CATALOG_IMAGE_MAP_LIMIT:
+                                    images.setdefault(normalize_skin_image_name(alias), image)
                     # Release the decoded third-party catalogue before requesting
                     # another large feed; only the bounded URL index is retained.
                     del data, feed_rows
@@ -944,8 +960,8 @@ async def fetch_steam_image(session, hash_name, app_id=STEAM_APP_ID):
                     if normalize_item_name(result_name) == wanted:
                         chosen = result
                         break
-                if chosen is None and results:
-                    chosen = results[0]
+                # Never use the first search result as a guess: Steam may return
+                # a different wear, StatTrak or similarly named finish.
                 if chosen:
                     desc = chosen.get('asset_description') or {}
                     icon = desc.get('icon_url') or chosen.get('icon_url') or ''
