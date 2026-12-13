@@ -1854,30 +1854,9 @@ async def get_profile_medals(con, uid):
         row = await cur.fetchone()
         return int(row[0] or 0)
 
-    # Keep profile counters tied to persisted server-side activity.  Older builds
-    # did not write every activity to game_actions, so use the corresponding
-    # durable event/history tables as a compatibility source as well.
-    # Normalize historical action labels: older deployments used different
-    # casing/spacing, and some activity was recorded only in economy_events.
-    cases_actions = await count("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND LOWER(TRIM(game)) IN ('case','promo_case')")
-    case_events = 0
-    try:
-        cur = await con.execute("SELECT details_json FROM economy_events WHERE user_id=? AND LOWER(TRIM(event_type))='paid_case_spend'", (uid,))
-        for (raw_details,) in await cur.fetchall():
-            try:
-                details = json.loads(raw_details or '{}')
-                case_events += max(1, int(details.get('count', 1) or 1))
-            except Exception:
-                case_events += 1
-    except Exception:
-        pass
-    cases = max(cases_actions, case_events)
-    upgrades_actions = await count("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND LOWER(TRIM(game)) IN ('upgrade','mystery_upgrade')")
-    upgrades_events = await count("SELECT COUNT(*) FROM economy_events WHERE user_id=? AND LOWER(TRIM(event_type)) IN ('upgrade_attempt','mystery_upgrade')")
-    upgrades = max(upgrades_actions, upgrades_events)
-    contracts_actions = await count("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND LOWER(TRIM(game))='contract'")
-    contracts_history = await count("SELECT COUNT(*) FROM contract_history WHERE user_id=?")
-    contracts = max(contracts_actions, contracts_history)
+    cases = await count("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND game IN ('case','promo_case')")
+    upgrades = await count("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND game='upgrade'")
+    contracts = await count("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND game='contract'")
     tasks = await count("SELECT COUNT(*) FROM task_claims WHERE user_id=?")
     referrals = await count("SELECT COUNT(*) FROM users WHERE referrer_id=?", (uid,))
     today = time.strftime('%Y-%m-%d', time.gmtime())
@@ -2407,30 +2386,6 @@ async def me(user=Depends(authorized_user)):
         cur = await con.execute('SELECT telegram_notifications FROM user_settings WHERE user_id=?', (uid,))
         notify_row = await cur.fetchone()
 
-        # Profile counters use the same durable sources as medals and support
-        # older records written before all games were logged consistently.
-        cur = await con.execute("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND LOWER(TRIM(game)) IN ('case','promo_case')", (uid,))
-        cases_actions = int((await cur.fetchone())[0] or 0)
-        case_events = 0
-        cur = await con.execute("SELECT details_json FROM economy_events WHERE user_id=? AND LOWER(TRIM(event_type))='paid_case_spend'", (uid,))
-        for (raw_details,) in await cur.fetchall():
-            try:
-                details = json.loads(raw_details or '{}')
-                case_events += max(1, int(details.get('count', 1) or 1))
-            except Exception:
-                case_events += 1
-        opened_cases = max(cases_actions, case_events)
-        cur = await con.execute("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND LOWER(TRIM(game)) IN ('upgrade','mystery_upgrade')", (uid,))
-        upgrades_actions = int((await cur.fetchone())[0] or 0)
-        cur = await con.execute("SELECT COUNT(*) FROM economy_events WHERE user_id=? AND LOWER(TRIM(event_type)) IN ('upgrade_attempt','mystery_upgrade')", (uid,))
-        upgrades_events = int((await cur.fetchone())[0] or 0)
-        upgrade_count = max(upgrades_actions, upgrades_events)
-        cur = await con.execute("SELECT COUNT(*) FROM game_actions WHERE user_id=? AND LOWER(TRIM(game))='contract'", (uid,))
-        contracts_actions = int((await cur.fetchone())[0] or 0)
-        cur = await con.execute("SELECT COUNT(*) FROM contract_history WHERE user_id=?", (uid,))
-        contracts_history = int((await cur.fetchone())[0] or 0)
-        contract_count = max(contracts_actions, contracts_history)
-
     return {
         'id': uid,
         'is_admin': uid in {1001346082, 5281303052},
@@ -2446,9 +2401,6 @@ async def me(user=Depends(authorized_user)):
         'snow_enabled': bool(st[1]) if st and len(st)>1 else True,
         'telegram_notifications': bool(notify_row[0]) if notify_row else False,
         'medals': medals,
-        'opened_cases': opened_cases,
-        'upgrade_count': upgrade_count,
-        'contract_count': contract_count,
         'referral_link': (
             f'https://t.me/{BOT_USERNAME}?start={uid}'
             if BOT_USERNAME else ''
@@ -4874,18 +4826,19 @@ async def mystery_upgrade(payload: dict, user=Depends(authorized_user)):
         if source_value <= 0:
             await con.rollback()
             raise HTTPException(400, 'У этого предмета некорректная стоимость')
+        # Mystery Upgrade has a 30 🌑 minimum ONLY for the input item.
+        # The output remains eligible from 0.2x, even when it is below 30 🌑.
         if source_value < 3000:
             await con.rollback()
-            raise HTTPException(400, 'Для Mystery Upgrade доступны только скины стоимостью от 30 🌑')
+            raise HTTPException(400, 'Для Mystery Upgrade нужен исходный предмет стоимостью от 30 🌑. Результат может быть дешевле 30 🌑.')
 
         cur = await con.execute(
             """SELECT market_hash_name,display_name,price_cents,image_url
                FROM upgrade_catalog
                WHERE price_cents BETWEEN ? AND ?
-                 AND price_cents >= 3000
                  AND market_hash_name NOT LIKE 'DOTA2::%'
                ORDER BY price_cents""",
-            (max(3000, (source_value + 4) // 5), int(source_value * 3.0))
+            ((source_value + 4) // 5, int(source_value * 3.0))
         )
         catalog_rows = await cur.fetchall()
         if not catalog_rows:
@@ -6113,9 +6066,13 @@ async def admin_user_detail(user_id:int,user=Depends(authorized_user)):
         history = [dict(r) for r in await cur.fetchall()]
         cur = await con.execute('SELECT game,COUNT(*) AS total FROM game_actions WHERE user_id=? GROUP BY game',(user_id,))
         activity = [dict(r) for r in await cur.fetchall()]
+        # Подробная история последних игровых действий для админ-профиля.
+        cur = await con.execute('''SELECT id,game,amount,detail,created_at
+            FROM game_actions WHERE user_id=? ORDER BY id DESC LIMIT 30''',(user_id,))
+        game_history = [dict(r) for r in await cur.fetchall()]
         cur = await con.execute('SELECT COUNT(*) FROM users WHERE referrer_id=?',(user_id,))
         refs = int((await cur.fetchone())[0] or 0)
-    return {'user':dict(row),'ledger':history,'activity':activity,'referrals':refs}
+    return {'user':dict(row),'ledger':history,'activity':activity,'game_history':game_history,'referrals':refs}
 
 
 @app.post('/api/admin/users/{user_id}/security')
@@ -7655,21 +7612,20 @@ async def race_skin_catalog(user=Depends(authorized_user)):
         cur = await con.execute("""SELECT COUNT(*) FROM race_skin_catalog
             WHERE TRIM(image_url)<>'' AND TRIM(display_name)<>''""")
         cached_count = int((await cur.fetchone())[0] or 0)
-        if cached_count != 150:
-            # Rebuild old 50-skin caches and any incomplete cache. Select across
-            # the full 100..5000 RUB interval, not merely the cheapest items.
+        if cached_count != 250:
+            # Rebuild older/incomplete caches. Select across the full 200..20000 RUB interval.
             cur = await con.execute("""SELECT market_hash_name,display_name,image_url,price_cents
                 FROM upgrade_catalog
                 WHERE market_hash_name NOT LIKE 'DOTA2::%'
-                  AND price_cents BETWEEN 10000 AND 500000
+                  AND price_cents BETWEEN 20000 AND 2000000
                   AND TRIM(COALESCE(display_name,''))<>''
                 ORDER BY price_cents ASC, display_name COLLATE NOCASE ASC""")
             candidates = await cur.fetchall()
-            if len(candidates) < 150:
+            if len(candidates) < 250:
                 await con.rollback()
-                raise HTTPException(503, f'Для реферальной гонки нужно 150 скинов от 100 до 5000 ₽. В каталоге найдено {len(candidates)}.')
-            if len(candidates) > 150:
-                indices = [round(i * (len(candidates)-1) / 149) for i in range(150)]
+                raise HTTPException(503, f'Для реферальной гонки нужно 250 скинов от 200 до 20000 ₽. В каталоге найдено {len(candidates)}.')
+            if len(candidates) > 250:
+                indices = [round(i * (len(candidates)-1) / 249) for i in range(250)]
                 candidates = [candidates[i] for i in indices]
             prepared = []
             image_map = await load_image_catalog()
@@ -7689,21 +7645,34 @@ async def race_skin_catalog(user=Depends(authorized_user)):
         cur = await con.execute("""SELECT market_hash_name,display_name,image_url
             FROM race_skin_catalog
             WHERE TRIM(image_url)<>'' AND TRIM(display_name)<>''
-            ORDER BY display_name COLLATE NOCASE LIMIT 150""")
+            ORDER BY display_name COLLATE NOCASE LIMIT 250""")
         rows = await cur.fetchall()
-    if len(rows) != 150:
-        raise HTTPException(503, f'В каталоге реферальной гонки должно быть 150 скинов, сейчас доступно {len(rows)}')
-    return {'skins':[{'id':r[0],'name':r[1],'image':r[2]} for r in rows], 'count':150, 'min_price_rub':100, 'max_price_rub':5000}
+    if len(rows) != 250:
+        raise HTTPException(503, f'В каталоге реферальной гонки должно быть 250 скинов, сейчас доступно {len(rows)}')
+    return {'skins':[{'id':r[0],'name':r[1],'image':r[2]} for r in rows], 'count':250, 'min_price_rub':200, 'max_price_rub':20000}
 
 
 @app.post('/api/admin/race/timer/start')
-async def admin_start_race_timer(user=Depends(authorized_user)):
-    require_admin(user); now=time.time(); end=now+7*24*60*60
+async def admin_start_race_timer(payload: dict = None, user=Depends(authorized_user)):
+    require_admin(user)
+    payload = payload or {}
+    try:
+        days = int(payload.get('days', 7) or 0)
+        hours = int(payload.get('hours', 0) or 0)
+        minutes = int(payload.get('minutes', 0) or 0)
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(400, 'Укажи корректную продолжительность гонки')
+    if days < 0 or hours < 0 or hours > 23 or minutes < 0 or minutes > 59:
+        raise HTTPException(400, 'Дни должны быть неотрицательными, часы 0–23, минуты 0–59')
+    duration = days * 86400 + hours * 3600 + minutes * 60
+    if duration < 60 or duration > 365 * 86400:
+        raise HTTPException(400, 'Продолжительность гонки должна быть от 1 минуты до 365 дней')
+    now = time.time(); end = now + duration
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
-        await con.execute('UPDATE race_settings SET started_at=?,ends_at=?,active=1 WHERE id=1',(now,end))
+        await con.execute('UPDATE race_settings SET started_at=?,ends_at=?,active=1 WHERE id=1', (now, end))
         await con.execute('DELETE FROM race_participants')
         await con.commit()
-    return {'ok':True,'started_at':now,'ends_at':end,'duration_seconds':604800}
+    return {'ok': True, 'started_at': now, 'ends_at': end, 'duration_seconds': duration}
 
 
 @app.post('/api/admin/race/timer/stop')
@@ -8838,6 +8807,7 @@ async def join_giveaway(giveaway_id:int,payload:dict,user=Depends(authorized_use
             if not await verify_task_subscription((None,None,None,None,None,channel), uid):
                 raise HTTPException(403,'Для участия подпишись на указанный Telegram-канал, затем нажми «Принять участие» ещё раз.')
         min_deposit=int(conditions.get('min_lifetime_deposit_cents') or 0)
+        deposit_period=max(0,int(conditions.get('min_deposit_period_seconds') or 0))
         if min_deposit>0:
             # Ensure the payment ledger exists even on older SQLite databases,
             # then add the base-credit columns before checking lifetime deposits.
@@ -8852,10 +8822,15 @@ async def join_giveaway(giveaway_id:int,payload:dict,user=Depends(authorized_use
             await ensure_profile_progress_schema(con)
             # End any schema-migration transaction before acquiring the write lock.
             await con.commit()
-            cur=await con.execute("SELECT COALESCE(SUM(CASE WHEN base_credit_cents>0 THEN base_credit_cents ELSE credit_cents END),0) FROM star_payments WHERE user_id=? AND status='paid'",(uid,))
+            if deposit_period>0:
+                period_start=now-deposit_period
+                cur=await con.execute("SELECT COALESCE(SUM(CASE WHEN base_credit_cents>0 THEN base_credit_cents ELSE credit_cents END),0) FROM star_payments WHERE user_id=? AND status='paid' AND CASE WHEN paid_at>0 THEN paid_at ELSE created_at END>=?",(uid,period_start))
+            else:
+                cur=await con.execute("SELECT COALESCE(SUM(CASE WHEN base_credit_cents>0 THEN base_credit_cents ELSE credit_cents END),0) FROM star_payments WHERE user_id=? AND status='paid'",(uid,))
             deposited=int((await cur.fetchone())[0] or 0)
             if deposited < min_deposit:
-                raise HTTPException(403,f'Для участия нужен депозит за всё время не менее {min_deposit/100:.2f} 🌑. Сейчас учтено {deposited/100:.2f} 🌑.')
+                period_label={86400:'за последние сутки',172800:'за последние 2 дня',259200:'за последние 3 дня',604800:'за последние 7 дней',1209600:'за последние 14 дней',2592000:'за последние 30 дней'}.get(deposit_period,'за всё время' if deposit_period==0 else 'за выбранный период')
+                raise HTTPException(403,f'Для участия нужен депозит не менее {min_deposit/100:.2f} 🌑 {period_label}. Сейчас учтено {deposited/100:.2f} 🌑.')
         is_free=(g[1]=='free')
         tickets=1 if is_free else raw_tickets
         if is_free and raw_tickets!=1:
@@ -8946,12 +8921,16 @@ async def admin_create_giveaway(payload:dict,user=Depends(authorized_user)):
             raise HTTPException(400,'Укажи корректный @username канала или числовой ID канала')
     try:
         min_deposit=max(0,min(100000000,int(raw_conditions.get('min_lifetime_deposit_cents') or 0)))
+        deposit_period=max(0,int(raw_conditions.get('min_deposit_period_seconds') or 0))
     except (TypeError,ValueError,OverflowError):
-        raise HTTPException(400,'Некорректный минимальный депозит')
+        raise HTTPException(400,'Некорректный минимальный депозит или период')
+    allowed_deposit_periods={0,86400,172800,259200,604800,1209600,2592000}
+    if deposit_period not in allowed_deposit_periods:
+        raise HTTPException(400,'Выбери допустимый период проверки депозита')
     sponsor_url=str(raw_conditions.get('telegram_join_url') or '').strip()[:500]
     if sponsor_url and not re.fullmatch(r'https://t\.me/(?:\+[A-Za-z0-9_-]+|[A-Za-z0-9_]{5,32}(?:\?[^\s]*)?)',sponsor_url):
         raise HTTPException(400,'Ссылка спонсора должна быть вида https://t.me/...')
-    conditions={'telegram_channel':channel,'telegram_join_url':sponsor_url,'min_lifetime_deposit_cents':min_deposit}
+    conditions={'telegram_channel':channel,'telegram_join_url':sponsor_url,'min_lifetime_deposit_cents':min_deposit,'min_deposit_period_seconds':deposit_period}
     if entry=='free': max_tickets=1
     if not title or ends<=time.time():raise HTTPException(400,'Укажи название и будущую дату завершения')
     if entry not in ('free','paid') or (entry=='paid' and ticket_price<1):raise HTTPException(400,'Укажи корректный тип входа и цену билета')
