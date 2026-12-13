@@ -1493,6 +1493,15 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
 @media(max-width:390px){#page-cases .live-item{flex-basis:100px!important;width:100px!important;min-width:100px!important}}
 </style>
 
+
+<style id="jakoni-case-builder-css">
+.cb-toolbar{display:flex;justify-content:flex-end;margin:12px 0}.cb-toolbar .primary-btn{width:auto;padding:10px 16px}
+.cb-case-list{display:grid;gap:8px}.cb-case-row{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:10px;align-items:center;padding:9px;border:1px solid rgba(255,255,255,.09);border-radius:12px;background:rgba(255,255,255,.025)}
+.cb-case-thumb{width:52px;height:52px;object-fit:contain;background:rgba(0,0,0,.2);border-radius:9px}.cb-case-meta{min-width:0}.cb-case-meta b{display:block;font-size:11px}.cb-case-meta small{display:block;color:#9da8b5;font-size:9px;margin-top:4px}.cb-case-actions{display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end}.cb-case-actions button{font-size:9px;padding:7px 9px}
+.cb-editor{margin-top:14px;padding:12px;border:1px solid rgba(144,91,255,.35);border-radius:14px;background:rgba(35,24,58,.28)}.cb-editor-head,.cb-catalog-head,.cb-items-head{display:flex;justify-content:space-between;align-items:center;gap:8px}.cb-editor-head h3,.cb-catalog-head h4,.cb-items-head h4{margin:0;font-size:12px}.cb-fields{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin:12px 0}.cb-fields label,.cb-cover-label{font-size:9px;color:#aeb8bf;display:grid;gap:5px}.cb-fields input{min-width:0}.cb-cover-label{margin-bottom:14px}.cb-cover-label input[type=file]{font-size:10px;margin:4px 0}.cb-catalog-controls{display:grid;grid-template-columns:1fr 1fr auto;gap:7px;margin:9px 0}.cb-catalog-results{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;max-height:340px;overflow:auto;padding:2px}.cb-catalog-item{display:grid;grid-template-columns:54px minmax(0,1fr);gap:7px;align-items:center;padding:7px;border-radius:10px;border:1px solid rgba(255,255,255,.08);background:rgba(0,0,0,.18);min-width:0}.cb-catalog-item img{width:54px;height:48px;object-fit:contain}.cb-catalog-item b{display:block;font-size:9px;line-height:1.3;overflow-wrap:anywhere}.cb-catalog-item button{margin-top:5px;padding:5px 8px;font-size:8px}.cb-selected-items{display:grid;gap:6px;margin-top:8px}.cb-selected-row{display:grid;grid-template-columns:42px minmax(0,1fr) 90px 28px;gap:7px;align-items:center;padding:6px;border-radius:9px;background:rgba(0,0,0,.2)}.cb-selected-row img{width:42px;height:38px;object-fit:contain}.cb-selected-row b{font-size:9px;overflow-wrap:anywhere}.cb-selected-row input{min-width:0;width:100%;padding:7px;font-size:10px}.cb-selected-row button{padding:5px;border:0;border-radius:7px;background:rgba(255,70,90,.16);color:#ff8794}.cb-editor-actions{display:flex;gap:8px;margin-top:12px}.cb-editor-actions button{flex:1}.cb-status-error{color:#ff8c9a!important}
+@media(max-width:390px){.cb-catalog-controls{grid-template-columns:1fr 1fr}.cb-catalog-controls button{grid-column:1/-1}.cb-catalog-results{grid-template-columns:1fr}.cb-selected-row{grid-template-columns:36px minmax(0,1fr) 74px 25px}.cb-selected-row img{width:36px}.cb-case-row{grid-template-columns:42px minmax(0,1fr)}.cb-case-thumb{width:42px;height:42px}.cb-case-actions{grid-column:2;justify-content:flex-start}.cb-fields{gap:7px}}
+</style>
+
 </head>
 
 <body>
@@ -1855,6 +1864,7 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
     <button type="button" data-admin-tab="rewards" onclick="switchAdminTab('rewards')">🎁 Награды</button>
     <button type="button" data-admin-tab="history" onclick="switchAdminTab('history')">📜 История</button>
     <button type="button" data-admin-tab="features" onclick="switchAdminTab('features')">✨ Новые механики</button>
+    <button type="button" data-admin-tab="cases" onclick="switchAdminTab('cases')">🎁 Конструктор кейсов</button>
   </nav>
   <div class="ja-admin-tab-hint" id="jaAdminTabHint">Основные показатели проекта</div>
   <div id="adminFeaturesPanel" class="panel" style="display:none;padding:14px;margin-top:12px">
@@ -1877,6 +1887,40 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
     <button class="primary-btn" style="width:100%;margin-top:12px" onclick="saveFeatureAdminSettings()">СОХРАНИТЬ НАСТРОЙКИ</button>
     <button class="secondary-btn" style="width:100%;margin-top:8px" onclick="restartBotMarketAdmin()">↻ ПЕРЕЗАПУСТИТЬ МАРКЕТ БОТА</button><div id="featureAdminStatus" class="muted" style="font-size:10px;margin-top:8px"></div>
   </div>
+
+  <div id="adminCaseBuilderPanel" class="panel" style="display:none;padding:14px;margin-top:12px">
+    <div class="ja-admin-panel-head"><div><h3>🎁 КОНСТРУКТОР КЕЙСОВ</h3><p>Создание и редактирование кейсов, цен и предметов. Изменения сохраняются в Railway SQLite.</p></div><button type="button" onclick="loadCaseBuilder()">⟳</button></div>
+    <div class="cb-toolbar"><button type="button" class="primary-btn" onclick="newCaseBuilder()">＋ СОЗДАТЬ КЕЙС</button></div>
+    <div id="caseBuilderList" class="cb-case-list"><div class="muted">Загрузка кейсов...</div></div>
+    <div id="caseBuilderEditor" class="cb-editor" style="display:none">
+      <div class="cb-editor-head"><h3 id="cbEditorTitle">НОВЫЙ КЕЙС</h3><button type="button" class="secondary-btn" onclick="closeCaseBuilderEditor()">ЗАКРЫТЬ</button></div>
+      <input id="cbCaseId" type="hidden">
+      <div class="cb-fields">
+        <label>Название кейса<input id="cbCaseName" class="trade-input" maxlength="64"></label>
+        <label>Цена кейса, 🌑<input id="cbCasePrice" class="trade-input" type="number" min="0" step="0.01" value="10.00"></label>
+        <label>Цвет акцента<input id="cbCaseColor" class="trade-input" type="color" value="#8065ff"></label>
+        <label>Эмодзи<input id="cbCaseEmoji" class="trade-input" maxlength="4" value="🎁"></label>
+      </div>
+      <label class="cb-cover-label">Обложка кейса — загрузить изображение или указать HTTPS-ссылку
+        <input id="cbCaseCoverFile" type="file" accept="image/png,image/jpeg,image/webp">
+        <input id="cbCaseCoverUrl" class="trade-input" placeholder="https://... или путь /static/...">
+      </label>
+      <div class="cb-catalog-head"><h4>КАТАЛОГ ПРЕДМЕТОВ CS2</h4><span id="cbCatalogCount" class="muted">Выбери категорию</span></div>
+      <div class="cb-catalog-controls">
+        <select id="cbCategory" class="trade-input" onchange="searchCaseBuilderCatalog()">
+          <option value="all">Все предметы</option><option value="skins">Оружие</option><option value="knives_gloves">Ножи и перчатки</option><option value="stickers">Наклейки</option><option value="agents">Агенты</option><option value="patches">Нашивки</option><option value="collectibles">Коллекционные предметы</option>
+        </select>
+        <input id="cbCatalogQuery" class="trade-input" placeholder="Поиск по названию..." oninput="debouncedCaseBuilderSearch()">
+        <button type="button" class="secondary-btn" onclick="searchCaseBuilderCatalog()">НАЙТИ</button>
+      </div>
+      <div id="cbCatalogResults" class="cb-catalog-results"><div class="muted">Загрузка каталога...</div></div>
+      <div class="cb-items-head"><h4>ПРЕДМЕТЫ В КЕЙСЕ</h4><span id="cbItemsCount">0 предметов</span></div>
+      <div id="cbSelectedItems" class="cb-selected-items"><div class="muted">Добавь предметы из каталога выше.</div></div>
+      <div class="cb-editor-actions"><button type="button" class="primary-btn" onclick="saveCaseBuilder()">СОХРАНИТЬ КЕЙС</button><button type="button" class="secondary-btn" onclick="closeCaseBuilderEditor()">ОТМЕНА</button></div>
+      <div id="cbStatus" class="muted" role="status"></div>
+    </div>
+  </div>
+
   <div class="panel ja-traffic-panel" id="jaAdminTrafficPanel" style="display:none;padding:14px;margin-top:12px">
     <div class="ja-admin-panel-head"><div><h3>🚀 ТРАФИК И ВЫПОЛНЕНИЕ ЗАДАНИЙ</h3><p>Переходы по ссылкам, выполнения и проверка качества участников.</p></div><button type="button" onclick="loadJaAdminTraffic()" aria-label="Обновить">⟳</button></div>
     <label class="ja-traffic-label" for="jaTrafficTaskSelect">ЗАДАНИЕ ДЛЯ АНАЛИЗА</label>
@@ -6039,9 +6083,10 @@ const JA_ADMIN_GROUPS={
  manage:['adminTasksPanel'],
  rewards:['adminGiveawaysPanel','adminRacePanel'],
  history:['adminAuditPanel','adminMarketPanel'],
- features:['adminFeaturesPanel']
+ features:['adminFeaturesPanel'],
+ cases:['adminCaseBuilderPanel']
 };
-const JA_ADMIN_HINTS={stats:'Основные показатели проекта',finance:'Пополнения, расходы и заявки на вывод',traffic:'Переходы, выполнения заданий и конверсия',users:'Поиск и управление аккаунтами',review:'Подозрительные заявки на вывод до отправки в MarketCSGO',security:'Проверка подозрительной активности',manage:'Задания, кейсы за подписку, промокоды, выводы и рассылки',rewards:'Розыгрыши, реферальная гонка и призы',history:'Журнал действий и интеграции',features:'Цены, гарант, сейф и ручное обновление маркета'};
+const JA_ADMIN_HINTS={stats:'Основные показатели проекта',finance:'Пополнения, расходы и заявки на вывод',traffic:'Переходы, выполнения заданий и конверсия',users:'Поиск и управление аккаунтами',review:'Подозрительные заявки на вывод до отправки в MarketCSGO',security:'Проверка подозрительной активности',manage:'Задания, кейсы за подписку, промокоды, выводы и рассылки',rewards:'Розыгрыши, реферальная гонка и призы',history:'Журнал действий и интеграции',features:'Цены, гарант, сейф и ручное обновление маркета',cases:'Создание кейсов, настройка предметов, обложек, цен и публикация'};
 function switchAdminTab(tab){
  const root=document.getElementById('page-admin');if(!root||!profile?.is_admin)return;
  const allIds=[...new Set(Object.values(JA_ADMIN_GROUPS).flat())];
@@ -6059,6 +6104,7 @@ function switchAdminTab(tab){
  if(tab==='history'){if(typeof loadAdminAudit==='function')loadAdminAudit();if(typeof checkMarketCsgoApi==='function')checkMarketCsgoApi();}
  if(tab==='manage'&&typeof loadTasks==='function')loadTasks();
  if(tab==='features'&&typeof loadFeatureAdminSettings==='function')loadFeatureAdminSettings();
+ if(tab==='cases'&&typeof loadCaseBuilder==='function')loadCaseBuilder();
  const active=root.querySelector('[data-admin-tab="'+tab+'"]');const nav=document.getElementById('jaAdminNav');if(active&&nav&&nav.scrollWidth>nav.clientWidth)nav.scrollTo({left:Math.max(0,active.offsetLeft-(nav.clientWidth-active.offsetWidth)/2),behavior:'smooth'});
 }
 
@@ -9936,64 +9982,31 @@ function initJakoniRarity(){loadJakoniRarity();jakoniRarityObserver.observe(docu
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',initJakoniRarity,{once:true});else initJakoniRarity();
 </script>
 
+
+<script id="jakoni-case-builder-js">
+let cbSelectedItems=[],cbCatalogTimer=null,cbCatalogItems=[];
+function cbEsc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function debouncedCaseBuilderSearch(){clearTimeout(cbCatalogTimer);cbCatalogTimer=setTimeout(searchCaseBuilderCatalog,350);}
+async function loadCaseBuilder(){
+ const box=document.getElementById('caseBuilderList');if(!box)return;box.innerHTML='<div class="muted">Загружаем кейсы...</div>';
+ try{const d=await api('/api/admin/case-builder/cases');box.innerHTML=(d.cases||[]).map(c=>`<div class="cb-case-row"><img class="cb-case-thumb" src="${cbEsc(c.case_image_url||'')}" onerror="this.style.opacity='.2'"><div class="cb-case-meta"><b>${cbEsc(c.name)}</b><small>${(Number(c.price||0)/100).toLocaleString('ru-RU')} 🌑 · ${(c.items||[]).length} предметов · ${c.builtin?'стандартный':'созданный'}</small></div><div class="cb-case-actions"><button class="secondary-btn" onclick="editCaseBuilder('${cbEsc(c.id)}')">ИЗМЕНИТЬ</button>${!c.builtin?`<button class="secondary-btn" onclick="deleteCaseBuilder('${cbEsc(c.id)}')">✕</button>`:''}</div></div>`).join('')||'<div class="muted">Кейсов пока нет.</div>';}
+ catch(e){box.innerHTML='<div class="muted cb-status-error">'+cbEsc(e.message)+'</div>';}
+}
+function newCaseBuilder(){document.getElementById('cbCaseId').value='';document.getElementById('cbCaseName').value='';document.getElementById('cbCasePrice').value='10.00';document.getElementById('cbCaseColor').value='#8065ff';document.getElementById('cbCaseEmoji').value='🎁';document.getElementById('cbCaseCoverUrl').value='';document.getElementById('cbCaseCoverFile').value='';cbSelectedItems=[];document.getElementById('cbEditorTitle').textContent='СОЗДАНИЕ КЕЙСА';document.getElementById('caseBuilderEditor').style.display='block';renderCaseBuilderSelected();searchCaseBuilderCatalog();document.getElementById('caseBuilderEditor').scrollIntoView({behavior:'smooth'});}
+async function editCaseBuilder(id){try{const d=await api('/api/admin/case-builder/cases'),c=(d.cases||[]).find(x=>x.id===id);if(!c)throw new Error('Кейс не найден');document.getElementById('cbCaseId').value=c.id;document.getElementById('cbCaseName').value=c.name||'';document.getElementById('cbCasePrice').value=(Number(c.price||0)/100).toFixed(2);document.getElementById('cbCaseColor').value=c.color||'#8065ff';document.getElementById('cbCaseEmoji').value=c.emoji||'🎁';document.getElementById('cbCaseCoverUrl').value=c.case_image_url||'';document.getElementById('cbCaseCoverFile').value='';cbSelectedItems=(c.items||[]).map(it=>({name:it[0],kind:it[1],value_cents:Number(it[2]||0),image:''}));document.getElementById('cbEditorTitle').textContent='РЕДАКТИРОВАНИЕ · '+c.name;document.getElementById('caseBuilderEditor').style.display='block';renderCaseBuilderSelected();searchCaseBuilderCatalog();document.getElementById('caseBuilderEditor').scrollIntoView({behavior:'smooth'});}catch(e){alert(e.message);}}
+function closeCaseBuilderEditor(){document.getElementById('caseBuilderEditor').style.display='none';}
+async function searchCaseBuilderCatalog(){const box=document.getElementById('cbCatalogResults');if(!box)return;box.innerHTML='<div class="muted">Загружаем каталог...</div>';try{const cat=document.getElementById('cbCategory').value,q=document.getElementById('cbCatalogQuery').value,d=await api('/api/admin/case-builder/catalog?category='+encodeURIComponent(cat)+'&q='+encodeURIComponent(q)+'&limit=250');cbCatalogItems=d.items||[];document.getElementById('cbCatalogCount').textContent='Найдено: '+Number(d.total||0).toLocaleString('ru-RU');box.innerHTML=cbCatalogItems.map((it,i)=>`<div class="cb-catalog-item"><img loading="lazy" src="${cbEsc(it.image)}" onerror="this.style.opacity='.2'"><div><b>${cbEsc(it.name)}</b><button type="button" class="secondary-btn" onclick="addCaseBuilderItem(${i})">＋ ДОБАВИТЬ</button></div></div>`).join('')||'<div class="muted">Ничего не найдено.</div>';}catch(e){box.innerHTML='<div class="muted cb-status-error">'+cbEsc(e.message)+'</div>';}}
+function addCaseBuilderItem(i){const it=cbCatalogItems[i];if(!it)return;cbSelectedItems.push({name:it.name,kind:it.kind,value_cents:100,image:it.image});renderCaseBuilderSelected();}
+function renderCaseBuilderSelected(){const box=document.getElementById('cbSelectedItems');if(!box)return;document.getElementById('cbItemsCount').textContent=cbSelectedItems.length+' предметов';box.innerHTML=cbSelectedItems.map((it,i)=>`<div class="cb-selected-row"><img src="${cbEsc(it.image||'')}" onerror="this.style.opacity='.15'"><b>${cbEsc(it.name)}</b><input type="number" min="0" step="0.01" value="${(Number(it.value_cents||0)/100).toFixed(2)}" onchange="cbSelectedItems[${i}].value_cents=Math.round(Math.max(0,Number(this.value||0))*100)"><button type="button" onclick="cbSelectedItems.splice(${i},1);renderCaseBuilderSelected()">✕</button></div>`).join('')||'<div class="muted">Добавь предметы из каталога.</div>';}
+async function saveCaseBuilder(){const status=document.getElementById('cbStatus');status.textContent='Сохраняем...';status.classList.remove('cb-status-error');try{let cover=document.getElementById('cbCaseCoverUrl').value.trim(),file=document.getElementById('cbCaseCoverFile').files?.[0];if(file){if(file.size>5*1024*1024)throw new Error('Максимальный размер 5 МБ');const data=await new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(file)});const up=await api('/api/admin/case-builder/upload-cover','POST',{data,ext:(file.name.split('.').pop()||'png').toLowerCase()});cover=up.url;}const payload={id:document.getElementById('cbCaseId').value||undefined,name:document.getElementById('cbCaseName').value,price_cents:Math.round(Number(document.getElementById('cbCasePrice').value||0)*100),color:document.getElementById('cbCaseColor').value,emoji:document.getElementById('cbCaseEmoji').value,case_image_url:cover,items:cbSelectedItems.map(x=>({name:x.name,kind:x.kind,value_cents:Math.round(Number(x.value_cents||0))}))};await api('/api/admin/case-builder/cases','POST',payload);status.textContent='Кейс сохранён. Обнови каталог кейсов для просмотра.';await loadCaseBuilder();}catch(e){status.textContent=e.message;status.classList.add('cb-status-error');}}
+async function deleteCaseBuilder(id){if(!confirm('Удалить созданный кейс?'))return;try{await api('/api/admin/case-builder/cases/'+encodeURIComponent(id),'DELETE');await loadCaseBuilder();}catch(e){alert(e.message);}}
+</script>
+
 </body>
 </html>
-
-<style id="jakoni-live-drop-inline-final">
-/* LIVE DROP title stays on the left; smaller mode buttons sit on the right. */
-#page-cases .live-head,
-#page-home .live-head{
-    display:flex!important;
-    flex-direction:row!important;
-    align-items:center!important;
-    justify-content:space-between!important;
-    gap:7px!important;
-    width:100%!important;
-    margin:0 0 8px!important;
-}
-#page-cases .live-title,
-#page-home .live-title{
-    flex:0 0 auto!important;
-    white-space:nowrap!important;
-    font-size:11px!important;
-    line-height:1!important;
-    letter-spacing:.8px!important;
-}
-#page-cases .live-drop-controls,
-#page-home .live-drop-controls{
-    display:flex!important;
-    flex:0 1 auto!important;
-    align-items:center!important;
-    justify-content:flex-end!important;
-    gap:5px!important;
-    width:auto!important;
-    min-width:0!important;
-    margin-left:auto!important;
-}
-#page-cases .live-drop-mode,
-#page-home .live-drop-mode{
-    display:flex!important;
-    align-items:center!important;
-    justify-content:center!important;
-    min-width:0!important;
-    min-height:28px!important;
-    padding:5px 7px!important;
-    border-radius:8px!important;
-    font-size:7px!important;
-    line-height:1!important;
-    letter-spacing:.15px!important;
-    white-space:nowrap!important;
-    gap:4px!important;
-}
-#page-cases .live-drop-mode:before,
-#page-home .live-drop-mode:before{
-    width:5px!important;
-    height:5px!important;
-    flex:0 0 5px!important;
-}
-@media(max-width:360px){
-    #page-cases .live-title,#page-home .live-title{font-size:10px!important}
-    #page-cases .live-drop-mode,#page-home .live-drop-mode{font-size:6.5px!important;padding:5px 5px!important}
-}
+<style id="jakoni-topdrop-star-fix">
+.live-drop-controls button .top-drop-star:first-child{display:none!important}
 </style>
-
+<script id="jakoni-topdrop-star-text-fix">
+document.addEventListener('DOMContentLoaded',()=>{document.querySelectorAll('.live-drop-controls button').forEach(b=>{if(!/топ\s*дроп/i.test(b.textContent))return;for(const n of b.childNodes){if(n.nodeType===Node.TEXT_NODE&&n.nodeValue){n.nodeValue=n.nodeValue.replace(/^\s*[⭐★☆✦✧]\s*/,'');break;}}});});
+</script>
