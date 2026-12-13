@@ -7130,6 +7130,7 @@ async def _run_broadcast(broadcast_id):
                         await _telegram_send_broadcast(int(rec['user_id']), campaign, session=session)
                     except Exception as exc:
                         status, error = 'failed', str(exc)[:300]
+                        print(f'[JAKONI_BROADCAST] recipient send failed campaign={broadcast_id} user={rec["user_id"]}: {type(exc).__name__}: {error}')
                     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                         await con.execute('UPDATE app_broadcast_recipients SET status=?,error=?,sent_at=CURRENT_TIMESTAMP WHERE id=? AND status=\'pending\'', (status,error,rec['id']))
                         if status == 'sent':
@@ -7142,6 +7143,10 @@ async def _run_broadcast(broadcast_id):
             last_id = 0
             while True:
                 async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+                    # The worker accesses recipients by column name. Without
+                    # Row factory sqlite returns tuples, causing the first
+                    # batch to crash before a single Telegram request is sent.
+                    con.row_factory = aiosqlite.Row
                     cur = await con.execute(
                         "SELECT id,user_id FROM app_broadcast_recipients "
                         "WHERE broadcast_id=? AND status='pending' AND id>? ORDER BY id LIMIT 100",
@@ -7274,6 +7279,7 @@ async def admin_start_broadcast(broadcast_id:int,user=Depends(authorized_user)):
         await con.commit()
     task = asyncio.create_task(_run_broadcast(broadcast_id))
     _broadcast_jobs[broadcast_id] = task
+    print(f'[JAKONI_BROADCAST] started campaign={broadcast_id} recipients={total} pending={total_pending}')
     return {'ok':True,'total':total,'pending':total_pending}
 
 # =========================================================
