@@ -6346,9 +6346,15 @@ async def ensure_task_schema(con):
         await con.execute("ALTER TABLE app_tasks ADD COLUMN task_link TEXT NOT NULL DEFAULT ''")
     if 'channel_photo_url' not in cols:
         await con.execute("ALTER TABLE app_tasks ADD COLUMN channel_photo_url TEXT NOT NULL DEFAULT ''")
+    if 'concu_giveaway_code' not in cols:
+        await con.execute("ALTER TABLE app_tasks ADD COLUMN concu_giveaway_code TEXT NOT NULL DEFAULT ''")
     await con.execute("""CREATE TABLE IF NOT EXISTS daily_username_claims (
         user_id INTEGER NOT NULL, claim_date TEXT NOT NULL, claimed_at REAL NOT NULL,
         PRIMARY KEY(user_id, claim_date))""")
+    await con.execute("CREATE TABLE IF NOT EXISTS task_link_clicks (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, user_id INTEGER NOT NULL, clicked_at REAL NOT NULL)")
+    # Keep historical click rows, but collapse duplicate user/task pairs before enforcing unique tracking.
+    await con.execute("DELETE FROM task_link_clicks WHERE id NOT IN (SELECT MIN(id) FROM task_link_clicks GROUP BY task_id,user_id)")
+    await con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_task_link_clicks_unique_user ON task_link_clicks(task_id,user_id)")
     await con.execute("""CREATE TABLE IF NOT EXISTS task_submissions (
         id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, task_id INTEGER NOT NULL,
         status TEXT NOT NULL DEFAULT 'pending', submitted_at REAL NOT NULL, reviewed_at REAL NOT NULL DEFAULT 0,
@@ -6724,7 +6730,7 @@ async def track_task_click(task_id: int, user=Depends(authorized_user)):
         if not (target.startswith('https://t.me/') or target.startswith('https://telegram.me/') or target.startswith('https://')):
             raise HTTPException(400, 'Недопустимая ссылка задания')
         await con.execute("CREATE TABLE IF NOT EXISTS task_link_clicks (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, user_id INTEGER NOT NULL, clicked_at REAL NOT NULL)")
-        await con.execute("INSERT INTO task_link_clicks(task_id,user_id,clicked_at) VALUES(?,?,?)", (task_id, uid, time.time()))
+        await con.execute("INSERT OR IGNORE INTO task_link_clicks(task_id,user_id,clicked_at) VALUES(?,?,?)", (task_id, uid, time.time()))
         await con.commit()
     # Return the destination as JSON. Telegram WebView should open t.me via
     # WebApp.openTelegramLink; opening this API endpoint as a browser URL can
@@ -6740,7 +6746,7 @@ async def get_tasks(user=Depends(authorized_user)):
             await ensure_task_schema(con)
             cur = await con.execute('''
                 SELECT id,title,description,reward_cents,
-                       COALESCE(task_type,'manual'),COALESCE(channel_username,''),COALESCE(task_link,''),COALESCE(channel_photo_url,'')
+                       COALESCE(task_type,'manual'),COALESCE(channel_username,''),COALESCE(task_link,''),COALESCE(channel_photo_url,''),COALESCE(concu_giveaway_code,'')
                 FROM app_tasks WHERE active=1 ORDER BY id DESC
             ''')
             rows = await cur.fetchall()
@@ -6751,7 +6757,7 @@ async def get_tasks(user=Depends(authorized_user)):
         return {'tasks': [{
             'id': int(r[0]), 'title': r[1], 'description': r[2],
             'reward_cents': int(r[3] or 0), 'task_type': r[4],
-            'channel_username': r[5], 'task_link': r[6], 'click_url': (f'/api/tasks/{int(r[0])}/click' if (r[6] or r[5]) else ''), 'channel_photo_url': (f'/api/tasks/{int(r[0])}/channel-photo' if r[7] else ''), 'completed': int(r[0]) in claimed, 'pending': int(r[0]) in pending
+            'channel_username': r[5], 'task_link': r[6], 'click_url': (f'/api/tasks/{int(r[0])}/click' if (r[6] or r[5]) else ''), 'channel_photo_url': (f'/api/tasks/{int(r[0])}/channel-photo' if r[7] else ''), 'concu_giveaway_code': r[8], 'completed': int(r[0]) in claimed, 'pending': int(r[0]) in pending
         } for r in rows]}
     except Exception as exc:
         print(f'[JAKONI] GET /api/tasks failed: {type(exc).__name__}: {exc}')
@@ -6822,7 +6828,7 @@ async def claim_task(task_id: int, user=Depends(authorized_user)):
                 print(f'[JAKONI] boost verification network error: {type(exc).__name__}: {exc}')
                 raise HTTPException(502, 'Telegram временно не отвечает при проверке буста. Попробуй ещё раз.')
 
-        elif task_type in ('telegram_vote', 'manual'):
+        elif task_type in ('telegram_vote', 'manual', 'concu_giveaway'):
             # Generic/manual tasks and votes cannot be verified automatically.
             # Send them to the admin review queue; never pay on a bare click.
             await con.execute('BEGIN IMMEDIATE')
@@ -7449,9 +7455,9 @@ async def admin_tasks(user=Depends(authorized_user)):
     require_admin(user)
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
-        cur=await con.execute("""SELECT t.id,t.title,t.description,t.reward_cents,t.active,COALESCE(t.task_type,'manual'),t.channel_username,COALESCE(t.task_link,''),COALESCE(t.channel_photo_url,''), (SELECT COUNT(*) FROM task_claims c WHERE c.task_id=t.id) FROM app_tasks t ORDER BY t.id DESC""")
+        cur=await con.execute("""SELECT t.id,t.title,t.description,t.reward_cents,t.active,COALESCE(t.task_type,'manual'),t.channel_username,COALESCE(t.task_link,''),COALESCE(t.channel_photo_url,''),COALESCE(t.concu_giveaway_code,''), (SELECT COUNT(*) FROM task_claims c WHERE c.task_id=t.id) FROM app_tasks t ORDER BY t.id DESC""")
         rows=await cur.fetchall()
-    return {'tasks':[{'id':r[0],'title':r[1],'description':r[2],'reward_cents':r[3],'active':bool(r[4]),'task_type':r[5],'channel_username':r[6],'task_link':r[7],'channel_photo_url':r[8],'participants':int(r[9] or 0)} for r in rows]}
+    return {'tasks':[{'id':r[0],'title':r[1],'description':r[2],'reward_cents':r[3],'active':bool(r[4]),'task_type':r[5],'channel_username':r[6],'task_link':r[7],'channel_photo_url':r[8],'concu_giveaway_code':r[9],'participants':int(r[10] or 0)} for r in rows]}
 
 
 
@@ -7470,7 +7476,7 @@ async def admin_add_task_giveaway_participant(task_id:int,payload:dict,user=Depe
         await con.execute('BEGIN IMMEDIATE')
         cur=await con.execute('SELECT task_type,active FROM app_tasks WHERE id=?',(task_id,))
         task=await cur.fetchone()
-        if not task or str(task[0] or '')!='giveaway':
+        if not task or str(task[0] or '') not in ('giveaway','concu_giveaway'):
             await con.rollback()
             raise HTTPException(404,'Розыгрыш-задание не найден')
         if not int(task[1] or 0):
@@ -7494,7 +7500,7 @@ async def admin_giveaway_participants(task_id:int,user=Depends(authorized_user))
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur=await con.execute("SELECT task_type FROM app_tasks WHERE id=?",(task_id,))
         row=await cur.fetchone()
-        if not row or row[0] != 'giveaway':
+        if not row or row[0] not in ('giveaway','concu_giveaway'):
             raise HTTPException(404,'Розыгрыш не найден')
         cur=await con.execute('SELECT user_id,claimed_at FROM task_claims WHERE task_id=? ORDER BY claimed_at',(task_id,))
         rows=await cur.fetchall()
@@ -7537,9 +7543,14 @@ async def admin_create_task(payload:dict,user=Depends(authorized_user)):
     task_type=str(payload.get('task_type','manual'))
     channel=str(payload.get('channel_username','')).strip().lstrip('@')
     task_link=str(payload.get('task_link','')).strip()[:500]
+    concu_code=str(payload.get('concu_giveaway_code','')).strip()[:64]
+    if task_type == 'concu_giveaway' and (not concu_code or not re.fullmatch(r'[A-Za-z0-9_-]{3,64}',concu_code)):
+        raise HTTPException(400,'Укажи индивидуальный код розыгрыша ConcuBot (3–64 символа)')
+    if task_type == 'concu_giveaway' and not task_link:
+        raise HTTPException(400,'Укажи ссылку на розыгрыш ConcuBot')
     if task_type == 'telegram_subscription' and task_link and not re.fullmatch(r'https://t\.me/(?:\+[A-Za-z0-9_-]+|[A-Za-z0-9_]{5,32}(?:\?[^\s]*)?)', task_link):
         raise HTTPException(400,'Ссылка спонсора должна быть вида https://t.me/...')
-    if task_type not in ('manual','telegram_subscription','telegram_vote','telegram_boost','giveaway'):
+    if task_type not in ('manual','telegram_subscription','telegram_vote','telegram_boost','giveaway','concu_giveaway'):
         raise HTTPException(400,'Неизвестный тип задания')
     if task_type in ('telegram_subscription','telegram_vote','telegram_boost') and not channel:
         raise HTTPException(400,'Для задания укажи @username канала')
@@ -7584,7 +7595,7 @@ async def admin_create_task(payload:dict,user=Depends(authorized_user)):
             print(f'[JAKONI] channel photo lookup failed: {type(exc).__name__}: {exc}')
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_task_schema(con)
-        cur=await con.execute('INSERT INTO app_tasks(title,description,reward_cents,active,task_type,channel_username,task_link,channel_photo_url) VALUES(?,?,?,1,?,?,?,?)',(title,description,reward,task_type,channel,task_link,channel_photo))
+        cur=await con.execute('INSERT INTO app_tasks(title,description,reward_cents,active,task_type,channel_username,task_link,channel_photo_url,concu_giveaway_code) VALUES(?,?,?,1,?,?,?,?,?)',(title,description,reward,task_type,channel,task_link,channel_photo,concu_code))
         task_id=cur.lastrowid
         await con.commit()
     asyncio.create_task(notify_opted_in_users_about_task(title,description,reward))

@@ -35,6 +35,7 @@ WAITING_DEPOSIT_AMOUNT = set()
 WAITING_PROMO_CODE = set()
 WAITING_DATABASE_RESTORE = set()
 WAITING_BROADCAST_CONTENT = {}
+WAITING_BROADCAST_BUTTON = {}
 WAITING_STICKER_ID = set()
 BOT_BROADCAST_JOBS = {}
 
@@ -861,11 +862,12 @@ async def cancel_pending_action(message: Message):
     had_sticker_id = message.from_user.id in WAITING_STICKER_ID
     WAITING_STICKER_ID.discard(message.from_user.id)
     had_broadcast = WAITING_BROADCAST_CONTENT.pop(message.from_user.id, None) is not None
+    had_broadcast_button = WAITING_BROADCAST_BUTTON.pop(message.from_user.id, None) is not None
     had_deposit = message.from_user.id in WAITING_DEPOSIT_AMOUNT
     WAITING_DEPOSIT_AMOUNT.discard(message.from_user.id)
     had_promo = message.from_user.id in WAITING_PROMO_CODE
     WAITING_PROMO_CODE.discard(message.from_user.id)
-    if had_deposit or had_promo or had_broadcast or had_sticker_id:
+    if had_deposit or had_promo or had_broadcast or had_broadcast_button or had_sticker_id:
         await message.answer("❎ Действие отменено.", reply_markup=main_keyboard())
     else:
         await message.answer("Нет активного действия для отмены.")
@@ -876,6 +878,7 @@ async def request_sticker_file_id(message: Message):
     if not is_admin(message.from_user.id):
         return
     WAITING_BROADCAST_CONTENT.pop(message.from_user.id, None)
+    WAITING_BROADCAST_BUTTON.pop(message.from_user.id, None)
     WAITING_STICKER_ID.add(message.from_user.id)
     await message.answer('Отправь один стикер (в том числе премиум). Я покажу его file_id для центра рассылок.')
 
@@ -905,6 +908,11 @@ async def inspect_shared_contact(message: Message):
 # -------------------------
 # Старт и проверка подписки
 # -------------------------
+
+@dp.message(lambda m: bool(m.from_user and m.from_user.id in WAITING_BROADCAST_BUTTON))
+async def broadcast_button_state_router(message: Message):
+    await capture_broadcast_button_input(message)
+
 
 @dp.message(lambda m: bool(m.from_user and m.from_user.id in WAITING_BROADCAST_CONTENT))
 async def broadcast_state_router(message: Message):
@@ -1884,19 +1892,70 @@ async def admin_callbacks(call: CallbackQuery):
         WAITING_BROADCAST_CONTENT[call.from_user.id] = target
         await call.message.answer('✍️ Отправь одно сообщение для рассылки. Telegram сохранит форматирование, ссылки, премиум-стикер и вложение. Для отмены — /cancel.')
         await call.answer()
+    elif call.data.startswith("adm:broadcast_button_add:"):
+        campaign_id = int(call.data.rsplit(':', 1)[-1])
+        async with db() as con:
+            cur = await con.execute("SELECT status FROM app_broadcasts WHERE id=?", (campaign_id,))
+            row = await cur.fetchone()
+        if not row or row[0] != "draft":
+            await call.answer("Черновик уже нельзя редактировать.", show_alert=True)
+            return
+        buttons = await get_broadcast_buttons(campaign_id)
+        if len(buttons) >= 20:
+            await call.answer("Достигнут лимит в 20 кнопок.", show_alert=True)
+            return
+        WAITING_BROADCAST_BUTTON[call.from_user.id] = {"campaign_id": campaign_id, "step": "text"}
+        await call.message.answer("✍️ Отправь текст новой кнопки (до 64 символов). Для отмены — /cancel.")
+        await call.answer()
+    elif call.data.startswith("adm:broadcast_button_style:"):
+        parts = call.data.split(":")
+        if len(parts) != 4:
+            await call.answer("Некорректный выбор цвета.", show_alert=True)
+            return
+        style, campaign_id = parts[2], int(parts[3])
+        state = WAITING_BROADCAST_BUTTON.get(call.from_user.id)
+        if not state or state.get("campaign_id") != campaign_id or state.get("step") != "style":
+            await call.answer("Сначала добавь текст и ссылку кнопки.", show_alert=True)
+            return
+        buttons = await get_broadcast_buttons(campaign_id)
+        buttons.append({"text": state["text"], "url": state["url"], "style": None if style == "none" else style})
+        async with db() as con:
+            await con.execute("UPDATE app_broadcasts SET buttons_json=? WHERE id=? AND status='draft'", (json.dumps(buttons, ensure_ascii=False), campaign_id))
+            await con.commit()
+        WAITING_BROADCAST_BUTTON.pop(call.from_user.id, None)
+        await call.message.answer(f"✅ Кнопка «{html.escape(state['text'])}» добавлена.")
+        await broadcast_button_prompt(call.message, campaign_id)
+        await call.answer("Кнопка сохранена")
+    elif call.data.startswith("adm:broadcast_button_done:"):
+        campaign_id = int(call.data.rsplit(':', 1)[-1])
+        buttons = await get_broadcast_buttons(campaign_id)
+        await call.message.answer(f"✅ Настройка кнопок завершена. Добавлено кнопок: {len(buttons)}. Ниже можно проверить рассылку себе и запустить её.")
+        # Present standard draft actions; sending test also includes the configured keyboard.
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🧪 Тест себе", callback_data=f"adm:broadcast_test:{campaign_id}")],
+            [InlineKeyboardButton(text="🚀 Запустить рассылку", callback_data=f"adm:broadcast_start:{campaign_id}")],
+            [InlineKeyboardButton(text="❌ Отменить черновик", callback_data=f"adm:broadcast_cancel:{campaign_id}")]
+        ])
+        await call.message.answer("Проверь исходное сообщение и нажми тест или запуск.", reply_markup=kb)
+        await call.answer()
     elif call.data.startswith("adm:broadcast_test:"):
         try:
             campaign_id = int(call.data.rsplit(':', 1)[-1])
             async with db() as con:
-                cur = await con.execute('SELECT source_chat_id,source_message_id FROM app_broadcasts WHERE id=?', (campaign_id,))
+                cur = await con.execute('SELECT source_chat_id,source_message_id,buttons_json FROM app_broadcasts WHERE id=?', (campaign_id,))
                 source = await cur.fetchone()
             if not source or not source[0] or not source[1]:
                 raise ValueError('Не найдено исходное сообщение')
-            await call.bot.copy_message(chat_id=call.from_user.id, from_chat_id=int(source[0]), message_id=int(source[1]))
+            try:
+                test_buttons = json.loads(source[2] or "[]")
+            except (TypeError, ValueError):
+                test_buttons = []
+            await call.bot.copy_message(chat_id=call.from_user.id, from_chat_id=int(source[0]), message_id=int(source[1]), reply_markup=build_broadcast_keyboard(test_buttons))
             await call.answer('Тест отправлен тебе в личные сообщения')
         except Exception as exc:
             await call.answer(str(exc)[:180], show_alert=True)
     elif call.data.startswith("adm:broadcast_cancel:"):
+        WAITING_BROADCAST_BUTTON.pop(call.from_user.id, None)
         try:
             campaign_id = int(call.data.rsplit(':', 1)[-1])
             async with db() as con:
@@ -2351,6 +2410,104 @@ async def back_to_menu(message: Message):
         await main_menu(message)
 
 
+def build_broadcast_keyboard(buttons):
+    """Build Telegram inline keyboard from validated broadcast button records."""
+    if not buttons:
+        return None
+    rows = []
+    row = []
+    for item in buttons[:20]:
+        text = str(item.get("text", ""))[:64]
+        url = str(item.get("url", ""))
+        style = item.get("style")
+        if not text or not url:
+            continue
+        kwargs = {"text": text, "url": url}
+        if style in ("primary", "success", "danger"):
+            # Button colors are supported by Telegram Bot API 9.4+.
+            # Older aiogram releases may not know the style field; retain the
+            # button as a normal URL button in that case.
+            try:
+                button = InlineKeyboardButton(**kwargs, style=style)
+            except (TypeError, ValueError):
+                button = InlineKeyboardButton(**kwargs)
+        else:
+            button = InlineKeyboardButton(**kwargs)
+        row.append(button)
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
+async def get_broadcast_buttons(campaign_id):
+    async with db() as con:
+        cur = await con.execute("SELECT buttons_json FROM app_broadcasts WHERE id=?", (campaign_id,))
+        row = await cur.fetchone()
+    if not row:
+        return []
+    try:
+        value = json.loads(row[0] or "[]")
+        return value if isinstance(value, list) else []
+    except (TypeError, ValueError):
+        return []
+
+
+async def broadcast_button_prompt(message: Message, campaign_id: int):
+    buttons = await get_broadcast_buttons(campaign_id)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="➕ Добавить кнопку", callback_data=f"adm:broadcast_button_add:{campaign_id}")],
+        [InlineKeyboardButton(text="✅ Готово, к проверке", callback_data=f"adm:broadcast_button_done:{campaign_id}")],
+        [InlineKeyboardButton(text="❌ Отменить черновик", callback_data=f"adm:broadcast_cancel:{campaign_id}")]
+    ])
+    await message.answer(
+        f"🔘 Кнопок добавлено: {len(buttons)}. Можно добавить до 20 URL-кнопок. "
+        "Они появятся под сообщением рассылки в Telegram, не в Mini App.",
+        reply_markup=kb
+    )
+
+
+async def capture_broadcast_button_input(message: Message):
+    uid = message.from_user.id
+    state = WAITING_BROADCAST_BUTTON.get(uid)
+    if not state or not is_admin(uid):
+        WAITING_BROADCAST_BUTTON.pop(uid, None)
+        return
+    value = (message.text or "").strip()
+    if value == "/cancel":
+        WAITING_BROADCAST_BUTTON.pop(uid, None)
+        await message.answer("Добавление кнопки отменено.")
+        await broadcast_button_prompt(message, state["campaign_id"])
+        return
+    if not value or value.startswith("/"):
+        await message.answer("Отправь обычный текст или /cancel.")
+        return
+    if state["step"] == "text":
+        if len(value) > 64:
+            await message.answer("Текст кнопки должен быть не длиннее 64 символов. Попробуй ещё раз.")
+            return
+        state["text"] = value
+        state["step"] = "url"
+        await message.answer("Теперь отправь ссылку кнопки (https://... или tg://...).")
+        return
+    if state["step"] == "url":
+        if not (value.startswith("https://") or value.startswith("http://") or value.startswith("tg://")):
+            await message.answer("Нужна корректная ссылка, начинающаяся с https://, http:// или tg://.")
+            return
+        state["url"] = value
+        state["step"] = "style"
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔵 Синяя", callback_data=f"adm:broadcast_button_style:primary:{state['campaign_id']}")],
+            [InlineKeyboardButton(text="🟢 Зелёная", callback_data=f"adm:broadcast_button_style:success:{state['campaign_id']}")],
+            [InlineKeyboardButton(text="🔴 Красная", callback_data=f"adm:broadcast_button_style:danger:{state['campaign_id']}")],
+            [InlineKeyboardButton(text="⚪ Стандартная", callback_data=f"adm:broadcast_button_style:none:{state['campaign_id']}")]
+        ])
+        await message.answer("Выбери цвет кнопки. Цвета доступны в Telegram Bot API 9.4+; на старых клиентах кнопка может отображаться стандартно.", reply_markup=kb)
+        return
+
+
 async def start_bot_broadcast(bot: Bot, campaign_id: int):
     if campaign_id in BOT_BROADCAST_JOBS and not BOT_BROADCAST_JOBS[campaign_id].done():
         raise ValueError('Эта рассылка уже выполняется')
@@ -2390,10 +2547,15 @@ async def _bot_broadcast_worker(bot: Bot, campaign_id: int):
     try:
         async with db() as con:
             con.row_factory = aiosqlite.Row
-            cur = await con.execute('SELECT source_chat_id,source_message_id FROM app_broadcasts WHERE id=?', (campaign_id,))
+            cur = await con.execute('SELECT source_chat_id,source_message_id,buttons_json FROM app_broadcasts WHERE id=?', (campaign_id,))
             source = await cur.fetchone()
         if not source or not source['source_chat_id'] or not source['source_message_id']:
             raise RuntimeError('Не найдено исходное сообщение рассылки')
+        try:
+            broadcast_buttons = json.loads(source['buttons_json'] or '[]')
+        except (TypeError, ValueError):
+            broadcast_buttons = []
+        broadcast_markup = build_broadcast_keyboard(broadcast_buttons)
         semaphore = asyncio.Semaphore(8)
         pace_lock = asyncio.Lock()
         next_send = 0.0
@@ -2407,7 +2569,7 @@ async def _bot_broadcast_worker(bot: Bot, campaign_id: int):
                         if delay > 0: await asyncio.sleep(delay)
                         next_send = asyncio.get_running_loop().time() + 0.05
                     try:
-                        await bot.copy_message(chat_id=int(rec['user_id']), from_chat_id=int(source['source_chat_id']), message_id=int(source['source_message_id']))
+                        await bot.copy_message(chat_id=int(rec['user_id']), from_chat_id=int(source['source_chat_id']), message_id=int(source['source_message_id']), reply_markup=broadcast_markup)
                         status, error = 'sent', ''
                         break
                     except Exception as exc:
@@ -2465,12 +2627,14 @@ async def capture_broadcast_message(message: Message):
         await con.commit()
         cur = await con.execute('SELECT COUNT(*) FROM users')
         audience = int((await cur.fetchone())[0] or 0)
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text='🧪 Тест себе', callback_data=f'adm:broadcast_test:{campaign_id}')],
-        [InlineKeyboardButton(text='🚀 Запустить рассылку', callback_data=f'adm:broadcast_start:{campaign_id}')],
-        [InlineKeyboardButton(text='❌ Отменить черновик', callback_data=f'adm:broadcast_cancel:{campaign_id}')]
-    ])
-    await message.answer(f'✅ <b>Черновик #{campaign_id} сохранён</b>\nТип: {label}\nАудитория: {"вся база бота" if target=="all" else "активные за 7 дней"}\nОриентировочно получателей: {audience}\n\nСообщение будет скопировано Telegram без потери форматирования, ссылок, стикера или вложения. Проверь исходное сообщение выше и подтверди запуск.', reply_markup=kb, parse_mode='HTML')
+    await message.answer(
+        f'✅ <b>Черновик #{campaign_id} сохранён</b>\nТип: {label}\n'
+        f'Аудитория: {"вся база бота" if target=="all" else "активные за 7 дней"}\n'
+        f'Ориентировочно получателей: {audience}\n\n'
+        'Теперь можно добавить кнопки-ссылки, которые будут отображаться под сообщением в Telegram.',
+        parse_mode='HTML'
+    )
+    await broadcast_button_prompt(message, campaign_id)
 
 
 @dp.message()
