@@ -6814,9 +6814,9 @@ async def claim_task(task_id: int, user=Depends(authorized_user)):
                 print(f'[JAKONI] boost verification network error: {type(exc).__name__}: {exc}')
                 raise HTTPException(502, 'Telegram временно не отвечает при проверке буста. Попробуй ещё раз.')
 
-        elif task_type == 'telegram_vote':
-            # Telegram does not expose a general API for verifying every channel vote.
-            # Therefore votes go to the admin review queue; duplicate clicks are idempotent.
+        elif task_type in ('telegram_vote', 'manual'):
+            # Generic/manual tasks and votes cannot be verified automatically.
+            # Send them to the admin review queue; never pay on a bare click.
             await con.execute('BEGIN IMMEDIATE')
             try:
                 cur = await con.execute('SELECT 1 FROM task_claims WHERE user_id=? AND task_id=?', (uid, task_id))
@@ -6833,7 +6833,7 @@ async def claim_task(task_id: int, user=Depends(authorized_user)):
                 else:
                     await con.execute("INSERT INTO task_submissions(user_id,task_id,status,submitted_at) VALUES(?,?,'pending',?)", (uid, task_id, time.time()))
                 await con.commit()
-                return {'ok': True, 'pending': True, 'message': 'Заявка отправлена администратору на проверку голоса'}
+                return {'ok': True, 'pending': True, 'message': 'Заявка отправлена на проверку выполнения задания'}
             except Exception as exc:
                 await con.rollback()
                 print(f'[JAKONI] vote submission failed: {type(exc).__name__}: {exc}')
@@ -7422,7 +7422,7 @@ async def admin_review_task_submission(submission_id:int,payload:dict,user=Depen
                     balance_cur=await con.execute('UPDATE users SET balance_cents=balance_cents+?,total_earned_cents=total_earned_cents+? WHERE user_id=?',(reward,reward,uid))
                     if balance_cur.rowcount != 1:
                         raise RuntimeError(f'User row {uid} not found while approving task vote')
-                    await con.execute('INSERT INTO ledger(user_id,amount_cents,reason) VALUES(?,?,?)',(uid,reward,f'Награда за голос в канале · задание #{task_id}'))
+                    await con.execute('INSERT INTO ledger(user_id,amount_cents,reason) VALUES(?,?,?)',(uid,reward,f'Награда за проверенное задание #{task_id}'))
                 status='approved'
             else:
                 status='rejected'
@@ -7710,7 +7710,9 @@ async def admin_race_prizes(payload:dict,user=Depends(authorized_user)):
                 skin_name, skin_image = skin_row[0], skin_row[1]
             await con.execute("INSERT INTO race_prizes(place,reward_cents,prize_type,skin_name,skin_image_url) VALUES(?,?,?,?,?) ON CONFLICT(place) DO UPDATE SET reward_cents=excluded.reward_cents,prize_type=excluded.prize_type,skin_name=excluded.skin_name,skin_image_url=excluded.skin_image_url",(place,reward,prize_type,skin_name,skin_image))
         await con.commit()
-    return {'ok':True}
+        cur = await con.execute('SELECT place,reward_cents,prize_type,skin_name,skin_image_url FROM race_prizes ORDER BY place')
+        saved_rows = await cur.fetchall()
+    return {'ok':True,'prizes':[{'place':int(r[0]),'reward_cents':int(r[1] or 0),'prize_type':r[2] or 'coins','skin_name':r[3] or '', 'skin_image_url':r[4] or ''} for r in saved_rows]}
 
 
 # =========================================================
