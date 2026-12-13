@@ -949,6 +949,26 @@ body::after{
   #page-upgrade .upgrade-chance-dial-inner small{top:calc(50% + 12px)!important}
 }
 
+
+/* JAKONI v14: compact two-column profile inventory + illustrated action stickers */
+#page-profile #inventoryList{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;align-items:stretch}
+#page-profile #inventoryList>.inventory-sell-all{grid-column:1/-1}
+#page-profile #inventoryList>.inventory-card{min-width:0;display:grid;grid-template-columns:1fr;grid-template-rows:auto auto auto;gap:7px;padding:9px;border-radius:14px;align-content:start;overflow:hidden}
+#page-profile #inventoryList>.inventory-card>.skin-visual{width:100%;height:clamp(82px,25vw,118px);min-height:82px;margin:0;display:flex;align-items:center;justify-content:center}
+#page-profile #inventoryList>.inventory-card .inventory-details{width:100%;min-width:0;text-align:center;flex:none}
+#page-profile #inventoryList>.inventory-card .inventory-details b{font-size:10px;line-height:1.25;min-height:25px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+#page-profile #inventoryList>.inventory-card .inventory-details small{font-size:11px;font-weight:900;margin-top:4px}
+#page-profile #inventoryList>.inventory-card .inventory-actions{width:100%;min-width:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;flex:none}
+.inventory-sticker-btn{height:39px;min-width:0;padding:4px!important;border-radius:11px!important;border:1px solid rgba(176,126,255,.55)!important;background:linear-gradient(145deg,#35205e,#17172f)!important;box-shadow:inset 0 1px #ffffff20,0 4px 10px #0005!important;display:flex!important;align-items:center!important;justify-content:center!important;transition:transform .15s,filter .15s}
+.inventory-sticker-btn:active{transform:scale(.94)}
+.inventory-sticker-btn svg{width:27px;height:27px;fill:none;stroke:#f5eaff;stroke-width:2.7;stroke-linecap:round;stroke-linejoin:round;filter:drop-shadow(0 2px 3px #0008)}
+.inventory-sticker-btn.sticker-sell{background:linear-gradient(145deg,#23634f,#15352f)!important;border-color:#63d5a5!important}
+.inventory-sticker-btn.sticker-exchange{background:linear-gradient(145deg,#315b8c,#192e50)!important;border-color:#7bbcff!important}
+.inventory-sticker-btn.sticker-market{background:linear-gradient(145deg,#795329,#3d2a19)!important;border-color:#f0bb68!important}
+.inventory-sticker-btn.sticker-withdraw{background:linear-gradient(145deg,#623b91,#30204e)!important;border-color:#c49aff!important}
+.inventory-sticker-btn.disabled{opacity:.35;filter:grayscale(1)}
+@media(max-width:350px){#page-profile #inventoryList{gap:6px}#page-profile #inventoryList>.inventory-card{padding:7px}.inventory-sticker-btn{height:35px}.inventory-sticker-btn svg{width:23px;height:23px}}
+
 </style>
 
 <style>/* BOT PRACTICE — detailed round-by-round results */
@@ -1986,6 +2006,7 @@ WEBAPP | 🎮 Играть | https://t.me/your_bot/app"></textarea>
   </div>
     <div id="adminRacePanel" class="panel" style="display:none;padding:14px;margin-top:16px">
     <h3 style="margin:0 0 8px">🛠 УПРАВЛЕНИЕ РЕФЕРАЛЬНОЙ ГОНКОЙ</h3>
+    <div class="panel" style="margin:10px 0;padding:12px;background:#17111f;border:1px solid #8a5a9a;border-radius:14px"><b>🏁 ЗАВЕРШЁННЫЕ ГОНКИ · РЕШЕНИЕ ПО ПРИЗАМ</b><div id="raceCompletionInbox" class="admin-task-list" style="margin-top:10px">Проверяем завершённые гонки...</div></div>
     <div class="race-admin-timer"><b id="raceAdminTimerStatus">Гонка не запущена</b><div><button class="primary-btn" onclick="adminStartRaceTimer()">ЗАПУСТИТЬ НА 7 ДНЕЙ</button><button class="secondary-btn" onclick="adminStopRaceTimer()">ОСТАНОВИТЬ</button></div></div>
     <div class="race-admin-manual panel" style="margin-top:12px;padding:12px;background:#100d17;border:1px solid #55344f;border-radius:14px">
       <b>РУЧНАЯ КОРРЕКТИРОВКА УЧАСТНИКА</b>
@@ -3485,7 +3506,8 @@ function renderInventory() {
 
     if(inventoryTab==='market'){loadMarketplace();return;}
     const q=String(document.getElementById('inventorySearch')?.value||'').trim().toLowerCase();
-    const visible=inventory.filter(x=>String(x.name||'').toLowerCase().includes(q));
+    const sortedInventory=[...inventory].sort((a,b)=>Number(b.value_cents||0)-Number(a.value_cents||0));
+    const visible=sortedInventory.filter(x=>String(x.name||'').toLowerCase().includes(q));
     if (!inventory.length) {
         el.innerHTML = `<div class="panel empty"><svg class="inventory-empty-backpack" viewBox="0 0 48 48" aria-hidden="true"><path d="M15 13V9a9 9 0 0 1 18 0v4" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/><path d="M10 15a5 5 0 0 1 5-5h18a5 5 0 0 1 5 5v23a4 4 0 0 1-4 4H14a4 4 0 0 1-4-4z" fill="url(#emptyBagFill)" stroke="currentColor" stroke-width="2.4"/><path d="M10 24h28" fill="none" stroke="currentColor" stroke-width="2.4"/><rect x="17" y="27" width="14" height="9" rx="3" fill="#17102d" stroke="currentColor" stroke-width="2"/><defs><linearGradient id="emptyBagFill" x1="10" y1="10" x2="38" y2="42"><stop stop-color="#a94cff"/><stop offset="1" stop-color="#32106e"/></linearGradient></defs></svg> ТВОЙ ИНВЕНТАРЬ ПОКА ПУСТ.<br><br>Открой кейс и получи первый предмет!</div>`;
         return;
@@ -3521,12 +3543,12 @@ function renderInventory() {
                 <div class="inventory-actions">
 
                     ${x.status === 'available' ? `
-                        <button onclick="sellItem(${x.id})">ПРОДАТЬ</button>
-                        <button onclick="exchangeItem(${x.id})">ОБМЕНЯТЬ</button>
-                        <button onclick="listSkinOnMarket(${x.id})">🛒 НА МАРКЕТ</button>
+                        <button class="inventory-sticker-btn sticker-sell" aria-label="Продать" title="Продать" onclick="sellItem(${x.id})"><svg viewBox="0 0 48 48"><path d="M8 16h32v24H8z"/><path d="M15 16V9h18v7M15 27h18M18 33h12"/><path d="m18 22 6-5 6 5"/></svg></button>
+                        <button class="inventory-sticker-btn sticker-exchange" aria-label="Обменять" title="Обменять" onclick="exchangeItem(${x.id})"><svg viewBox="0 0 48 48"><path d="M8 17h27l-6-6M40 31H13l6 6"/><path d="M35 17l5 5-5 5M13 31l-5-5 5-5"/></svg></button>
+                        <button class="inventory-sticker-btn sticker-market" aria-label="На маркет" title="На маркет" onclick="listSkinOnMarket(${x.id})"><svg viewBox="0 0 48 48"><path d="M7 10h5l4 22h21l5-16H14"/><circle cx="20" cy="39" r="3"/><circle cx="35" cy="39" r="3"/><path d="M24 13h12M30 7v12"/></svg></button>
                         ${Number(x.value_cents||0) >= 3000
-                            ? `<button onclick="withdraw(${x.id})">ВЫВЕСТИ</button>`
-                            : `<button disabled title="Минимальная стоимость — 30 🌑">МИНИМУМ 30 🌑</button>`}
+                            ? `<button class="inventory-sticker-btn sticker-withdraw" aria-label="Вывести" title="Вывести" onclick="withdraw(${x.id})"><svg viewBox="0 0 48 48"><path d="M24 6v25M14 20l10 11 10-11M9 35v7h30v-7"/><path d="M17 11h14"/></svg></button>`
+                            : `<button class="inventory-sticker-btn sticker-withdraw disabled" aria-label="Минимальная стоимость 30" title="Минимальная стоимость — 30 🌑" disabled><svg viewBox="0 0 48 48"><path d="M24 6v25M14 20l10 11 10-11M9 35v7h30v-7"/><path d="M17 11h14"/></svg></button>`}
                     ` : ''}
 
                 </div>
@@ -4931,8 +4953,16 @@ async function loadRace() {
         el.innerHTML=`<div class="panel race-board"><div class="live-head"><b class="race-board-title"><svg class="race-trophy-icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path d="M18 9h28v8h9v8c0 10-6 17-16 19a13 13 0 0 1-4 5v5h10v6H19v-6h10v-5a13 13 0 0 1-4-5C15 42 9 35 9 25v-8h9V9Zm-3 14v2c0 6 3 10 9 12a34 34 0 0 1-3-14h-6Zm37 0h-6a34 34 0 0 1-3 14c6-2 9-6 9-12v-2Z" fill="url(#raceCupGold)" stroke="#ffe7a0" stroke-width="1.5" stroke-linejoin="round"/><path d="M23 14h18v4H23zM27 29h10" fill="none" stroke="#fff2bd" stroke-width="2.2" stroke-linecap="round" opacity=".85"/><path d="M30 54h4v5h-4z" fill="#f2c65d"/></svg>${raceMode==='weekly'?'ТОП НЕДЕЛИ':'ТОП ЗА ВСЁ ВРЕМЯ'}</b><span class="muted">ПО ОЧКАМ · ТОП-10</span></div>${podiumHtml}${listHtml?`<div class="race-rest-heading">ОСТАЛЬНЫЕ УЧАСТНИКИ · 4–10 МЕСТО</div>${listHtml}`:''}${!rows.length?'<div class="empty">Пока нет участников. Нажми «Участвовать в гонке» и приглашай друзей!</div>':''}</div>`;
         renderRacePrizeInputs(d.prizes||[]);
         renderHomeRacePreview(d.leaderboard||[]);
+        if(profile?.is_admin)loadRaceCompletions();
     } catch(e){el.innerHTML=`<div class="empty">${escapeHtml(e.message)}</div>`;}
 }
+async function loadRaceCompletions(){const el=document.getElementById('raceCompletionInbox');if(!el||!profile?.is_admin)return;try{const d=await api('/api/admin/race/completions');const items=d.completions||[];el.innerHTML=items.map(c=>{const winners=c.winners||[];const pending=winners.filter(w=>!w.decision);return `<div class="panel" style="padding:10px;margin:8px 0;background:#100d17;border:1px solid #50365d"><b>Гонка от ${new Date(c.started_at*1000).toLocaleString('ru-RU')} · ${c.status==='processed'?'Все решения приняты':'Ожидает решений'}</b>${winners.map(w=>`<div style="padding:9px 0;border-top:1px solid #ffffff16"><b>${w.place} место · ${escapeHtml(w.name)} · ID ${w.user_id}</b><small style="display:block;color:#bba9c5">${w.referrals} друзей · ${w.points} очков · ${w.prize_type==='skin'?'Скин: '+escapeHtml(w.skin_name||''):money(w.reward_cents||0)+' 🌑'}</small>${w.decision?`<small style="color:#9ed8a8">${w.decision.action==='award'?'Приз выдан':'Выдача отменена'} · ${escapeHtml(w.decision.reason||'')}${w.decision.telegram_sent?' · ЛС отправлено':' · ЛС не отправлено'}</small>${!w.decision.telegram_sent?`<button class="secondary-btn" style="margin-top:6px" onclick="retryRacePrizeNotification(${c.id},${w.place})">ПОВТОРИТЬ ОТПРАВКУ ЛС</button>`:''}`:`<div style="display:flex;gap:7px;margin-top:7px"><button class="primary-btn" onclick="decideRacePrize(${c.id},${w.place},'award')">ВЫДАТЬ ПРИЗ</button><button class="secondary-btn" onclick="decideRacePrize(${c.id},${w.place},'cancel')">ОТМЕНИТЬ ПРИЗ</button></div>`}</div>`).join('')||'<small>Нет участников</small>'}</div>`;}).join('')||'<div class="empty">Завершённых гонок пока нет</div>';}catch(e){el.textContent=e.message||'Не удалось загрузить результаты гонки';}}
+async function decideRacePrize(completionId,place,action){const reason=prompt(action==='award'?'Комментарий к выдаче приза (будет отправлен победителю):':'Причина отмены приза (будет отправлена победителю):');if(reason===null)return;if(!reason.trim()){notify('Укажи причину или комментарий');return;}try{await api(`/api/admin/race/completions/${completionId}/decision`,'POST',{place,action,reason:reason.trim()});notify(action==='award'?'Приз выдан':'Выдача приза отменена');await loadRaceCompletions();}catch(e){notify(e.message||'Не удалось сохранить решение');}}
+async function retryRacePrizeNotification(completionId,place){try{await api(`/api/admin/race/completions/${completionId}/retry-notification`,'POST',{place});notify('Личное сообщение отправлено');await loadRaceCompletions();}catch(e){notify(e.message||'Не удалось отправить сообщение');}}
+
+// Keep the admin completion inbox current even when the administrator stays on another admin sub-tab.
+setInterval(()=>{const box=document.getElementById('raceCompletionInbox');if(profile?.is_admin&&box&&box.offsetParent!==null)loadRaceCompletions();},30000);
+
 function renderHomeRacePreview(rows){
   const el=document.getElementById('homeRacePreview');if(!el)return;
   const top=(rows||[]).slice(0,5);
@@ -7983,7 +8013,7 @@ let crashPollTimer=null,crashLastRound=0,crashMyBet=null,crashBusy=false,crashSe
 function crashMoney(c){return (Number(c||0)/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2});}
 function setCrashStake(value){const input=document.getElementById('crashStake');if(!input)return;if(value==='max'){const bal=Number(profile?.balance_cents||0);input.value=Math.max(1,Math.floor(bal/100));}else input.value=String(value);input.dispatchEvent(new Event('input',{bubbles:true}));}
 
-function openCrashPage(){showPage('crash');loadCrashState();if(crashPollTimer)clearInterval(crashPollTimer);crashPollTimer=setInterval(()=>{if(document.getElementById('page-crash')?.classList.contains('active'))loadCrashState();else{clearInterval(crashPollTimer);crashPollTimer=null;}},2000);}
+function openCrashPage(){showPage('crash');loadCrashState();if(crashPollTimer)clearInterval(crashPollTimer);crashPollTimer=setInterval(()=>{if(document.getElementById('page-crash')?.classList.contains('active'))loadCrashState();else{clearInterval(crashPollTimer);crashPollTimer=null;}},500);}
 function switchCrashTab(tab){crashCurrentTab=tab;document.getElementById('crashTabPlayers')?.classList.toggle('active',tab==='players');document.getElementById('crashTabInventory')?.classList.toggle('active',tab==='inventory');document.getElementById('crashInventoryView').hidden=tab!=='inventory';const balanceRow=document.getElementById('crashBalanceBetRow');if(balanceRow)balanceRow.hidden=tab!=='players';const placeButton=document.getElementById('crashBetButton');if(placeButton)placeButton.hidden=tab!=='players';if(tab==='inventory'){Promise.resolve(loadCrashState()).finally(()=>loadCrashInventory());}}
 async function loadCrashInventory(){
  const box=document.getElementById('crashInventoryList');if(!box)return;
@@ -8054,19 +8084,25 @@ function crashRenderFrame(){
  if(stage.status==='running'){
    const now=Date.now()/1000-crashServerOffset;
    elapsed=Math.max(0,now-Number(stage.started_at||now));
-   // Live crash point/duration are intentionally hidden by the server.
-   // Render the same exponential curve as the server without clamping to the
-   // hidden crash_at (the old fallback converted null to 1.00x forever).
-   m=Math.exp(Math.min(20,.12*elapsed));
-   // The graph is a viewport, not a game boundary. It reaches its right edge
-   // only as a visual scale limit (100x); server status alone ends the round.
+   // Interpolate in logarithmic space between authoritative server samples.
+   // This follows the same exponential curve without allowing the client to
+   // run ahead of the latest server value and show a false higher crash point.
+   const sampleAt=Number(stage.sample_time||now);
+   const sampleValue=Math.max(1,Number(stage.server_multiplier||1));
+   const previousValue=Math.max(1,Number(stage.previous_multiplier||sampleValue));
+   const span=Math.max(.001,Number(stage.sample_span||.5));
+   const blend=Math.min(1,Math.max(0,(now-sampleAt)/span));
+   m=Math.exp(Math.log(previousValue)+(Math.log(sampleValue)-Math.log(previousValue))*blend);
+   m=Math.max(1,Math.min(sampleValue,m));
    progress=Math.min(1,Math.max(0,Math.log(Math.max(1,m))/Math.log(100)));
    el.textContent=m.toFixed(2)+'x';
    if(root)root.classList.add('crash-is-running');
    const label=document.getElementById('crashStageStatusText');if(label)label.textContent='Игра идет...';
  }else{
    if(stage.status==='crashed'){
-     m=Number(stage.crash_at||1);elapsed=Math.log(Math.max(1,m))/.12;progress=1;el.textContent=m.toFixed(2)+'x';
+     m=Number(stage.crash_at||1);elapsed=Math.log(Math.max(1,m))/.12;
+     progress=Math.min(1,Math.max(0,Math.log(Math.max(1,m))/Math.log(100)));
+     el.textContent=m.toFixed(2)+'x';
      if(root){root.classList.remove('crash-is-running');root.classList.add('crash-is-crashed');}
      const label=document.getElementById('crashStageStatusText');if(label)label.textContent='КРАШ · '+m.toFixed(2)+'x';
    }else{
@@ -8075,10 +8111,10 @@ function crashRenderFrame(){
      const label=document.getElementById('crashStageStatusText');if(label)label.textContent='Приём ставок открыт';
    }
  }
- // Slightly accelerated, eased travel with a dense path for fluid motion.
- const travel=stage.status==='running'?Math.min(1,Math.max(0,1-Math.pow(1-progress,1.18))):0;
- // Shared curve: the visible dot always sits exactly on the line endpoint.
- const pointAt=t=>{const tt=Math.max(0,Math.min(1,t));const mm=stage.status==='running'?Math.exp(.12*elapsed*tt):1;return [24+travel*tt*672,276-Math.min(254,Math.log(Math.max(1,mm))*52)];};
+ // The same m is used by the multiplier, path endpoint and rocket position.
+ const moving=stage.status==='running'||stage.status==='crashed';
+ const travel=moving?Math.min(1,Math.max(0,1-Math.pow(1-progress,1.18))):0;
+ const pointAt=t=>{const tt=Math.max(0,Math.min(1,t));const mm=moving?Math.exp(Math.log(Math.max(1,m))*tt):1;return [24+travel*tt*672,276-Math.min(254,Math.log(Math.max(1,mm))*52)];};
  const [x,y]=pointAt(1);
  const pts=[];const steps=Math.max(2,Math.ceil(travel*150));
  for(let i=0;i<=steps;i++)pts.push(pointAt(i/steps));
@@ -8133,7 +8169,7 @@ function showCrashFeedback(title,detail,kind='win'){
 
 
 
-async function loadCrashState(){if(crashStateLoading)return;crashStateLoading=true;try{const d=await api('/api/crash/state');const r=d.round||{};const priorStatus=crashPreviousServerStatus;crashPreviousServerStatus=String(r.status||'');if(priorStatus==='running'&&r.status==='crashed')triggerCrashImpact(r.crash_at);crashMyBet=d.my_bet||null;crashServerOffset=Date.now()/1000-Number(r.server_time||Date.now()/1000);window.crashStageState={status:r.status,started_at:Number(r.started_at||0),crash_at:(r.status==='crashed'?Number(r.crash_at||1):0),crash_duration:(r.status==='crashed'?Number(r.crash_duration||0):0),betting_until:Number(r.betting_until||0),server_multiplier:Number(r.multiplier||1),server_time:Number(r.server_time||Date.now()/1000)};if(r.status!=='running'){const m=document.getElementById('crashMultiplier');if(m)m.textContent=(r.status==='crashed'?Number(r.crash_at||1).toFixed(2):'1.00')+'x';const rocket=document.getElementById('crashRocket');if(rocket)rocket.style.transform='rotate(42deg)';}const status=document.getElementById('crashRoundStatus'),caption=document.getElementById('crashStageCaption'),home=document.getElementById('homeCrashMultiplier');if(home)home.textContent=(r.status==='running'?'LIVE · ':'NEXT · ')+Number(r.multiplier||1).toFixed(2)+'x';if(status)status.textContent=r.status==='betting'?'ПРИЁМ СТАВОК':r.status==='running'?'РАУНД ИДЁТ':'КРАШ';if(caption)caption.textContent=r.status==='betting'?'Ставки закрываются через '+Number(r.betting_seconds||0)+' сек.':r.status==='running'?'Забирай выигрыш до краша!':'Раунд завершён · следующий скоро';const livePlayers=document.getElementById('crashLivePlayers');if(livePlayers)livePlayers.textContent=String(r.players||0);const liveStake=document.getElementById('crashLiveStake');if(liveStake)liveStake.textContent=crashMoney(r.total_stake_cents||0);const liveRound=document.getElementById('crashLiveRound');if(liveRound)liveRound.textContent='#'+String(r.id||'—');const betBtn=document.getElementById('crashBetButton'),cashBtn=document.getElementById('crashCashoutButton'),halfBtn=document.getElementById('crashCashoutHalfButton');const active=!!crashMyBet&&crashMyBet.status==='active';if(betBtn)betBtn.disabled=crashBusy||r.status!=='betting'||!!crashMyBet;const skinBtn=document.getElementById('crashPlaceSkinButton');if(skinBtn)skinBtn.disabled=crashBusy||r.status!=='betting'||!!crashMyBet||!crashSelectedInventoryItem;if(cashBtn)cashBtn.disabled=crashBusy||r.status!=='running'||!active;if(halfBtn)halfBtn.disabled=crashBusy||r.status!=='running'||!active||!!crashMyBet.half_cashout_used||Number(crashMyBet.remaining_stake_cents||0)<2;const hist=document.getElementById('crashHistoryList');if(hist)hist.innerHTML=(d.history||[]).map(x=>{const value=Number(x.multiplier||0);const tone=value<1.5?'low':value<2?'mid':value<5?'high':'rare';return `<span class=\"crash-history-chip crash-history-${tone}\">${value.toFixed(2)}x</span>`;}).join('')||'Пока нет завершённых раундов';if(Number(r.id)!==crashLastRound){crashLastRound=Number(r.id)||0;crashSelectedInventoryItem=null;}
+async function loadCrashState(){if(crashStateLoading)return;crashStateLoading=true;try{const d=await api('/api/crash/state');const r=d.round||{};const priorStatus=crashPreviousServerStatus;crashPreviousServerStatus=String(r.status||'');if(priorStatus==='running'&&r.status==='crashed')triggerCrashImpact(r.crash_at);crashMyBet=d.my_bet||null;crashServerOffset=Date.now()/1000-Number(r.server_time||Date.now()/1000);const oldStage=window.crashStageState||{};const serverSample=Number(r.multiplier||1);window.crashStageState={status:r.status,started_at:Number(r.started_at||0),crash_at:(r.status==='crashed'?Number(r.crash_at||1):0),crash_duration:(r.status==='crashed'?Number(r.crash_duration||0):0),betting_until:Number(r.betting_until||0),previous_multiplier:(r.status==='running'&&oldStage.status==='running'?Number(oldStage.server_multiplier||serverSample):serverSample),server_multiplier:serverSample,server_time:Number(r.server_time||Date.now()/1000),sample_time:Date.now()/1000-crashServerOffset,sample_span:0.5};if(r.status!=='running'){const m=document.getElementById('crashMultiplier');if(m)m.textContent=(r.status==='crashed'?Number(r.crash_at||1).toFixed(2):'1.00')+'x';const rocket=document.getElementById('crashRocket');if(rocket)rocket.style.transform='rotate(42deg)';}const status=document.getElementById('crashRoundStatus'),caption=document.getElementById('crashStageCaption'),home=document.getElementById('homeCrashMultiplier');if(home)home.textContent=(r.status==='running'?'LIVE · ':'NEXT · ')+Number(r.multiplier||1).toFixed(2)+'x';if(status)status.textContent=r.status==='betting'?'ПРИЁМ СТАВОК':r.status==='running'?'РАУНД ИДЁТ':'КРАШ';if(caption)caption.textContent=r.status==='betting'?'Ставки закрываются через '+Number(r.betting_seconds||0)+' сек.':r.status==='running'?'Забирай выигрыш до краша!':'Раунд завершён · следующий скоро';const livePlayers=document.getElementById('crashLivePlayers');if(livePlayers)livePlayers.textContent=String(r.players||0);const liveStake=document.getElementById('crashLiveStake');if(liveStake)liveStake.textContent=crashMoney(r.total_stake_cents||0);const liveRound=document.getElementById('crashLiveRound');if(liveRound)liveRound.textContent='#'+String(r.id||'—');const betBtn=document.getElementById('crashBetButton'),cashBtn=document.getElementById('crashCashoutButton'),halfBtn=document.getElementById('crashCashoutHalfButton');const active=!!crashMyBet&&crashMyBet.status==='active';if(betBtn)betBtn.disabled=crashBusy||r.status!=='betting'||!!crashMyBet;const skinBtn=document.getElementById('crashPlaceSkinButton');if(skinBtn)skinBtn.disabled=crashBusy||r.status!=='betting'||!!crashMyBet||!crashSelectedInventoryItem;if(cashBtn)cashBtn.disabled=crashBusy||r.status!=='running'||!active;if(halfBtn)halfBtn.disabled=crashBusy||r.status!=='running'||!active||!!crashMyBet.half_cashout_used||Number(crashMyBet.remaining_stake_cents||0)<2;const hist=document.getElementById('crashHistoryList');if(hist)hist.innerHTML=(d.history||[]).map(x=>{const value=Number(x.multiplier||0);const tone=value<1.5?'low':value<2?'mid':value<5?'high':'rare';return `<span class=\"crash-history-chip crash-history-${tone}\">${value.toFixed(2)}x</span>`;}).join('')||'Пока нет завершённых раундов';if(Number(r.id)!==crashLastRound){crashLastRound=Number(r.id)||0;crashSelectedInventoryItem=null;}
  const statusText=document.getElementById('crashStageStatusText');if(statusText)statusText.textContent=r.status==='betting'?'Приём ставок открыт':r.status==='running'?'Игра идет...':'Раунд завершён';
  const timer=document.getElementById('crashStageTimer');if(timer)timer.textContent=r.status==='betting'?'◷ 6,0s':r.status==='running'?'◷ LIVE':'◷ NEXT';
  }catch(e){const c=document.getElementById('crashStageCaption');if(c)c.textContent=e.message||'Не удалось подключиться к Crash';}finally{crashStateLoading=false;}}
