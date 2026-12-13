@@ -1755,12 +1755,12 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
     <button class="primary-btn upgrade-launch-btn" id="upgradeBtn" onclick="doUpgrade()">ЗАПУСТИТЬ АПГРЕЙД</button>
   </div>
   <div id="mysteryUpgradePanel" class="mystery-upgrade-panel" style="display:none">
-    <div class="mystery-intro"><span class="mystery-eyebrow">JAKONI SPECIAL MODE</span><h3><svg class="upgrade-ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.3 9a2.8 2.8 0 1 1 4.8 1.9c-1.3 1.2-2.1 1.7-2.1 3.3M12 17.4v.1"/></svg> MYSTERY UPGRADE</h3><p>Выбери исходный предмет — результат будет случайным в диапазоне от 0,2x до 3x.</p></div>
+    <div class="mystery-intro"><span class="mystery-eyebrow">JAKONI SPECIAL MODE</span><h3><svg class="upgrade-ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.3 9a2.8 2.8 0 1 1 4.8 1.9c-1.3 1.2-2.1 1.7-2.1 3.3M12 17.4v.1"/></svg> MYSTERY UPGRADE</h3><p>Выбери исходный предмет стоимостью от 30 🌑 — результат может быть дешевле 30 🌑, от 0,2x до 3x.</p></div>
     <div class="mystery-selected-source" id="mysterySourceLabel"><div class="mystery-source-art"><img id="mysterySourceImage" alt=""></div><div><small>МОЙ ПРЕДМЕТ</small><b id="mysterySourceName">Сначала выбери предмет</b><strong id="mysterySourceValue">—</strong></div></div>
     <div class="mystery-ring-stage"><div class="mystery-ring" id="mysteryRing"><div class="mystery-ring-core"><b>?</b><small>MYSTERY</small></div><img class="mystery-ring-skin" data-slot="0"><img class="mystery-ring-skin" data-slot="1"><img class="mystery-ring-skin" data-slot="2"><img class="mystery-ring-skin" data-slot="3"><img class="mystery-ring-skin" data-slot="4"><img class="mystery-ring-skin" data-slot="5"><img class="mystery-ring-skin" data-slot="6"><img class="mystery-ring-skin" data-slot="7"></div></div>
     <div class="mystery-range"><span>МИНИМУМ <b>0,2x</b></span><span>МАКСИМУМ <b>3x</b></span><span>ЦЕЛЕВОЙ RTP <b>≈60%</b></span></div>
     <button type="button" class="primary-btn mystery-launch-btn" id="mysteryUpgradeBtn" onclick="doMysteryUpgrade()" disabled>❔ ЗАПУСТИТЬ MYSTERY UPGRADE</button>
-    <div class="mystery-footnote">Диапазон результата: 0,2–3,0 стоимости исходного предмета. Награда зачисляется в инвентарь автоматически.</div>
+    <div class="mystery-footnote">Исходный предмет: от 30 🌑. Результат: 0,2–3,0 стоимости исходного предмета, в том числе дешевле 30 🌑. Награда зачисляется в инвентарь автоматически.</div>
   </div>
   <div class="upgrade-layout" id="upgradeLayout">
     <div class="upgrade-panel" id="upgradeSourcePanel">
@@ -1979,6 +1979,7 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
     <button class="secondary-btn" style="width:100%;margin-bottom:10px" onclick="loadAdminFinance()">⟳ ОБНОВИТЬ ФИНАНСЫ</button>
     <div id="adminFinanceGrid" class="admin-metrics-grid"><div class="muted">Нажми обновить для загрузки.</div></div>
     <h4 style="margin:14px 0 7px">СТАТУСЫ ВЫВОДОВ</h4><div id="adminFinanceWithdrawals" class="admin-task-list"></div>
+    <h4 style="margin:14px 0 7px">ТИПЫ ФИНАНСОВЫХ СОБЫТИЙ</h4><div id="adminFinanceEvents" class="admin-task-list"></div>
     <h4 style="margin:14px 0 7px">ПОСЛЕДНИЕ ПРОВОДКИ</h4><div id="adminFinanceRecent" class="admin-task-list"></div>
   </div>
   <div id="adminAuditPanel" class="panel" style="display:none;padding:14px;margin-top:16px">
@@ -2093,17 +2094,22 @@ WEBAPP | 🎮 Играть | https://t.me/your_bot/app"></textarea>
     <label class="giveaway-admin-field" style="margin-top:8px">ССЫЛКА СПОНСОРА ДЛЯ КНОПКИ «ПОДПИСАТЬСЯ»
       <input class="trade-input" id="adminGiveawaySponsorUrl" type="url" maxlength="500" placeholder="https://t.me/+... или https://t.me/channel">
     </label>
-    <label class="giveaway-admin-field" style="margin-top:8px">МИНИМАЛЬНЫЙ ДЕПОЗИТ ЗА ВСЁ ВРЕМЯ, 🌑
-      <input class="trade-input" id="adminGiveawayMinDeposit" type="number" min="0" max="1000000" step="0.01" placeholder="Например, 500">
+    <label class="giveaway-admin-field" style="margin-top:8px">МИНИМАЛЬНЫЙ ДЕПОЗИТ, 🌑
+      <input class="trade-input" id="adminGiveawayMinDeposit" type="number" min="0" max="1000000" step="0.01" placeholder="Например, 99">
     </label>
-    <small class="muted" style="display:block;margin:5px 0 12px;line-height:1.45">Если поле оставить пустым или поставить 0 — условие отключено. Для проверки подписки добавь бота администратором канала. Депозит сверяется автоматически по подтверждённым пополнениям; бонусы не учитываются.</small>
+    <label class="giveaway-admin-field" style="margin-top:8px">ЗА КАКОЙ ПЕРИОД УЧИТЫВАТЬ ДЕПОЗИТ
+      <select class="trade-input" id="adminGiveawayDepositPeriod">
+        <option value="0">За всё время</option><option value="86400">За последние сутки</option><option value="172800">За последние 2 дня</option><option value="259200">За последние 3 дня</option><option value="604800" selected>За последние 7 дней (неделя)</option><option value="1209600">За последние 14 дней</option><option value="2592000">За последние 30 дней</option>
+      </select>
+    </label>
+    <small class="muted" style="display:block;margin:5px 0 12px;line-height:1.45">Если сумма 0 или поле пустое — условие отключено. Период отсчитывается назад от момента вступления в розыгрыш. Учитываются только подтверждённые пополнения, бонусы не учитываются.</small>
     <button class="primary-btn" style="width:100%" onclick="adminCreateGiveaway()">СОЗДАТЬ РОЗЫГРЫШ</button>
     <div class="small-label" style="margin-top:16px">ТЕКУЩИЕ И ЗАВЕРШЁННЫЕ РОЗЫГРЫШИ</div><div id="adminGiveawayList" class="admin-task-list">Загрузка...</div>
   </div>
     <div id="adminRacePanel" class="panel" style="display:none;padding:14px;margin-top:16px">
     <h3 style="margin:0 0 8px">🛠 УПРАВЛЕНИЕ РЕФЕРАЛЬНОЙ ГОНКОЙ</h3>
     <div class="panel" style="margin:10px 0;padding:12px;background:#17111f;border:1px solid #8a5a9a;border-radius:14px"><b>🏁 ЗАВЕРШЁННЫЕ ГОНКИ · РЕШЕНИЕ ПО ПРИЗАМ</b><div id="raceCompletionInbox" class="admin-task-list" style="margin-top:10px">Проверяем завершённые гонки...</div></div>
-    <div class="race-admin-timer"><b id="raceAdminTimerStatus">Гонка не запущена</b><div><button class="primary-btn" onclick="adminStartRaceTimer()">ЗАПУСТИТЬ НА 7 ДНЕЙ</button><button class="secondary-btn" onclick="adminStopRaceTimer()">ОСТАНОВИТЬ</button></div></div>
+    <div class="race-admin-timer"><b id="raceAdminTimerStatus">Гонка не запущена</b><div class="giveaway-admin-grid" style="margin:8px 0"><label class="giveaway-admin-field">ДНИ<input class="trade-input" id="raceDurationDays" type="number" min="0" max="365" value="7"></label><label class="giveaway-admin-field">ЧАСЫ<input class="trade-input" id="raceDurationHours" type="number" min="0" max="23" value="0"></label><label class="giveaway-admin-field">МИНУТЫ<input class="trade-input" id="raceDurationMinutes" type="number" min="0" max="59" value="0"></label></div><div><button class="primary-btn" onclick="adminStartRaceTimer()">ЗАПУСТИТЬ НА ВЫБРАННОЕ ВРЕМЯ</button><button class="secondary-btn" onclick="adminStopRaceTimer()">ОСТАНОВИТЬ</button></div></div>
     <div class="race-admin-manual panel" style="margin-top:12px;padding:12px;background:#100d17;border:1px solid #55344f;border-radius:14px">
       <b>РУЧНАЯ КОРРЕКТИРОВКА УЧАСТНИКА</b>
       <input class="trade-input" id="raceManualTelegramId" type="number" min="1" placeholder="Telegram ID пользователя" style="margin-top:8px">
@@ -2111,7 +2117,7 @@ WEBAPP | 🎮 Играть | https://t.me/your_bot/app"></textarea>
       <button class="primary-btn" style="width:100%;margin-top:8px" onclick="adminSaveRaceUser()">СОХРАНИТЬ КОРРЕКТИРОВКУ</button>
       <small id="raceManualStatus" class="muted">Ручные значения суммируются с реальными рефералами и очками.</small>
     </div>
-    <h3 style="margin:16px 0 8px">🎁 ПРИЗЫ ТОП-10</h3><p class="muted">Для каждого места выбери монеты или скин из отдельного каталога из 150 предметов.</p>
+    <h3 style="margin:16px 0 8px">🎁 ПРИЗЫ ТОП-10</h3><p class="muted">Для каждого места выбери монеты или скин из отдельного каталога из 250 предметов стоимостью 200–20000 ₽.</p>
     <div id="racePrizeInputs"></div>
     <button class="primary-btn" onclick="adminSavePrizes()">СОХРАНИТЬ ПРИЗЫ</button>
   </div>
@@ -2339,7 +2345,7 @@ WEBAPP | 🎮 Играть | https://t.me/your_bot/app"></textarea>
 </div></nav>
 
 
-<div class="modal race-skin-overlay" id="raceSkinModal" onclick="if(event.target===this)closeRaceSkinPicker()"><div class="modal-box race-skin-modal"><div class="race-skin-modal-head"><div><h2>🎁 ВЫБОР ПРИЗА</h2><p>150 скинов · 100–5000 ₽</p></div><button class="race-skin-close" onclick="closeRaceSkinPicker()">✕</button></div><div id="raceSkinCatalog" class="race-skin-grid"><div class="empty">Загружаем каталог...</div></div></div></div>
+<div class="modal race-skin-overlay" id="raceSkinModal" onclick="if(event.target===this)closeRaceSkinPicker()"><div class="modal-box race-skin-modal"><div class="race-skin-modal-head"><div><h2>🎁 ВЫБОР ПРИЗА</h2><p>250 скинов · 200–20000 ₽</p></div><button class="race-skin-close" onclick="closeRaceSkinPicker()">✕</button></div><div id="raceSkinCatalog" class="race-skin-grid"><div class="empty">Загружаем каталог...</div></div></div></div>
 
 <div class="promo-modal-backdrop" id="promoModal" onclick="if(event.target===this)closePromoModal()"><div class="promo-modal-window" role="dialog" aria-modal="true" aria-label="Ввод промокода"><button class="promo-modal-close" type="button" onclick="closePromoModal()" aria-label="Закрыть">✕</button><input class="trade-input" id="starPromoInput" placeholder="ПРОМОКОД" maxlength="64" autocomplete="off"><button class="primary-btn" type="button" onclick="redeemStarPromo()">АКТИВИРОВАТЬ</button></div></div>
 <div class="trade-modal-backdrop" id="tradeModal" onclick="if(event.target===this)closeTradeModal()"><div class="trade-modal-window" role="dialog" aria-modal="true" aria-label="Steam Trade URL"><button class="promo-modal-close" type="button" onclick="closeTradeModal()" aria-label="Закрыть">✕</button><input class="trade-input" id="tradeUrl" placeholder="https://steamcommunity.com/tradeoffer/new/?..." autocomplete="off" inputmode="url"><button class="primary-btn" type="button" onclick="saveTrade()">ПОДТВЕРДИТЬ</button></div></div>
@@ -2671,7 +2677,7 @@ function toggleAdminGiveawayEntry(){const paid=document.getElementById('adminGiv
 async function loadAdminGiveawayCatalog(){const q=document.getElementById('adminGiveawayCatalogSearch')?.value||'',el=document.getElementById('adminGiveawayCatalogResults');if(!el)return;el.innerHTML='<div class="muted" style="padding:9px">Ищем в каталоге...</div>';try{const d=await api('/api/admin/giveaways/catalog?q='+encodeURIComponent(q));el.innerHTML=(d.items||[]).slice(0,25).map((x,i)=>`<button type="button" class="giveaway-catalog-option" onclick="selectAdminGiveawayPrize(${i})"><img src="${API_BASE+'/api/skin-image?name='+encodeURIComponent(x.market_hash_name||x.name||x.display_name||'')}" data-skin-name="${escapeHtml(x.market_hash_name||x.name||x.display_name||'')}" onerror="skinImageFailed(this)"><span><b>${escapeHtml(x.display_name||x.name)}</b><br><small>${money(Number(x.price_cents||0))} 🌑</small></span></button>`).join('')||'<div class="muted" style="padding:9px">Ничего не найдено</div>';window._adminGiveawayCatalogItems=(d.items||[]).slice(0,25);}catch(e){el.textContent=e.message;}}
 function selectAdminGiveawayPrize(i){const x=(window._adminGiveawayCatalogItems||[])[i];if(!x)return;adminGiveawaySelectedPrize=x;const el=document.getElementById('adminGiveawaySelectedPrize');if(el)el.innerHTML=`<b>✓ ${escapeHtml(x.display_name||x.name)}</b><br>${money(Number(x.price_cents||0))} 🌑`;}
 async function adminCreateGiveaway(){const title=document.getElementById('adminGiveawayTitle')?.value.trim(),desc=document.getElementById('adminGiveawayDescription')?.value.trim()||'',entry=document.getElementById('adminGiveawayEntryType')?.value||'free',endText=document.getElementById('adminGiveawayEndsAt')?.value,winners=Number(document.getElementById('adminGiveawayWinners')?.value||1);if(!title||!endText){notify('Укажи название и дату завершения');return;}let prize={};if(adminGiveawayPrizeType==='catalog'){if(!adminGiveawaySelectedPrize){notify('Выбери скин из каталога');return;}prize={prize_type:'catalog',prize_catalog_name:adminGiveawaySelectedPrize.name};}else{const name=document.getElementById('adminGiveawayManualName')?.value.trim();if(!name){notify('Укажи название приза');return;}prize={prize_type:'manual',prize_name:name,prize_value_cents:Math.round(Number(document.getElementById('adminGiveawayManualValue')?.value||0)*100)};const f=document.getElementById('adminGiveawayManualImage')?.files?.[0];if(f){if(f.size>3*1024*1024){notify('Изображение должно быть до 3 МБ');return;}prize.prize_image_base64=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(f);});}}
-const endAt=Math.floor(new Date(endText).getTime()/1000);if(!Number.isFinite(endAt)||endAt<=Date.now()/1000){notify('Дата завершения должна быть в будущем');return;}const channel=(document.getElementById('adminGiveawayTelegramChannel')?.value||'').trim();const depositValue=Number(document.getElementById('adminGiveawayMinDeposit')?.value||0);if(!Number.isFinite(depositValue)||depositValue<0||depositValue>1000000){notify('Проверь сумму минимального депозита');return;}const conditions={telegram_channel:channel,telegram_join_url:(document.getElementById('adminGiveawaySponsorUrl')?.value||'').trim(),min_lifetime_deposit_cents:Math.round(depositValue*100)};const body={title,description:desc,...prize,entry_type:entry,ticket_price_cents:entry==='paid'?Math.round(Number(document.getElementById('adminGiveawayTicketPrice')?.value||0)*100):0,ends_at:endAt,winner_count:Math.max(1,Math.min(20,winners)),max_tickets_per_user:entry==='free'?1:Math.max(0,Number(document.getElementById('adminGiveawayMaxTickets')?.value||0)),max_participants:Math.max(0,Number(document.getElementById('adminGiveawayMaxParticipants')?.value||0)),conditions};if(entry==='paid'&&body.ticket_price_cents<1){notify('Укажи цену билета');return;}try{await api('/api/admin/giveaways','POST',body);notify('Розыгрыш создан');['adminGiveawayTitle','adminGiveawayDescription','adminGiveawayManualName','adminGiveawayManualValue','adminGiveawayTelegramChannel','adminGiveawaySponsorUrl','adminGiveawayMinDeposit'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});await loadAdminGiveaways();}catch(e){notify(e.message||'Ошибка создания');}}
+const endAt=Math.floor(new Date(endText).getTime()/1000);if(!Number.isFinite(endAt)||endAt<=Date.now()/1000){notify('Дата завершения должна быть в будущем');return;}const channel=(document.getElementById('adminGiveawayTelegramChannel')?.value||'').trim();const depositValue=Number(document.getElementById('adminGiveawayMinDeposit')?.value||0);if(!Number.isFinite(depositValue)||depositValue<0||depositValue>1000000){notify('Проверь сумму минимального депозита');return;}const conditions={telegram_channel:channel,telegram_join_url:(document.getElementById('adminGiveawaySponsorUrl')?.value||'').trim(),min_lifetime_deposit_cents:Math.round(depositValue*100),min_deposit_period_seconds:Number(document.getElementById('adminGiveawayDepositPeriod')?.value||604800)};const body={title,description:desc,...prize,entry_type:entry,ticket_price_cents:entry==='paid'?Math.round(Number(document.getElementById('adminGiveawayTicketPrice')?.value||0)*100):0,ends_at:endAt,winner_count:Math.max(1,Math.min(20,winners)),max_tickets_per_user:entry==='free'?1:Math.max(0,Number(document.getElementById('adminGiveawayMaxTickets')?.value||0)),max_participants:Math.max(0,Number(document.getElementById('adminGiveawayMaxParticipants')?.value||0)),conditions};if(entry==='paid'&&body.ticket_price_cents<1){notify('Укажи цену билета');return;}try{await api('/api/admin/giveaways','POST',body);notify('Розыгрыш создан');['adminGiveawayTitle','adminGiveawayDescription','adminGiveawayManualName','adminGiveawayManualValue','adminGiveawayTelegramChannel','adminGiveawaySponsorUrl','adminGiveawayMinDeposit'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});await loadAdminGiveaways();}catch(e){notify(e.message||'Ошибка создания');}}
 async function loadAdminGiveaways(){const el=document.getElementById('adminGiveawayList'),panel=document.getElementById('adminGiveawaysPanel');if(!el||!profile?.is_admin)return;if(panel)panel.classList.remove('ja-admin-tab-hidden');try{const d=await api('/api/admin/giveaways');el.innerHTML=(d.giveaways||[]).map(g=>`<div class="giveaway-admin-row"><div><b>${escapeHtml(g.title)}</b><small>${escapeHtml(g.prize_name)} · ${g.status==='active'?'Активен':g.status==='completed'?'Завершён':'Остановлен'}<br>${g.participants} участников · ${g.total_tickets} билетов${g.winners?.length?'<br>Победители: '+g.winners.map(w=>escapeHtml(w.display_name)+' (ID '+w.user_id+')').join(', '):''}</small></div><div class="giveaway-admin-actions">${g.status==='active'?`<button onclick="adminAddGiveawayParticipant(${g.id})">+ УЧАСТНИК</button><button onclick="adminManualGiveawayWinner(${g.id})">ВЫБРАТЬ ПОБЕДИТЕЛЯ</button><button onclick="adminFinishGiveaway(${g.id})">СЛУЧАЙНО</button>`:''}<button onclick="adminToggleGiveaway(${g.id},'${g.status==='active'?'cancelled':'active'}')">${g.status==='active'?'СТОП':'ВКЛ'}</button></div></div>`).join('')||'Розыгрышей пока нет';}catch(e){el.textContent=e.message;}}
 async function adminFinishGiveaway(id){if(!confirm('Завершить розыгрыш и случайно выбрать победителя(ей)?'))return;try{await api(`/api/admin/giveaways/${id}/finish`,'POST',{});notify('Розыгрыш завершён');await loadAdminGiveaways();}catch(e){notify(e.message);}}
 async function adminAddGiveawayParticipant(id){const raw=prompt('Введи Telegram ID пользователя, которого нужно добавить в розыгрыш:');if(raw===null)return;const uid=Number(raw);if(!Number.isSafeInteger(uid)||uid<=0){notify('Некорректный Telegram ID');return;}const ticketsRaw=prompt('Количество билетов (для бесплатного розыгрыша будет добавлен 1):','1');if(ticketsRaw===null)return;const tickets=Number(ticketsRaw);if(!Number.isSafeInteger(tickets)||tickets<1){notify('Некорректное количество билетов');return;}try{await api(`/api/admin/giveaways/${id}/participants`,'POST',{telegram_id:uid,tickets});notify('Участник добавлен');await loadAdminGiveaways();}catch(e){notify(e.message||'Не удалось добавить участника');}}
@@ -3882,7 +3888,7 @@ function renderUpgradeSources() {
     const count=document.getElementById('upgradeSourceCount');if(count)count.textContent=`${available.length} предметов`;
     if (!available.length) {
 
-        el.innerHTML = upgradeMode === 'mystery' ? '<div class="empty">Для Mystery Upgrade нужны предметы стоимостью от 30 🌑</div>' : '<div class="empty">Нет предметов</div>';
+        el.innerHTML = '<div class="empty">Нет предметов</div>';
 
         return;
     }
@@ -3953,9 +3959,12 @@ function resetTargetPriceFilter(){
 
 function selectSource(id) {
 
-    const candidate = inventory.find(x => x.id === id);
-    if(upgradeMode === 'mystery' && candidate && Number(candidate.value_cents||0) < 3000){notify('Для Mystery Upgrade нужны предметы от 30 🌑');return;}
-    selectedSource = candidate;
+    const candidate = inventory.find(x => x.id === id && x.status === 'available');
+    if(upgradeMode === 'mystery' && candidate && Number(candidate.value_cents||0) < 3000){
+      notify('Для Mystery Upgrade исходный предмет должен стоить не менее 30 🌑');
+      return;
+    }
+    selectedSource = candidate || null;
     selectedTarget = null;
     renderUpgradeSources();
     if(Number.isFinite(pendingUpgradeChance)) applyUpgradeChanceTarget();
@@ -4367,8 +4376,6 @@ function setUpgradeMode(mode){
   if(targetPanel)targetPanel.style.display=upgradeMode==='classic'?'':'none';
   if(layout)layout.classList.toggle('mystery-inventory-layout',upgradeMode==='mystery');
   if(mysteryPanel)mysteryPanel.style.display=upgradeMode==='mystery'?'block':'none';
-  if(upgradeMode==='mystery' && selectedSource && Number(selectedSource.value_cents||0)<3000)selectedSource=null;
-  renderUpgradeSources();
   const title=document.getElementById('upgradeBannerTitle');
   const subtitle=document.getElementById('upgradeBannerSubtitle');
   if(title)title.textContent=upgradeMode==='mystery'?'MYSTERY UPGRADE':'АПГРЕЙД';
@@ -4377,8 +4384,9 @@ function setUpgradeMode(mode){
     ?'<circle cx="12" cy="12" r="9"/><path d="M9.3 9a2.8 2.8 0 1 1 4.8 1.9c-1.3 1.2-2.1 1.7-2.1 3.3M12 17.4v.1"/>'
     :'<path d="M13.2 1.8 4.8 13h5.6l-.8 9.2L19.2 10h-5.7z"/>';
   if(subtitle)subtitle.textContent=upgradeMode==='mystery'
-    ?'ПРЕДМЕТЫ ОТ 30 🌑 — СЛУЧАЙНАЯ НАГРАДА ОТ 0,2x ДО 3x'
+    ?'ВЫБЕРИ ПРЕДМЕТ — СЛУЧАЙНАЯ НАГРАДА ОТ 0,2x ДО 3x'
     :'ВЫБЕРИ ПРЕДМЕТ ИЗ ИНВЕНТАРЯ И ЦЕЛЕВОЙ СКИН';
+  renderUpgradeSources();
   updateMysterySource();
   if(upgradeMode==='classic')updateChance();
 }
@@ -4389,11 +4397,12 @@ function updateMysterySource(){
   const img=document.getElementById('mysterySourceImage');
   const name=document.getElementById('mysterySourceName');
   const value=document.getElementById('mysterySourceValue');
-  if(label)label.classList.toggle('has-item',!!selectedSource);
-  if(img){img.src=selectedSource?(selectedSource.image||''):'';img.style.visibility=selectedSource&&selectedSource.image?'visible':'hidden';}
-  if(name)name.textContent=selectedSource?selectedSource.name:'Сначала выбери предмет';
-  if(value)value.textContent=selectedSource?money(selectedSource.value_cents)+' 🌑':'—';
-  if(btn){btn.disabled=!selectedSource||busy;btn.textContent=busy?'ИДЁТ РОЗЫГРЫШ...':'ЗАПУСТИТЬ MYSTERY UPGRADE';}
+  const validSource = !!selectedSource && Number(selectedSource.value_cents||0) >= 3000;
+  if(label)label.classList.toggle('has-item',validSource);
+  if(img){img.src=validSource?(selectedSource.image||''):'';img.style.visibility=validSource&&selectedSource.image?'visible':'hidden';}
+  if(name)name.textContent=validSource?selectedSource.name:'Выбери предмет от 30 🌑';
+  if(value)value.textContent=validSource?money(selectedSource.value_cents)+' 🌑':'—';
+  if(btn){btn.disabled=!validSource||busy;btn.textContent=busy?'ИДЁТ РОЗЫГРЫШ...':'ЗАПУСТИТЬ MYSTERY UPGRADE';}
 }
 function startMysteryRing(){
   const ring=document.getElementById('mysteryRing'); if(!ring)return;
@@ -4411,7 +4420,7 @@ function stopMysteryRing(){
 }
 async function doMysteryUpgrade(){
   if(busy)return;
-  if(!selectedSource){notify('Сначала выбери предмет из своего инвентаря');return;}
+  if(!selectedSource || Number(selectedSource.value_cents||0) < 3000){notify('Для Mystery Upgrade выбери исходный предмет стоимостью от 30 🌑');return;}
   busy=true;updateMysterySource();
   startMysteryRing();
   const started=Date.now();
@@ -5017,8 +5026,8 @@ function toggleRacePrizeType(place){const kind=document.getElementById('racePriz
 let raceSkinTargetPlace=0;let raceCountdown=0;let raceSkinCatalogCache=[];
 async function openRaceSkinPicker(place){
  raceSkinTargetPlace=Number(place)||0;const modal=document.getElementById('raceSkinModal'),el=document.getElementById('raceSkinCatalog');if(!modal||!el)return;
- modal.classList.add('show');document.body.style.overflow='hidden';el.innerHTML='<div class="empty">Загружаем 150 скинов...</div>';
- try{const d=await api('/api/race/skin-catalog');raceSkinCatalogCache=(d.skins||[]).slice(0,150);if(raceSkinCatalogCache.length!==150)throw new Error('Каталог загрузился не полностью: найдено '+raceSkinCatalogCache.length+' из 150 скинов. Обнови страницу или проверь каталог в базе.');
+ modal.classList.add('show');document.body.style.overflow='hidden';el.innerHTML='<div class="empty">Загружаем 250 скинов...</div>';
+ try{const d=await api('/api/race/skin-catalog');raceSkinCatalogCache=(d.skins||[]).slice(0,250);if(raceSkinCatalogCache.length!==250)throw new Error('Каталог загрузился не полностью: найдено '+raceSkinCatalogCache.length+' из 250 скинов. Обнови страницу или проверь каталог в базе.');
  el.innerHTML=raceSkinCatalogCache.map((x,i)=>`<button type="button" class="race-skin-choice" data-skin-index="${i}"><img src="${API_BASE+'/api/skin-image?name='+encodeURIComponent(x.id||x.name)}" data-skin-name="${escapeHtml(x.id||x.name)}" loading="lazy" onerror="skinImageFailed(this)"><b>${escapeHtml(x.name)}</b></button>`).join('');
  el.querySelectorAll('[data-skin-index]').forEach(btn=>btn.addEventListener('click',()=>selectRaceSkin(Number(btn.dataset.skinIndex))));
  }catch(e){el.innerHTML=`<div class="empty">${escapeHtml(e.message)}</div>`;}
@@ -5088,7 +5097,7 @@ async function joinReferralRace(){
 }
 function formatRaceRemaining(sec){sec=Math.max(0,Number(sec)||0);const d=Math.floor(sec/86400),h=Math.floor(sec%86400/3600),m=Math.floor(sec%3600/60),s=Math.floor(sec%60);return `${d}д ${h}ч ${m}м ${s}с`;}
 async function adminSaveRaceUser(){const id=Number(document.getElementById('raceManualTelegramId')?.value||0),refs=Number(document.getElementById('raceManualReferrals')?.value||0),points=Number(document.getElementById('raceManualPoints')?.value||0),status=document.getElementById('raceManualStatus');if(!Number.isSafeInteger(id)||id<=0||refs<0||points<0){notify('Проверь Telegram ID, рефералов и очки');return;}try{const d=await api('/api/admin/race/user','PUT',{telegram_id:id,extra_referrals:refs,extra_points:points});if(status)status.textContent=`Сохранено для ${d.telegram_id}: +${d.extra_referrals} рефералов, +${d.extra_points} очков.`;notify('Результат участника обновлён');await loadRace();}catch(e){if(status)status.textContent=e.message||'Ошибка сохранения';notify(e.message||'Не удалось сохранить');}}
-async function adminStartRaceTimer(){if(!confirm('Запустить новую реферальную гонку на 7 дней? Текущий список участников будет очищен.'))return;try{await api('/api/admin/race/timer/start','POST',{});notify('Гонка запущена на 7 дней');await loadRace();}catch(e){notify(e.message)}}
+async function adminStartRaceTimer(){const days=Number(document.getElementById('raceDurationDays')?.value||0),hours=Number(document.getElementById('raceDurationHours')?.value||0),minutes=Number(document.getElementById('raceDurationMinutes')?.value||0);const seconds=days*86400+hours*3600+minutes*60;if(!Number.isInteger(days)||!Number.isInteger(hours)||!Number.isInteger(minutes)||days<0||hours<0||hours>23||minutes<0||minutes>59||seconds<60||seconds>365*86400){notify('Укажи срок от 1 минуты до 365 дней');return;}const label=[days?days+' дн.':'',hours?hours+' ч.':'',minutes?minutes+' мин.':''].filter(Boolean).join(' ');if(!confirm('Запустить новую реферальную гонку на '+label+'? Текущий список участников будет очищен.'))return;try{await api('/api/admin/race/timer/start','POST',{days,hours,minutes});notify('Гонка запущена на '+label);await loadRace();}catch(e){notify(e.message)}}
 async function adminStopRaceTimer(){if(!confirm('Остановить реферальную гонку сейчас?'))return;try{await api('/api/admin/race/timer/stop','POST',{});notify('Гонка остановлена');await loadRace();}catch(e){notify(e.message)}}
 async function adminSavePrizes() {
     try {
@@ -5151,6 +5160,7 @@ async function loadAdminFinance(page=0){
  try{const d=await api('/api/admin/finance?limit=6&offset='+(adminFinancePage*6));const cards=[['Начислено',money(d.credits_cents)+' 🌑'],['Списано',money(d.debits_cents)+' 🌑'],['Разница проводок',money(d.net_cents)+' 🌑'],['Количество операций',d.operations]];
  grid.innerHTML=cards.map(([k,v])=>`<div class="admin-metric"><small>${escapeHtml(k)}</small><b>${escapeHtml(v)}</b></div>`).join('');
  const w=document.getElementById('adminFinanceWithdrawals');w.innerHTML=(d.withdrawals||[]).map(x=>`<div class="admin-ledger-row"><span>${escapeHtml(x.status)}</span><b>${Number(x.count)} · ${money(x.amount)} 🌑</b></div>`).join('')||'<small class="muted">Заявок пока нет</small>';
+ const ev=document.getElementById('adminFinanceEvents');if(ev)ev.innerHTML=(d.events||[]).map(x=>`<div class="admin-ledger-row"><span>${escapeHtml(x.event_type||'Событие')}</span><b>${Number(x.count)||0} · ${money(x.amount||0)} 🌑</b></div>`).join('')||'<small class="muted">Событий пока нет</small>';
  const r=document.getElementById('adminFinanceRecent');
  r.innerHTML=(d.recent||[]).map(x=>`<div class="admin-ledger-row"><span>${escapeHtml(x.reason||'Операция')}<small>ID ${Number(x.user_id)} · ${escapeHtml(x.created_at||'')}</small></span><b>${Number(x.amount_cents)>=0?'+':''}${money(x.amount_cents)} 🌑</b></div>`).join('')||'<small class="muted">Проводок пока нет</small>';
  r.innerHTML += `<div class="admin-pagination"><button ${adminFinancePage===0?'disabled':''} onclick="loadAdminFinance(${adminFinancePage-1})">←</button><span>${adminFinancePage+1} / ${Math.max(1,Math.ceil(Number(d.recent_total||0)/6))} · ${Number(d.recent_total||0)} операций</span><button ${!d.recent_has_more?'disabled':''} onclick="loadAdminFinance(${adminFinancePage+1})">→</button></div>`;
@@ -5185,7 +5195,8 @@ async function searchAdminUsers(page=0){
 async function openAdminUser(id){
   const box=document.getElementById('adminUserDetail');if(!box)return;box.style.display='block';box.innerHTML='Загружаем профиль...';
   try{const d=await api('/api/admin/users/'+Number(id));const u=d.user;const ledger=(d.ledger||[]).map(x=>`<div class="admin-ledger-row"><span>${escapeHtml(x.reason||'Операция')}<small>${escapeHtml(x.created_at||'')}</small></span><b>${Number(x.amount_cents)>=0?'+':''}${money(x.amount_cents)} 🌑</b></div>`).join('')||'<small class="muted">Операций пока нет</small>';
-    box.innerHTML=`<div class="admin-user-detail-head"><div><b>${escapeHtml(u.display_name||u.first_name||u.username||'Игрок')}</b><small>Telegram ID: ${Number(u.user_id)} · @${escapeHtml(u.username||'—')}</small></div><button class="secondary-btn" onclick="document.getElementById('adminUserDetail').style.display='none'">ЗАКРЫТЬ</button></div><div class="admin-user-stats"><div><small>Баланс</small><b>${money(u.balance_cents)} 🌑</b></div><div><small>Всего заработано</small><b>${money(u.total_earned_cents)} 🌑</b></div><div><small>Рефералы</small><b>${Number(d.referrals||0)}</b></div></div><p class="muted" style="font-size:10px">Регистрация: ${escapeHtml(u.created_at||'—')} · Последняя активность: ${u.last_seen_at?new Date(Number(u.last_seen_at)*1000).toLocaleString('ru-RU'):'нет данных'}<br>Статус: ${escapeHtml(u.security_status||'обычный')}</p><div class="admin-user-actions"><button class="secondary-btn" onclick="adminUserSecurity(${Number(u.user_id)},'review')">НА ПРОВЕРКУ АККАУНТА</button>${u.security_status==='blocked'?`<button class="secondary-btn" onclick="adminUserSecurity(${Number(u.user_id)},'unblock')">РАЗБЛОКИРОВАТЬ АККАУНТ</button>`:`<button class="secondary-btn danger" onclick="adminUserSecurity(${Number(u.user_id)},'block')">БЛОКИРОВАТЬ АККАУНТ</button>`}${Number(u.withdrawal_blocked)?`<button class="secondary-btn" onclick="adminSetWithdrawalBlock(${Number(u.user_id)},false)">РАЗБЛОКИРОВАТЬ ВЫВОДЫ</button>`:`<button class="secondary-btn danger" onclick="adminSetWithdrawalBlock(${Number(u.user_id)},true)">ЗАБЛОКИРОВАТЬ ВЫВОДЫ</button>`}</div><p class="muted" style="font-size:10px">Выводы: ${Number(u.withdrawal_blocked)?'заблокированы':'разрешены'}${u.withdrawal_block_reason?' · '+escapeHtml(u.withdrawal_block_reason):''}</p><h4>ПОДПИСКА ПОЛЬЗОВАТЕЛЯ</h4><div class="admin-inv-form"><select class="trade-input" id="adminSubTier"><option value="premium">ПРЕМИУМ</option><option value="premium_plus">ПРЕМИУМ+</option><option value="none">СНЯТЬ ПОДПИСКУ</option></select><input class="trade-input" id="adminSubDays" type="number" min="1" max="3650" value="30" placeholder="Дней"><button class="secondary-btn" onclick="adminGrantSubscription(${Number(u.user_id)})">ВЫДАТЬ / ПРОДЛИТЬ ПОДПИСКУ</button></div><h4>УПРАВЛЕНИЕ БАЛАНСОМ</h4><div class="admin-inv-form"><input class="trade-input" id="adminBalanceAmount" type="number" min="0.01" step="0.01" placeholder="Сумма в 🌑"><input class="trade-input" id="adminBalanceReason" placeholder="Причина операции"><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><button class="secondary-btn" onclick="adminAdjustBalance(${Number(u.user_id)},'add')">＋ НАЧИСЛИТЬ</button><button class="secondary-btn" onclick="adminAdjustBalance(${Number(u.user_id)},'subtract')">− СПИСАТЬ</button></div></div><h4>УПРАВЛЕНИЕ ИНВЕНТАРЁМ</h4><div class="admin-inv-form"><input class="trade-input" id="adminInvName" placeholder="Название скина"><input class="trade-input" id="adminInvImage" placeholder="Ссылка на изображение (необязательно)"><input class="trade-input" id="adminInvValue" type="number" min="0.01" step="0.01" placeholder="Стоимость в 🌑"><input class="trade-input" id="adminInvReason" placeholder="Причина выдачи / удаления"><button class="secondary-btn" onclick="adminGrantInventory(${Number(u.user_id)})">＋ ВЫДАТЬ СКИН</button></div><div id="adminInventoryList" class="admin-task-list"><small class="muted">Загрузка инвентаря...</small></div><h4>ПОСЛЕДНИЕ ОПЕРАЦИИ</h4>${ledger}`;
+    const gameLabels={case:'Кейс',promo_case:'Промокейс',upgrade:'Апгрейд',contract:'Контракт',mine:'Мины'};const gameHistory=(d.game_history||[]).map(x=>`<div class="admin-ledger-row"><span><b>${escapeHtml(gameLabels[x.game]||x.game||'Игра')}</b><small>${escapeHtml(x.detail||'') } · ${escapeHtml(x.created_at||'')}</small></span><b>${money(x.amount||0)} 🌑</b></div>`).join('')||'<small class="muted">Игровых действий пока нет</small>';
+    box.innerHTML=`<div class="admin-user-detail-head"><div><b>${escapeHtml(u.display_name||u.first_name||u.username||'Игрок')}</b><small>Telegram ID: ${Number(u.user_id)} · @${escapeHtml(u.username||'—')}</small></div><button class="secondary-btn" onclick="document.getElementById('adminUserDetail').style.display='none'">ЗАКРЫТЬ</button></div><div class="admin-user-stats"><div><small>Баланс</small><b>${money(u.balance_cents)} 🌑</b></div><div><small>Всего заработано</small><b>${money(u.total_earned_cents)} 🌑</b></div><div><small>Рефералы</small><b>${Number(d.referrals||0)}</b></div></div><p class="muted" style="font-size:10px">Регистрация: ${escapeHtml(u.created_at||'—')} · Последняя активность: ${u.last_seen_at?new Date(Number(u.last_seen_at)*1000).toLocaleString('ru-RU'):'нет данных'}<br>Статус: ${escapeHtml(u.security_status||'обычный')}</p><div class="admin-user-actions"><button class="secondary-btn" onclick="adminUserSecurity(${Number(u.user_id)},'review')">НА ПРОВЕРКУ АККАУНТА</button>${u.security_status==='blocked'?`<button class="secondary-btn" onclick="adminUserSecurity(${Number(u.user_id)},'unblock')">РАЗБЛОКИРОВАТЬ АККАУНТ</button>`:`<button class="secondary-btn danger" onclick="adminUserSecurity(${Number(u.user_id)},'block')">БЛОКИРОВАТЬ АККАУНТ</button>`}${Number(u.withdrawal_blocked)?`<button class="secondary-btn" onclick="adminSetWithdrawalBlock(${Number(u.user_id)},false)">РАЗБЛОКИРОВАТЬ ВЫВОДЫ</button>`:`<button class="secondary-btn danger" onclick="adminSetWithdrawalBlock(${Number(u.user_id)},true)">ЗАБЛОКИРОВАТЬ ВЫВОДЫ</button>`}</div><p class="muted" style="font-size:10px">Выводы: ${Number(u.withdrawal_blocked)?'заблокированы':'разрешены'}${u.withdrawal_block_reason?' · '+escapeHtml(u.withdrawal_block_reason):''}</p><h4>ПОДПИСКА ПОЛЬЗОВАТЕЛЯ</h4><div class="admin-inv-form"><select class="trade-input" id="adminSubTier"><option value="premium">ПРЕМИУМ</option><option value="premium_plus">ПРЕМИУМ+</option><option value="none">СНЯТЬ ПОДПИСКУ</option></select><input class="trade-input" id="adminSubDays" type="number" min="1" max="3650" value="30" placeholder="Дней"><button class="secondary-btn" onclick="adminGrantSubscription(${Number(u.user_id)})">ВЫДАТЬ / ПРОДЛИТЬ ПОДПИСКУ</button></div><h4>УПРАВЛЕНИЕ БАЛАНСОМ</h4><div class="admin-inv-form"><input class="trade-input" id="adminBalanceAmount" type="number" min="0.01" step="0.01" placeholder="Сумма в 🌑"><input class="trade-input" id="adminBalanceReason" placeholder="Причина операции"><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><button class="secondary-btn" onclick="adminAdjustBalance(${Number(u.user_id)},'add')">＋ НАЧИСЛИТЬ</button><button class="secondary-btn" onclick="adminAdjustBalance(${Number(u.user_id)},'subtract')">− СПИСАТЬ</button></div></div><h4>УПРАВЛЕНИЕ ИНВЕНТАРЁМ</h4><div class="admin-inv-form"><input class="trade-input" id="adminInvName" placeholder="Название скина"><input class="trade-input" id="adminInvImage" placeholder="Ссылка на изображение (необязательно)"><input class="trade-input" id="adminInvValue" type="number" min="0.01" step="0.01" placeholder="Стоимость в 🌑"><input class="trade-input" id="adminInvReason" placeholder="Причина выдачи / удаления"><button class="secondary-btn" onclick="adminGrantInventory(${Number(u.user_id)})">＋ ВЫДАТЬ СКИН</button></div><div id="adminInventoryList" class="admin-task-list"><small class="muted">Загрузка инвентаря...</small></div><h4>ПОСЛЕДНИЕ ОПЕРАЦИИ</h4>${ledger}<h4>ПОСЛЕДНЯЯ ИГРОВАЯ АКТИВНОСТЬ</h4>${gameHistory}`;
     await loadAdminUserInventory(Number(u.user_id));
   }catch(e){box.textContent=e.message||'Не удалось открыть пользователя';}
 }
