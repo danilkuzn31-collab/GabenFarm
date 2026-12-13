@@ -611,7 +611,7 @@ body::after{
     display:block;
     margin-top:5px;
 }.inventory-actions{
-    display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; min-width:0; width:100%;
+    display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:5px; min-width:0; width:100%;
 }.inventory-actions button{ width:100%; min-width:0; min-height:36px; box-sizing:border-box; display:flex;align-items:center;justify-content:center;text-align:center;line-height:1.15; }.inventory-sell-all{ width:100%; margin:8px 0 12px; }.inventory-card{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.inventory-card .inventory-details{flex:1;min-width:110px}.inventory-card .inventory-actions{flex:0 0 100%;}.inventory-actions button{
     font-size:9px;
     padding:8px;
@@ -1469,32 +1469,26 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
 
 
 <style id="premium-drop-no-modal">#subscriptionCaseModal{display:none!important}</style><style id="jakoni-requested-rarity-live-drop-final">
-/* Rarity frame colors: official CS2 grades only. */
-.item-card[data-jakoni-rarity],.upgrade-item[data-jakoni-rarity],.inventory-card[data-jakoni-rarity],.live-item[data-jakoni-rarity],.result-batch-card[data-jakoni-rarity],.roulette-card[data-jakoni-rarity],.battle-reel-card[data-jakoni-rarity],.battle-room-drop[data-jakoni-rarity]{position:relative!important;border-width:1.5px!important}
-[data-jakoni-rarity="covert"]{border-color:#eb3d55!important;box-shadow:0 0 0 1px #eb3d5540,0 0 17px #eb3d5526!important}
-[data-jakoni-rarity="classified"]{border-color:#d94ce8!important;box-shadow:0 0 0 1px #d94ce840,0 0 17px #d94ce826!important}
-[data-jakoni-rarity="restricted"]{border-color:#9254ed!important;box-shadow:0 0 0 1px #9254ed40,0 0 17px #9254ed26!important}
-[data-jakoni-rarity="milspec"]{border-color:#4b69ff!important;box-shadow:0 0 0 1px #4b69ff40,0 0 15px #4b69ff22!important}
-[data-jakoni-rarity="industrial"]{border-color:#5e98d9!important;box-shadow:0 0 0 1px #5e98d940,0 0 14px #5e98d922!important}
-[data-jakoni-rarity="consumer"]{border-color:#9aa8b8!important;box-shadow:0 0 0 1px #9aa8b840,0 0 12px #9aa8b81c!important}
-/* Compact LIVE DROP row: title stays left; mode controls stay small and right. */
-#page-cases .live-head{display:flex!important;flex-direction:row!important;align-items:center!important;justify-content:space-between!important;gap:7px!important;margin:0 0 9px!important;min-height:30px!important}
-#page-cases .live-title{display:flex!important;align-items:center!important;gap:8px!important;flex:1 1 auto!important;min-width:0!important;font-size:13px!important;line-height:1!important;white-space:nowrap!important}
-#page-cases .live-drop-controls{display:flex!important;flex:0 0 auto!important;align-items:center!important;justify-content:flex-end!important;gap:5px!important;width:auto!important;min-width:0!important}
-#page-cases .live-drop-mode{min-height:27px!important;padding:5px 7px!important;border-radius:8px!important;font-size:8px!important;letter-spacing:.15px!important;gap:4px!important;white-space:nowrap!important}
-#page-cases .live-drop-mode:before{width:5px!important;height:5px!important;flex:0 0 5px!important}
-#page-cases .live-drop-mode[data-live-mode="top"]:before{font-size:10px!important;width:auto!important;height:auto!important;flex:0 0 auto!important}
-#page-cases .live-feed{margin-top:0!important;padding:9px 8px 11px!important;gap:8px!important;min-height:132px!important;border:1px solid #34304e!important;border-radius:13px!important;background:linear-gradient(110deg,#111323,#17142a 52%,#111323)!important;box-shadow:inset 0 0 20px #0005,0 6px 18px #0003!important}
-#page-cases #liveFeed:before,#page-cases #liveFeed:after{display:none!important}
-#page-cases .live-item{flex:0 0 104px!important;height:112px!important;padding:7px!important;border:1px solid #403958!important;border-radius:11px!important;background:linear-gradient(155deg,#242039,#141522)!important;box-shadow:0 5px 13px #0005,inset 0 1px #ffffff0b!important}
-#page-cases .live-item .skin-visual{height:60px!important;width:100%!important;margin:0 auto 4px!important;display:flex!important;align-items:center!important;justify-content:center!important}
-#page-cases .live-item .skin-visual img{width:100%!important;height:60px!important;object-fit:contain!important}
-#page-cases .live-item b{font-size:8px!important;line-height:1.2!important;color:#e9e5f7!important;margin-top:3px!important}
-#page-cases .live-item small{font-size:9px!important;color:#bfa2ff!important;font-weight:900!important;margin-top:4px!important}
-/* Drop claim buttons: only the action text or the active cooldown is shown. */
-.jfh-claim{min-height:38px!important;font-size:10px!important;font-weight:950!important;letter-spacing:.45px!important}
-.jfh-claim:disabled{opacity:1!important;color:#b8c0ce!important;background:linear-gradient(110deg,#303641,#242a33)!important;border-color:#48515e!important}
-@media(max-width:360px){#page-cases .live-title{font-size:11px!important}#page-cases .live-drop-mode{font-size:7px!important;padding:5px 5px!important}#page-cases .live-drop-controls{gap:3px!important}}
+/* Official CS2 rarity accents: consistent on every skin tile. */
+[data-jakoni-rarity]{outline:1.6px solid transparent!important;outline-offset:-2px!important}
+[data-jakoni-rarity="covert"]{border-color:#ef465d!important;outline-color:#ef465d!important;box-shadow:inset 0 0 0 1px #ef465d55,0 0 17px #ef465d35!important}
+[data-jakoni-rarity="classified"]{border-color:#e653dc!important;outline-color:#e653dc!important;box-shadow:inset 0 0 0 1px #e653dc55,0 0 17px #e653dc35!important}
+[data-jakoni-rarity="restricted"]{border-color:#a66aff!important;outline-color:#a66aff!important;box-shadow:inset 0 0 0 1px #a66aff55,0 0 17px #a66aff35!important}
+[data-jakoni-rarity="milspec"]{border-color:#5686ff!important;outline-color:#5686ff!important;box-shadow:inset 0 0 0 1px #5686ff55,0 0 16px #5686ff30!important}
+[data-jakoni-rarity="industrial"]{border-color:#55b8e9!important;outline-color:#55b8e9!important;box-shadow:inset 0 0 0 1px #55b8e955,0 0 15px #55b8e930!important}
+[data-jakoni-rarity="consumer"]{border-color:#a2aab8!important;outline-color:#a2aab8!important;box-shadow:inset 0 0 0 1px #a2aab855,0 0 14px #a2aab830!important}
+#page-cases .live-item{box-sizing:border-box!important;flex:0 0 104px!important;width:104px!important;min-width:104px!important;height:120px!important;min-height:120px!important;max-height:120px!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:flex-start!important;overflow:hidden!important;padding:7px!important;gap:0!important}
+#page-cases .live-item .skin-visual{flex:0 0 56px!important;height:56px!important;width:100%!important;min-height:56px!important;margin:0 auto 4px!important;display:flex!important;align-items:center!important;justify-content:center!important}
+#page-cases .live-item .skin-visual img{width:100%!important;height:56px!important;object-fit:contain!important}
+#page-cases .live-item .live-item-user{display:block!important;box-sizing:border-box!important;width:100%!important;max-width:100%!important;min-width:0!important;overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important;text-align:center!important;font-size:8px!important;line-height:14px!important;height:14px!important;flex:0 0 14px!important}
+#page-cases .live-item small{display:block!important;flex:0 0 auto!important;white-space:nowrap!important;font-size:9px!important;line-height:14px!important;margin-top:3px!important}
+#page-profile .inventory-sticker-btn{display:grid!important;place-items:center!important;overflow:hidden!important;min-width:0!important;width:100%!important}
+#page-profile .inventory-sticker-btn svg{display:block!important;width:31px!important;height:31px!important;max-width:100%!important;max-height:100%!important;fill:none!important;stroke:#f8f2ff!important;stroke-width:2.35!important;stroke-linecap:round!important;stroke-linejoin:round!important;stroke-miterlimit:4!important;shape-rendering:geometricPrecision!important;filter:drop-shadow(0 1px 2px #0008)!important}
+#page-profile .inventory-sticker-btn.sticker-sell svg{stroke-width:2.15!important}
+#page-profile .inventory-sticker-btn.sticker-exchange svg{stroke-width:2.65!important}
+#page-profile .inventory-sticker-btn.sticker-market svg{stroke-width:2.35!important}
+#page-profile .inventory-sticker-btn.sticker-withdraw svg{stroke-width:2.6!important}
+@media(max-width:390px){#page-cases .live-item{flex-basis:100px!important;width:100px!important;min-width:100px!important}}
 </style>
 
 </head>
@@ -3456,14 +3450,10 @@ async function loadFeed() {
 
         document.getElementById('liveFeed').innerHTML =
             drops.length ? drops.map(x => `
-                <div class="live-item">
-
+                <div class="live-item" title="${escapeHtml(x.name)}">
                     ${imageHtml(x.image, x.item)}
-
-                    <b>${escapeHtml(x.name)}</b>
-
+                    <b class="live-item-user">${escapeHtml(x.name)}</b>
                     <small>+${money(x.value)} 🌑</small>
-
                 </div>
             `).join('') :
             '<div class="empty">Пока нет дропов</div>';
@@ -3595,12 +3585,12 @@ function renderInventory() {
                 <div class="inventory-actions">
 
                     ${x.status === 'available' ? `
-                        <button class="inventory-sticker-btn sticker-sell" aria-label="Продать" title="Продать" onclick="sellItem(${x.id})"><svg viewBox="0 0 48 48"><path d="M8 16h32v24H8z"/><path d="M15 16V9h18v7M15 27h18M18 33h12"/><path d="m18 22 6-5 6 5"/></svg></button>
-                        <button class="inventory-sticker-btn sticker-exchange" aria-label="Обменять" title="Обменять" onclick="exchangeItem(${x.id})"><svg viewBox="0 0 48 48"><path d="M8 17h27l-6-6M40 31H13l6 6"/><path d="M35 17l5 5-5 5M13 31l-5-5 5-5"/></svg></button>
-                        <button class="inventory-sticker-btn sticker-market" aria-label="На маркет" title="На маркет" onclick="listSkinOnMarket(${x.id})"><svg viewBox="0 0 48 48"><path d="M7 10h5l4 22h21l5-16H14"/><circle cx="20" cy="39" r="3"/><circle cx="35" cy="39" r="3"/><path d="M24 13h12M30 7v12"/></svg></button>
+                        <button class="inventory-sticker-btn sticker-sell" aria-label="Продать" title="Продать" onclick="sellItem(${x.id})"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M8 16V9h20l12 12-17 18L8 24z"/><circle cx="16" cy="16" r="2"/><path d="M23 27h11M28.5 21.5v11"/></svg></button>
+                        <button class="inventory-sticker-btn sticker-exchange" aria-label="Обменять" title="Обменять" onclick="exchangeItem(${x.id})"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M7 17h29l-7-7M36 17l-7 7"/><path d="M41 31H12l7 7M12 31l7-7"/></svg></button>
+                        <button class="inventory-sticker-btn sticker-market" aria-label="На маркет" title="На маркет" onclick="listSkinOnMarket(${x.id})"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M7 10h5l4 22h21l5-17H14"/><circle cx="20" cy="39" r="3"/><circle cx="35" cy="39" r="3"/><path d="M29 8v12M23 14h12"/></svg></button>
                         ${Number(x.value_cents||0) >= 3000
-                            ? `<button class="inventory-sticker-btn sticker-withdraw" aria-label="Вывести" title="Вывести" onclick="withdraw(${x.id})"><svg viewBox="0 0 48 48"><path d="M24 6v25M14 20l10 11 10-11M9 35v7h30v-7"/><path d="M17 11h14"/></svg></button>`
-                            : `<button class="inventory-sticker-btn sticker-withdraw disabled" aria-label="Минимальная стоимость 30" title="Минимальная стоимость — 30 🌑" disabled><svg viewBox="0 0 48 48"><path d="M24 6v25M14 20l10 11 10-11M9 35v7h30v-7"/><path d="M17 11h14"/></svg></button>`}
+                            ? `<button class="inventory-sticker-btn sticker-withdraw" aria-label="Вывести" title="Вывести" onclick="withdraw(${x.id})"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 6v25M14 21l10 10 10-10"/><path d="M9 33v9h30v-9"/></svg></button>`
+                            : `<button class="inventory-sticker-btn sticker-withdraw disabled" aria-label="Минимальная стоимость 30" title="Минимальная стоимость — 30 🌑" disabled><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 6v25M14 21l10 10 10-10"/><path d="M9 33v9h30v-9"/></svg></button>`}
                     ` : ''}
 
                 </div>
@@ -9931,50 +9921,15 @@ html,body{max-width:100%;overflow-x:hidden}
 .broadcast-error-box{margin-top:8px;padding:9px;border:1px solid var(--border);border-radius:10px;font-size:11px;color:var(--muted);white-space:pre-wrap}
 </style>
 <script id="jakoni-authoritative-rarity-and-live-layout">
-/* Rarity is loaded from CS2 game metadata, never guessed from weapon names. */
-let jakoniRarityMap = null;
-let jakoniRarityLoading = null;
-function jakoniRarityKey(value){
- let v=String(value||'').trim().replace(/\s+/g,' ');
- v=v.replace(/^(?:★\s*)?(?:StatTrak™\s*|Souvenir\s*)/i,'');
- v=v.replace(/\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$/i,'');
- return v.replace(/\s+/g,' ').toLocaleLowerCase();
-}
-function jakoniCardName(card){
- // Prefer the exact market name carried by the image resolver. This avoids
- // accidentally reading a price, badge, or button label as the skin name.
- const image=card.querySelector('[data-skin-name]');
- const exact=image?.getAttribute('data-skin-name')?.trim();
- if(exact)return exact;
- const node=card.querySelector('.inventory-details b,.item-card b,.upgrade-item b,.live-item b,.result-batch-card b,.roulette-card b,.battle-reel-card small,.battle-room-drop span,b');
- return node?.textContent?.trim()||'';
-}
-function applyJakoniRarity(root=document){
- if(!jakoniRarityMap)return;
- const selectors='.item-card,.upgrade-item,.inventory-card,.live-item,.result-batch-card,.roulette-card,.battle-reel-card,.battle-room-drop';
- root.querySelectorAll?.(selectors).forEach(card=>{
-  if(card.closest('#page-giveaways,#page-race,.giveaway-card,.race-prize-card'))return;
-  const name=jakoniCardName(card); if(!name)return;
-  const rarity=jakoniRarityMap[jakoniRarityKey(name)];
-  if(!rarity)return;
-  const n=String(rarity.name||'').toLowerCase();
-  let tier='';
-  if(n==='covert'||n==='тайное')tier='covert';
-  else if(n==='classified'||n==='засекреченное')tier='classified';
-  else if(n==='restricted'||n==='запрещённое'||n==='запрещенное')tier='restricted';
-  else if(n==='mil-spec grade'||n==='mil-spec'||n==='армейское')tier='milspec';
-  else if(n==='industrial grade'||n==='промышленное')tier='industrial';
-  else if(n==='consumer grade'||n==='ширпотреб')tier='consumer';
-  if(tier)card.dataset.jakoniRarity=tier;
- });
-}
-async function loadJakoniRarity(){
- if(jakoniRarityMap)return jakoniRarityMap;
- if(jakoniRarityLoading)return jakoniRarityLoading;
- jakoniRarityLoading=(async()=>{try{const data=await api('/api/skin-rarity');jakoniRarityMap=data.items||{};applyJakoniRarity();return jakoniRarityMap;}catch(e){console.warn('[JAKONI_RARITY] metadata unavailable',e);return null;}finally{jakoniRarityLoading=null;}})();
- return jakoniRarityLoading;
-}
-const jakoniRarityObserver=new MutationObserver(records=>{for(const r of records){if(r.addedNodes?.length){r.addedNodes.forEach(n=>{if(n.nodeType===1)applyJakoniRarity(n);});}}});
+/* Attach official CS2 rarity to the actual outer card, wherever the skin is rendered. */
+let jakoniRarityMap=null;
+let jakoniRarityLoading=null;
+function jakoniRarityKey(value){let v=String(value||'').trim().replace(/\s+/g,' ');v=v.replace(/^(?:★\s*)?(?:StatTrak™\s*|Souvenir\s*)/i,'');v=v.replace(/\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$/i,'');return v.replace(/\s+/g,' ').toLocaleLowerCase();}
+const jakoniSkinCardSelector='.item-card,.upgrade-item,.inventory-card,.live-item,.result-batch-card,.roulette-card,.battle-reel-card,.battle-room-drop,.contract-item,.crash-inventory-item,.subscription-roulette-item,.upgrade-showcase-card,.mystery-ring-skin,.crash-place-skin-btn';
+function jakoniCardName(card){const image=card.querySelector('[data-skin-name]');const exact=image?.getAttribute('data-skin-name')?.trim();if(exact)return exact;const node=card.querySelector('.inventory-details b,.item-card b,.upgrade-item b,.live-item b,.result-batch-card b,.roulette-card b,.battle-reel-card small,.battle-room-drop span,b');return node?.textContent?.trim()||'';}
+function applyJakoniRarity(root=document){if(!jakoniRarityMap||!root)return;const cards=new Set();if(root.matches?.(jakoniSkinCardSelector))cards.add(root);root.querySelectorAll?.(jakoniSkinCardSelector).forEach(c=>cards.add(c));if(root.matches?.('[data-skin-name]')){const c=root.closest(jakoniSkinCardSelector);if(c)cards.add(c);}root.querySelectorAll?.('[data-skin-name]').forEach(img=>{const c=img.closest(jakoniSkinCardSelector);if(c)cards.add(c);});cards.forEach(card=>{if(card.closest('#page-giveaways,#page-race,.giveaway-card,.race-prize-card,.race-skin-choice'))return;const name=jakoniCardName(card);if(!name)return;const rarity=jakoniRarityMap[jakoniRarityKey(name)];if(!rarity)return;const n=String(rarity.name||'').toLowerCase().replace(/[–—]/g,'-');let tier='';if(n==='covert'||n==='тайное')tier='covert';else if(n==='classified'||n==='засекреченное')tier='classified';else if(n==='restricted'||n==='запрещённое'||n==='запрещенное')tier='restricted';else if(n==='mil-spec grade'||n==='mil-spec'||n==='армейское')tier='milspec';else if(n==='industrial grade'||n==='industrial'||n==='промышленное')tier='industrial';else if(n==='consumer grade'||n==='consumer'||n==='ширпотреб')tier='consumer';if(tier)card.dataset.jakoniRarity=tier;});}
+async function loadJakoniRarity(){if(jakoniRarityMap)return jakoniRarityMap;if(jakoniRarityLoading)return jakoniRarityLoading;jakoniRarityLoading=(async()=>{try{const data=await api('/api/skin-rarity');jakoniRarityMap=data.items||{};applyJakoniRarity();return jakoniRarityMap;}catch(e){console.warn('[JAKONI_RARITY] metadata unavailable; retry scheduled',e);if(!window.jakoniRarityRetryTimer)window.jakoniRarityRetryTimer=setTimeout(()=>{window.jakoniRarityRetryTimer=null;loadJakoniRarity();},30000);return null;}finally{jakoniRarityLoading=null;}})();return jakoniRarityLoading;}
+const jakoniRarityObserver=new MutationObserver(records=>{for(const r of records){if(r.addedNodes?.length)r.addedNodes.forEach(n=>{if(n.nodeType===1)applyJakoniRarity(n);});}});
 function initJakoniRarity(){loadJakoniRarity();jakoniRarityObserver.observe(document.body,{childList:true,subtree:true});}
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',initJakoniRarity,{once:true});else initJakoniRarity();
 </script>
