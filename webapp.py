@@ -1958,17 +1958,18 @@ async def current_topup_promo(user=Depends(authorized_user)):
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await ensure_profile_progress_schema(con)
         await con.execute('BEGIN IMMEDIATE')
-        cur=await con.execute("SELECT id,code,expires_at FROM app_topup_promos WHERE auto_generated=1 AND active=1 AND expires_at>? ORDER BY id DESC LIMIT 1",(now,))
+        cur=await con.execute("SELECT id,code,percent,expires_at FROM app_topup_promos WHERE auto_generated=1 AND active=1 AND expires_at>? ORDER BY id DESC LIMIT 1",(now,))
         row=await cur.fetchone()
         if not row:
             await con.execute("UPDATE app_topup_promos SET active=0 WHERE auto_generated=1 AND active=1")
-            code='JAKONI11-'+secrets.token_hex(4).upper()
+            percent=secrets.randbelow(13)+11
+            code=f'JAKONI{percent}-'+secrets.token_hex(4).upper()
             expires=now+12*60*60
-            await con.execute("INSERT INTO app_topup_promos(code,percent,max_uses,uses,active,expires_at,auto_generated) VALUES(?,11,1000000,0,1,?,1)",(code,expires))
+            await con.execute("INSERT INTO app_topup_promos(code,percent,max_uses,uses,active,expires_at,auto_generated) VALUES(?,?,1000000,0,1,?,1)",(code,percent,expires))
             await con.commit()
         else:
-            code,expires=row[1],float(row[2])
-    return {'ok':True,'code':code,'percent':11,'expires_at':expires,'seconds_left':max(0,int(expires-now))}
+            code,percent,expires=row[1],int(row[2]),float(row[3])
+    return {'ok':True,'code':code,'percent':percent,'expires_at':expires,'seconds_left':max(0,int(expires-now))}
 
 
 @app.post('/api/payments/promo/preview')
@@ -2775,6 +2776,34 @@ async def skin_image_proxy(name: str):
         print(f'[JAKONI_IMAGE_NAME_RESOLVE] name={requested_name[:100]} error={type(exc).__name__}')
 
     image = await get_catalog_image(canonical_name)
+    # Cases may contain a display-name variant while the same exact skin has
+    # already been cached by inventory/upgrades. Reuse that persisted image
+    # before returning 404; never select a different wear/StatTrak variant.
+    if not image:
+        try:
+            async with aiosqlite.connect(DB_PATH, timeout=15) as con:
+                probes = [
+                    ("SELECT item_image FROM user_inventory WHERE item_name=? AND TRIM(item_image)<>'' ORDER BY id DESC LIMIT 1", (canonical_name,)),
+                    ("SELECT prize_image_url FROM giveaways WHERE prize_name=? AND TRIM(prize_image_url)<>'' ORDER BY id DESC LIMIT 1", (canonical_name,)),
+                    ("SELECT output_image FROM contract_history WHERE output_name=? AND TRIM(output_image)<>'' ORDER BY id DESC LIMIT 1", (canonical_name,)),
+                ]
+                for sql, params in probes:
+                    try:
+                        cur = await con.execute(sql, params)
+                        found = await cur.fetchone()
+                        candidate = str(found[0] or '').strip() if found else ''
+                        if candidate.startswith(('https://','http://')):
+                            image = await cache_skin_image(candidate, canonical_name)
+                        elif candidate.startswith('/static/'):
+                            local = (WEB_DIR / candidate.removeprefix('/static/')).resolve()
+                            if local.is_relative_to(WEB_DIR.resolve()) and local.is_file() and local.stat().st_size > 256:
+                                image = candidate
+                        if image:
+                            break
+                    except Exception:
+                        continue
+        except Exception as exc:
+            print(f'[JAKONI_IMAGE_EXISTING_CACHE] name={canonical_name[:80]} error={type(exc).__name__}')
     if not image:
         raise HTTPException(404, 'Изображение не найдено')
     if image.startswith('/static/'):
@@ -6493,6 +6522,39 @@ async def admin_update_promocode(promo_id:int, payload:dict, user=Depends(author
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         await con.execute('UPDATE app_case_promo_codes SET active=? WHERE id=?', (active,promo_id)); await con.commit()
     return {'ok': True}
+
+
+@app.delete('/api/admin/tasks/{task_id}')
+async def admin_delete_task(task_id:int, user=Depends(authorized_user)):
+    require_admin(user)
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        await con.execute('BEGIN IMMEDIATE')
+        cur=await con.execute('SELECT id FROM app_tasks WHERE id=?',(task_id,))
+        if not await cur.fetchone():
+            await con.rollback(); raise HTTPException(404,'Задание не найдено')
+        # Remove dependent task records explicitly; SQLite foreign keys are not
+        # consistently enabled by older deployments.
+        for table, col in [('task_claims','task_id'),('task_submissions','task_id'),('daily_username_claims','task_id')]:
+            try: await con.execute(f'DELETE FROM {table} WHERE {col}=?',(task_id,))
+            except Exception: pass
+        await con.execute('DELETE FROM app_tasks WHERE id=?',(task_id,))
+        await con.commit()
+    return {'ok':True,'deleted_id':task_id}
+
+
+@app.delete('/api/admin/promocodes/{promo_id}')
+async def admin_delete_promocode(promo_id:int, user=Depends(authorized_user)):
+    require_admin(user)
+    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+        await con.execute('BEGIN IMMEDIATE')
+        cur=await con.execute('SELECT id FROM app_case_promo_codes WHERE id=?',(promo_id,))
+        if not await cur.fetchone():
+            await con.rollback(); raise HTTPException(404,'Промокод не найден')
+        try: await con.execute('DELETE FROM app_case_promo_redemptions WHERE promo_id=?',(promo_id,))
+        except Exception: pass
+        await con.execute('DELETE FROM app_case_promo_codes WHERE id=?',(promo_id,))
+        await con.commit()
+    return {'ok':True,'deleted_id':promo_id}
 
 
 @app.get('/api/tasks/{task_id}/channel-photo')
