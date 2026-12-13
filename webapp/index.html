@@ -2050,15 +2050,16 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
     <details class="admin-withdraw-details"><summary>📦 ЗАЯВКИ НА ВЫВОД <span class="muted" style="font-size:11px">· открыть список</span></summary><div id="adminWithdrawList" class="admin-task-list" style="margin-top:12px">Загрузка...</div></details>
     <hr style="border:0;border-top:1px solid var(--border);margin:18px 0">
     <h3 style="margin:0 0 8px">📢 ЦЕНТР РАССЫЛОК</h3>
-    <p class="muted" style="font-size:10px">Создай сообщение, добавь фото, видео или GIF и URL-кнопки. Сначала отправь тест себе, затем запускай рассылку.</p>
+    <p class="muted" style="font-size:10px">Создай сообщение с форматированием, фото, видео, GIF или Telegram-стикером; добавь URL-кнопки. Сначала отправь тест себе, затем запускай рассылку.</p>
     <input class="trade-input" id="broadcastTitle" maxlength="100" placeholder="Название рассылки">
     <textarea class="trade-input" id="broadcastText" rows="5" maxlength="4096" placeholder="Текст сообщения. HTML: &lt;b&gt;жирный&lt;/b&gt;, &lt;i&gt;курсив&lt;/i&gt;, &lt;a href="https://..."&gt;ссылка&lt;/a&gt;"></textarea>
     <div class="small-label" style="margin:10px 0 6px">ВЛОЖЕНИЕ (НЕОБЯЗАТЕЛЬНО)</div>
-    <select class="trade-input" id="broadcastMediaType"><option value="photo">📷 Фото</option><option value="video">🎬 Видео</option><option value="animation">🎞 GIF</option></select>
+    <select class="trade-input" id="broadcastMediaType"><option value="photo">📷 Фото</option><option value="video">🎬 Видео</option><option value="animation">🎞 GIF</option><option value="sticker">✨ Telegram-стикер по file_id</option></select>
     <input class="trade-input" id="broadcastMedia" type="file" accept="image/*,video/mp4,image/gif">
+    <input class="trade-input" id="broadcastStickerId" maxlength="4096" placeholder="file_id стикера (получи через /stickerid в боте)">
     <div id="broadcastMediaPreview" class="muted" style="font-size:10px;margin:4px 0 10px">Файл не выбран</div>
     <div class="small-label" style="margin:10px 0 6px">АУДИТОРИЯ</div>
-    <select class="trade-input" id="broadcastTarget"><option value="all">Все активные пользователи бота</option><option value="active_7d">Активные за последние 7 дней</option></select>
+    <select class="trade-input" id="broadcastTarget"><option value="all">Вся база пользователей бота</option><option value="active_7d">Активные за последние 7 дней</option></select>
     <div class="small-label" style="margin:12px 0 6px">КНОПКИ ПОД СООБЩЕНИЕМ</div>
     <div class="broadcast-button-builder"><select id="broadcastButtonType" class="trade-input"><option value="url">Обычная ссылка</option><option value="web_app">Открыть мини-приложение</option></select><input id="broadcastButtonLabel" class="trade-input" maxlength="64" placeholder="Текст кнопки, например 🎮 Играть"><input id="broadcastButtonUrl" class="trade-input" placeholder="https://t.me/your_bot/app"><input id="broadcastButtonRow" class="trade-input" type="number" min="1" max="10" value="1" placeholder="Номер ряда"><button type="button" class="secondary-btn" onclick="addBroadcastButton()">＋ ДОБАВИТЬ КНОПКУ</button></div>
     <small class="muted">Кнопки с одинаковым номером ряда будут расположены рядом. Тип «Открыть мини-приложение» создаёт Telegram Web App кнопку.</small>
@@ -4566,6 +4567,7 @@ document.addEventListener('change', async (event) => {
     if (!file) { preview.textContent = 'Файл не выбран'; return; }
     if (file.size > 20 * 1024 * 1024) { event.target.value=''; preview.textContent='Файл больше 20 МБ'; notify('Максимальный размер файла — 20 МБ'); return; }
     const type = document.getElementById('broadcastMediaType').value;
+    if(type==='sticker'){preview.textContent='Для стикера укажи Telegram file_id в поле ниже';return;}
     const valid = type==='photo' ? file.type.startsWith('image/') && file.type!=='image/gif' : type==='video' ? file.type==='video/mp4' : file.type==='image/gif';
     if (!valid) { event.target.value=''; preview.textContent='Формат не соответствует выбранному типу'; notify('Выбери файл подходящего формата'); return; }
     const dataUrl = await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(file);});
@@ -4620,11 +4622,13 @@ async function createBroadcast() {
     try {
         const text=document.getElementById('broadcastText').value.trim();
         if(!text){notify('Добавь текст сообщения');return;}
+        if(document.getElementById('broadcastMediaType').value==='sticker' && !document.getElementById('broadcastStickerId').value.trim()){notify('Укажи file_id стикера. Получить его можно командой /stickerid в боте.');return;}
         const data=await api('/api/admin/broadcasts','POST',{
             title:document.getElementById('broadcastTitle').value.trim()||'Рассылка', text,
             target:document.getElementById('broadcastTarget').value,
-            media_type:broadcastMediaData?document.getElementById('broadcastMediaType').value:'',
-            media_data:broadcastMediaData, media_name:broadcastMediaName, buttons:readBroadcastButtons()
+            media_type:(document.getElementById('broadcastMediaType').value==='sticker' && document.getElementById('broadcastStickerId').value.trim())?'sticker':(broadcastMediaData?document.getElementById('broadcastMediaType').value:''),
+            media_data:(document.getElementById('broadcastMediaType').value==='sticker'?document.getElementById('broadcastStickerId').value.trim():broadcastMediaData),
+            media_name:broadcastMediaName, buttons:readBroadcastButtons()
         });
         currentBroadcastId=data.id;
         document.getElementById('broadcastDraftActions').style.display='flex';
@@ -4639,7 +4643,7 @@ async function startBroadcast(){if(!currentBroadcastId)return;if(!confirm('За�
 
 async function loadBroadcastHistory(){
     const el=document.getElementById('broadcastHistory');if(!el||!profile?.is_admin)return;
-    try{const d=await api('/api/admin/broadcasts');el.innerHTML=d.campaigns.map(c=>{const pct=c.total?Math.round((c.sent+c.failed)/c.total*100):0;return `<div class="admin-task-row" style="display:block"><div style="display:flex;justify-content:space-between;gap:8px"><b>#${c.id} · ${escapeHtml(c.title)}</b><b>${c.status==='completed'?'ГОТОВО':c.status==='sending'?'ОТПРАВКА':c.status==='paused'?'ПАУЗА':'ЧЕРНОВИК'}</b></div><small>${c.sent}/${c.total} доставлено · ошибок ${c.failed} · ${c.target==='active_7d'?'Активные 7 дней':'Все активные'}</small><div class="broadcast-progress"><span style="width:${pct}%"></span></div><button class="secondary-btn" style="margin-top:7px" onclick="loadBroadcastErrors(${c.id})">ПОЧЕМУ ОШИБКИ?</button><div id="broadcastErrors${c.id}" class="broadcast-error-box" style="display:none"></div>${c.status==='draft'||c.status==='paused'?`<button class="secondary-btn" style="margin-top:7px" onclick="currentBroadcastId=${c.id};document.getElementById('broadcastDraftActions').style.display='flex';startBroadcast()">ЗАПУСТИТЬ / ПРОДОЛЖИТЬ</button>`:''}</div>`;}).join('')||'Рассылок пока нет';}
+    try{const d=await api('/api/admin/broadcasts');el.innerHTML=d.campaigns.map(c=>{const pct=c.total?Math.round((c.sent+c.failed)/c.total*100):0;return `<div class="admin-task-row" style="display:block"><div style="display:flex;justify-content:space-between;gap:8px"><b>#${c.id} · ${escapeHtml(c.title)}</b><b>${c.status==='completed'?'ГОТОВО':c.status==='sending'?'ОТПРАВКА':c.status==='paused'?'ПАУЗА':'ЧЕРНОВИК'}</b></div><small>${c.sent}/${c.total} доставлено · ошибок ${c.failed} · ${c.target==='active_7d'?'Активные 7 дней':'Вся база бота'}</small><div class="broadcast-progress"><span style="width:${pct}%"></span></div><button class="secondary-btn" style="margin-top:7px" onclick="loadBroadcastErrors(${c.id})">ПОЧЕМУ ОШИБКИ?</button><div id="broadcastErrors${c.id}" class="broadcast-error-box" style="display:none"></div>${c.status==='draft'||c.status==='paused'?`<button class="secondary-btn" style="margin-top:7px" onclick="currentBroadcastId=${c.id};document.getElementById('broadcastDraftActions').style.display='flex';startBroadcast()">ЗАПУСТИТЬ / ПРОДОЛЖИТЬ</button>`:''}</div>`;}).join('')||'Рассылок пока нет';}
     catch(e){el.textContent=e.message;}
 }
 
