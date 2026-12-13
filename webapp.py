@@ -941,13 +941,48 @@ async def get_catalog_image(hash_name):
 
     images = await load_image_catalog()
     image_url = images.get(normalize_skin_image_name(raw_name), '')
+
+    # The ByMykel skin feed does not contain every marketable item (notably
+    # stickers and some newer/renamed finishes). Resolve the *exact* Steam
+    # market hash as a second authoritative source instead of guessing a
+    # similar wear/StatTrak/Souvenir image. Steam's search/render endpoint is
+    # exact-filtered inside fetch_steam_case_image; no first-result fallback.
+    if not image_url:
+        try:
+            timeout = aiohttp.ClientTimeout(total=18, connect=6, sock_read=12)
+            async with aiohttp.ClientSession(timeout=timeout, headers={
+                'User-Agent': 'Mozilla/5.0 JAKONI-UP/18.0 skin-image-resolver',
+                'Accept': 'application/json,text/html,*/*'
+            }) as session:
+                image_url = await fetch_steam_case_image(session, raw_name, app_id=STEAM_APP_ID)
+            if image_url:
+                # Persist the exact Steam result in the same compact index used
+                # by the main feed. This also covers case-only items absent from
+                # upgrade_catalog (for example stickers).
+                key = normalize_skin_image_name(raw_name)
+                if key:
+                    _catalog_images[key] = image_url
+                    try:
+                        SKIN_CATALOG_INDEX_PATH.parent.mkdir(parents=True, exist_ok=True)
+                        tmp_path = SKIN_CATALOG_INDEX_PATH.with_suffix('.tmp')
+                        with tmp_path.open('w', encoding='utf-8') as fp:
+                            json.dump(_catalog_images, fp, ensure_ascii=False, separators=(',', ':'))
+                        tmp_path.replace(SKIN_CATALOG_INDEX_PATH)
+                    except Exception as cache_exc:
+                        print(f'[JAKONI_IMAGE_STEAM_INDEX_WRITE] {type(cache_exc).__name__}: {cache_exc}')
+                print(f'[JAKONI_IMAGE_STEAM_EXACT] name={raw_name!r}')
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f'[JAKONI_IMAGE_STEAM_ERROR] name={raw_name[:100]!r} error={type(exc).__name__}: {exc}')
+
     if not image_url:
         print(f'[JAKONI_IMAGE_NOT_FOUND] name={raw_name!r} normalized={normalize_skin_image_name(raw_name)!r} catalog_keys={len(images)}')
         return ''
 
     local = await cache_skin_image(image_url, raw_name)
     resolved = local or image_url
-    if resolved.startswith('/static/'):
+    if resolved.startswith(('/static/', 'https://')):
         try:
             async with aiosqlite.connect(DB_PATH, timeout=15) as con:
                 await con.execute(
@@ -2753,6 +2788,80 @@ async def cancel_market_listing(listing_id:int,user=Depends(authorized_user)):
         await con.execute("UPDATE user_inventory SET status='available' WHERE id=? AND user_id=? AND status='market_listed'",(row[0],uid))
         await con.commit()
     return {'ok':True}
+
+
+# Official game-data rarity metadata from the ByMykel CSGO-API.
+# Cached in process memory; names are normalized only for matching StatTrak/Souvenir/wear variants.
+_skin_rarity_cache = {'loaded_at': 0.0, 'items': {}}
+
+
+def _rarity_lookup_key(value):
+    value = str(value or '').strip()
+    value = re.sub(r'^(?:★\s*)?(?:StatTrak™\s*|Souvenir\s*)', '', value, flags=re.IGNORECASE)
+    value = re.sub(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', value, flags=re.IGNORECASE)
+    return re.sub(r'\s+', ' ', value).casefold()
+
+
+async def _load_skin_rarity_map(force=False):
+    global _skin_rarity_cache
+    if _skin_rarity_cache['items'] and not force and time.time() - _skin_rarity_cache['loaded_at'] < 86400:
+        return _skin_rarity_cache['items']
+    urls = (
+        'https://cdn.jsdelivr.net/gh/ByMykel/CSGO-API@main/public/api/en/skins.json',
+        'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/skins.json',
+    )
+    last_error = None
+    for url in urls:
+        try:
+            timeout = aiohttp.ClientTimeout(total=35, connect=10)
+            async with aiohttp.ClientSession(timeout=timeout, headers={'User-Agent':'JAKONI-UP/1.0'}) as session:
+                async with session.get(url) as resp:
+                    if resp.status != 200:
+                        raise RuntimeError(f'rarity feed HTTP {resp.status}')
+                    rows = await resp.json(content_type=None)
+            result = {}
+            if isinstance(rows, list):
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    rarity = row.get('rarity') or {}
+                    if isinstance(rarity, str):
+                        rarity = {'name': rarity}
+                    if not isinstance(rarity, dict):
+                        continue
+                    weapon = row.get('weapon') or {}
+                    pattern = row.get('pattern') or {}
+                    candidates = [row.get('name')]
+                    if isinstance(weapon, dict) and isinstance(pattern, dict) and weapon.get('name') and pattern.get('name'):
+                        candidates.append(f"{weapon['name']} | {pattern['name']}")
+                    info = {
+                        'name': str(rarity.get('name') or '').strip(),
+                        'color': str(rarity.get('color') or '').strip(),
+                        'id': str(rarity.get('id') or '').strip(),
+                    }
+                    if not info['name']:
+                        continue
+                    for candidate in candidates:
+                        key = _rarity_lookup_key(candidate)
+                        if key:
+                            result[key] = info
+            if not result:
+                raise RuntimeError('rarity feed contains no usable metadata')
+            _skin_rarity_cache = {'loaded_at': time.time(), 'items': result}
+            print(f"[JAKONI_RARITY] loaded {len(result)} authoritative skin rarity records")
+            return result
+        except Exception as exc:
+            last_error = exc
+            print(f'[JAKONI_RARITY] source failed: {type(exc).__name__}: {exc}')
+    if _skin_rarity_cache['items']:
+        return _skin_rarity_cache['items']
+    raise HTTPException(503, 'Метаданные редкости временно недоступны')
+
+
+@app.get('/api/skin-rarity')
+async def skin_rarity_catalog(user=Depends(authorized_user)):
+    items = await _load_skin_rarity_map()
+    return {'items': items, 'source': 'ByMykel CSGO-API game data'}
 
 
 @app.get('/api/skin-image')
@@ -8997,30 +9106,67 @@ async def process_star_pre_checkout(query):
 
 
 async def _premium_daily_case_pool(kind: str):
-    """Real CS2 skins for a subscription random drop: exactly 10 or 20 crystals."""
-    lo, hi = (1000, 1000) if kind == 'premium' else (2000, 2000)
-    async with aiosqlite.connect(DB_PATH, timeout=30) as con:
-        cur = await con.execute("""
-            SELECT market_hash_name,display_name,image_url,price_cents
-            FROM upgrade_catalog
-            WHERE price_cents BETWEEN ? AND ?
-              AND market_hash_name LIKE '% | %'
-              AND market_hash_name NOT LIKE 'DOTA2::%'
-              AND market_hash_name NOT LIKE 'Sticker |%'
-              AND market_hash_name NOT LIKE 'Graffiti |%'
-              AND market_hash_name NOT LIKE 'Patch |%'
-            ORDER BY price_cents ASC, market_hash_name COLLATE NOCASE ASC
-            LIMIT 8
-        """, (lo, hi))
-        rows = await cur.fetchall()
+    """Build a non-empty daily skin pool from the live LIS-SKINS catalogue.
+
+    The catalogue is a RUB snapshot (100 cents = 1 Moon). Exact-price-only
+    queries were brittle: a perfectly valid catalogue can have no item priced
+    at exactly 10.00 or 20.00. Prefer the target price, then use the available
+    10–24.99 Moon skin range without inventing items or changing their value.
+    """
+    if kind not in ('premium', 'premium_plus'):
+        raise HTTPException(400, 'Неизвестный ежедневный дроп')
+    target = 1000 if kind == 'premium' else 2000
+
+    preferred_low, preferred_high = ((1000, 1499) if kind == 'premium' else (1500, 2499))
+
+    async def fetch_pool(low, high):
+        async with aiosqlite.connect(DB_PATH, timeout=30) as con:
+            cur = await con.execute("""
+                SELECT market_hash_name, display_name, image_url, price_cents
+                FROM upgrade_catalog
+                WHERE price_cents BETWEEN ? AND ?
+                  AND market_hash_name LIKE '% | %'
+                  AND market_hash_name NOT LIKE 'DOTA2::%'
+                  AND market_hash_name NOT LIKE 'Sticker |%'
+                  AND market_hash_name NOT LIKE 'Graffiti |%'
+                  AND market_hash_name NOT LIKE 'Patch |%'
+                  AND TRIM(COALESCE(display_name,''))<>''
+                ORDER BY ABS(price_cents - ?), market_hash_name COLLATE NOCASE
+                LIMIT 12
+            """, (low, high, target))
+            return await cur.fetchall()
+
+    rows = await fetch_pool(preferred_low, preferred_high)
+    # If the preferred tier is temporarily sparse, fall back to the full
+    # supported daily-drop range, still ranking the closest values first.
     if not rows:
-        raise HTTPException(503, f'В каталоге пока нет скинов стоимостью {lo/100:.0f} кристаллов')
+        rows = await fetch_pool(1000, 2499)
+    # On a cold deployment, let the same catalogue importer used by upgrades
+    # populate the table once before reporting that no rewards are available.
+    if not rows:
+        try:
+            await populate_upgrade_catalog()
+        except Exception as exc:
+            print(f'[JAKONI_PREMIUM_POOL_POPULATE] {type(exc).__name__}: {exc}')
+        rows = await fetch_pool(preferred_low, preferred_high)
+        if not rows:
+            rows = await fetch_pool(1000, 2499)
+    if not rows:
+        raise HTTPException(503, 'Каталог скинов временно загружается. Попробуй ещё раз чуть позже.')
+
     result = []
     for market_name, display_name, image_url, price in rows:
-        # Use the same-origin proxy for every item in Telegram WebView.
-        image = '/api/skin-image?name=' + quote(str(market_name), safe='')
-        clean_display = re.sub(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', str(display_name or market_name), flags=re.IGNORECASE)
-        result.append((str(market_name), clean_display, image, int(price)))
+        market_name = str(market_name or '').strip()
+        if not market_name:
+            continue
+        image = '/api/skin-image?name=' + quote(market_name, safe='')
+        clean_display = re.sub(
+            r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$',
+            '', str(display_name or market_name), flags=re.IGNORECASE
+        )
+        result.append((market_name, clean_display, image, int(price)))
+    if not result:
+        raise HTTPException(503, 'В каталоге пока нет подходящих скинов для ежедневного дропа')
     return result
 
 
@@ -9051,7 +9197,7 @@ async def premium_daily_case_catalog(kind: str='premium', user=Depends(authorize
 async def claim_premium_daily_case(payload: dict = None, user=Depends(authorized_user)):
     uid=int(user['id']); kind=str((payload or {}).get('kind','premium'))
     if kind not in ('premium','premium_plus'): raise HTTPException(400,'Неизвестный ежедневный дроп')
-    # Draw only from the same eight real items shown in the roulette.
+    # Draw only from the real catalogue items shown in the daily-drop pool.
     pool = await _premium_daily_case_pool(kind)
     item = random.choice(pool)
     now=time.time()
