@@ -1449,9 +1449,17 @@ async def startup():
                 failed INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 started_at TEXT,
-                finished_at TEXT
+                finished_at TEXT,
+                source_chat_id INTEGER,
+                source_message_id INTEGER
             )
         ''')
+        cur = await con.execute('PRAGMA table_info(app_broadcasts)')
+        _broadcast_columns = {row[1] for row in await cur.fetchall()}
+        if 'source_chat_id' not in _broadcast_columns:
+            await con.execute('ALTER TABLE app_broadcasts ADD COLUMN source_chat_id INTEGER')
+        if 'source_message_id' not in _broadcast_columns:
+            await con.execute('ALTER TABLE app_broadcasts ADD COLUMN source_message_id INTEGER')
         await con.execute('''
             CREATE TABLE IF NOT EXISTS app_broadcast_recipients (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -7763,6 +7771,30 @@ async def _telegram_send_broadcast(chat_id, campaign, test=False, session=None):
     media_type = campaign['media_type']
     media_path = campaign['media_path']
     text = campaign['message_text']
+    source_chat_id = campaign.get('source_chat_id')
+    source_message_id = campaign.get('source_message_id')
+    if source_chat_id and source_message_id:
+        payload = {'chat_id': int(chat_id), 'from_chat_id': int(source_chat_id), 'message_id': int(source_message_id)}
+        async with session.post(base + 'copyMessage', json=payload) as resp:
+            data = await resp.json(content_type=None)
+        if not data.get('ok'):
+            raise RuntimeError(str(data.get('description', 'Telegram copyMessage error'))[:300])
+        return data
+    if media_type == 'sticker' and media_path:
+        payload = {'chat_id':chat_id,'sticker':media_path}
+        if markup and not text: payload['reply_markup'] = markup
+        async with session.post(base+'sendSticker', json=payload) as resp:
+            data = await resp.json(content_type=None)
+        if not data.get('ok'):
+            raise RuntimeError(str(data.get('description', 'Telegram sticker error'))[:300])
+        if text:
+            text_payload = {'chat_id':chat_id,'text':text,'parse_mode':'HTML','disable_web_page_preview':True}
+            if markup: text_payload['reply_markup'] = markup
+            async with session.post(base+'sendMessage', json=text_payload) as resp:
+                text_data = await resp.json(content_type=None)
+            if not text_data.get('ok'):
+                raise RuntimeError(str(text_data.get('description', 'Telegram message error'))[:300])
+        return data
     if media_type and media_path and Path(media_path).is_file():
         method = {'photo':'sendPhoto','video':'sendVideo','animation':'sendAnimation'}.get(media_type)
         if not method:
@@ -7807,16 +7839,33 @@ async def _run_broadcast(broadcast_id):
             campaign = dict(campaign_row)
         connector = aiohttp.TCPConnector(limit=12, limit_per_host=12, ttl_dns_cache=300)
         timeout = aiohttp.ClientTimeout(total=90, connect=15, sock_read=60)
-        semaphore = asyncio.Semaphore(10)
+        semaphore = asyncio.Semaphore(8)
+        pace_lock = asyncio.Lock()
+        next_send_at = 0.0
         async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
             async def worker(rec):
+                nonlocal next_send_at
                 async with semaphore:
                     status, error = 'sent', ''
-                    try:
-                        await _telegram_send_broadcast(int(rec['user_id']), campaign, session=session)
-                    except Exception as exc:
-                        status, error = 'failed', str(exc)[:300]
-                        print(f'[JAKONI_BROADCAST] recipient send failed campaign={broadcast_id} user={rec["user_id"]}: {type(exc).__name__}: {error}')
+                    for attempt in range(4):
+                        async with pace_lock:
+                            delay = next_send_at - asyncio.get_running_loop().time()
+                            if delay > 0:
+                                await asyncio.sleep(delay)
+                            next_send_at = asyncio.get_running_loop().time() + 0.05
+                        try:
+                            await _telegram_send_broadcast(int(rec['user_id']), campaign, session=session)
+                            status, error = 'sent', ''
+                            break
+                        except Exception as exc:
+                            error = str(exc)[:300]
+                            retry_match = re.search(r'retry after\s+(\d+)', error, re.I)
+                            if retry_match and attempt < 3:
+                                await asyncio.sleep(max(1, min(int(retry_match.group(1)), 30)))
+                                continue
+                            status = 'failed'
+                            print(f'[JAKONI_BROADCAST] recipient send failed campaign={broadcast_id} user={rec["user_id"]}: {type(exc).__name__}: {error}')
+                            break
                     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
                         await con.execute('UPDATE app_broadcast_recipients SET status=?,error=?,sent_at=CURRENT_TIMESTAMP WHERE id=? AND status=\'pending\'', (status,error,rec['id']))
                         if status == 'sent':
@@ -7899,11 +7948,16 @@ async def admin_create_broadcast(payload:dict,user=Depends(authorized_user)):
     if not message: raise HTTPException(400,'Добавь текст сообщения')
     if len(message) > 4096: raise HTTPException(400,'Текст не должен превышать 4096 символов')
     if target not in ('all','active_7d'): raise HTTPException(400,'Неизвестная аудитория')
-    if media_type not in ('','photo','video','animation'): raise HTTPException(400,'Неизвестный тип вложения')
+    if media_type not in ('','photo','video','animation','sticker'): raise HTTPException(400,'Неизвестный тип вложения')
     if not isinstance(buttons,list): raise HTTPException(400,'Некорректные кнопки')
     _broadcast_keyboard(buttons) if buttons else None
     media_path = ''
-    if media_data:
+    if media_type == 'sticker':
+        sticker_file_id = media_data.strip()
+        if not sticker_file_id or len(sticker_file_id) > 4096:
+            raise HTTPException(400,'Укажи корректный Telegram file_id стикера')
+        media_path = sticker_file_id
+    elif media_data:
         try: raw = base64.b64decode(media_data, validate=True)
         except Exception: raise HTTPException(400,'Не удалось прочитать файл вложения')
         max_size = 10*1024*1024 if media_type=='photo' else 20*1024*1024
@@ -7953,7 +8007,7 @@ async def admin_start_broadcast(broadcast_id:int,user=Depends(authorized_user)):
             if row[0]=='active_7d':
                 cur = await con.execute('SELECT u.user_id FROM users u JOIN app_presence p ON p.user_id=u.user_id WHERE u.is_active=1 AND p.last_seen>=?', (time.time()-7*86400,))
             else:
-                cur = await con.execute('SELECT user_id FROM users WHERE is_active=1')
+                cur = await con.execute('SELECT user_id FROM users')
             ids = [int(r[0]) for r in await cur.fetchall()]
             await con.executemany('INSERT OR IGNORE INTO app_broadcast_recipients(broadcast_id,user_id) VALUES(?,?)', [(broadcast_id,x) for x in ids])
         cur = await con.execute("SELECT COUNT(*) FROM app_broadcast_recipients WHERE broadcast_id=? AND status='pending'", (broadcast_id,))

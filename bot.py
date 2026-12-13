@@ -34,6 +34,9 @@ DEPOSIT_MAX_STARS = 5000
 WAITING_DEPOSIT_AMOUNT = set()
 WAITING_PROMO_CODE = set()
 WAITING_DATABASE_RESTORE = set()
+WAITING_BROADCAST_CONTENT = {}
+WAITING_STICKER_ID = set()
+BOT_BROADCAST_JOBS = {}
 
 # ID владельца добавлен напрямую и также может быть указан в Railway Variables.
 ADMIN_IDS = {1001346082}
@@ -93,7 +96,8 @@ def main_keyboard():
         rows.append([KeyboardButton(text="🚀 Открыть JAKONI UP", web_app=WebAppInfo(url=WEBAPP_URL))])
     rows.extend([
         [KeyboardButton(text="⭐ Мой баланс"), KeyboardButton(text="🎟 Промокод / чек")],
-        [KeyboardButton(text="👤 Мой профиль")]
+        [KeyboardButton(text="👤 Мой профиль")],
+        [KeyboardButton(text="📱 Подтвердить номер", request_contact=True)]
     ])
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)
 
@@ -103,6 +107,7 @@ def admin_keyboard():
         [InlineKeyboardButton(text="📦 Заказы", callback_data="adm:orders")],
         [InlineKeyboardButton(text="🛍 Товары", callback_data="adm:products")],
         [InlineKeyboardButton(text="📊 Статистика", callback_data="adm:stats")],
+        [InlineKeyboardButton(text="📣 Рассылка", callback_data="adm:broadcast")],
         [InlineKeyboardButton(text="❌ Закрыть", callback_data="adm:close")]
     ])
 
@@ -175,6 +180,14 @@ async def init_db():
             reason TEXT NOT NULL DEFAULT '',
             blocked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )""")
+        await con.execute("CREATE TABLE IF NOT EXISTS app_security_flags (id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,device_hash TEXT NOT NULL,matched_accounts_json TEXT NOT NULL DEFAULT '[]',status TEXT NOT NULL DEFAULT 'review',created_at REAL NOT NULL,updated_at REAL NOT NULL,UNIQUE(user_id,device_hash))")
+        await con.execute("CREATE TABLE IF NOT EXISTS app_account_security (user_id INTEGER PRIMARY KEY,status TEXT NOT NULL DEFAULT 'review',reason TEXT NOT NULL DEFAULT '',updated_at REAL NOT NULL,updated_by INTEGER NOT NULL DEFAULT 0)")
+        await con.execute("CREATE TABLE IF NOT EXISTS app_broadcasts (id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,message_text TEXT NOT NULL,target TEXT NOT NULL DEFAULT 'all',media_type TEXT NOT NULL DEFAULT '',media_path TEXT NOT NULL DEFAULT '',media_name TEXT NOT NULL DEFAULT '',buttons_json TEXT NOT NULL DEFAULT '[]',status TEXT NOT NULL DEFAULT 'draft',total INTEGER NOT NULL DEFAULT 0,sent INTEGER NOT NULL DEFAULT 0,failed INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,started_at TEXT,finished_at TEXT,source_chat_id INTEGER,source_message_id INTEGER)")
+        await con.execute("CREATE TABLE IF NOT EXISTS app_broadcast_recipients (id INTEGER PRIMARY KEY AUTOINCREMENT,broadcast_id INTEGER NOT NULL,user_id INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'pending',error TEXT NOT NULL DEFAULT '',sent_at TEXT,UNIQUE(broadcast_id,user_id))")
+        cur = await con.execute('PRAGMA table_info(app_broadcasts)')
+        broadcast_cols = {row[1] for row in await cur.fetchall()}
+        if 'source_chat_id' not in broadcast_cols: await con.execute('ALTER TABLE app_broadcasts ADD COLUMN source_chat_id INTEGER')
+        if 'source_message_id' not in broadcast_cols: await con.execute('ALTER TABLE app_broadcasts ADD COLUMN source_message_id INTEGER')
         await con.execute("""
         CREATE TABLE IF NOT EXISTS section_banners (
             section_key TEXT PRIMARY KEY,
@@ -385,7 +398,29 @@ async def show_gate(message):
 async def is_blocked(user_id):
     async with db() as con:
         cur = await con.execute("SELECT 1 FROM user_blocks WHERE user_id=?", (user_id,))
-        return await cur.fetchone() is not None
+        if await cur.fetchone() is not None:
+            return True
+        try:
+            cur = await con.execute("SELECT 1 FROM app_account_security WHERE user_id=? AND status='blocked'", (user_id,))
+            return await cur.fetchone() is not None
+        except Exception:
+            return False
+
+
+async def flag_account_for_review(user_id, reason, signal_key):
+    # Queue a non-blocking review. The phone number itself is never persisted.
+    import time as _time
+    now = _time.time()
+    signal_hash = 'telegram_profile_signal:' + str(signal_key)
+    async with db() as con:
+        await con.execute("INSERT INTO app_security_flags(user_id,device_hash,matched_accounts_json,status,created_at,updated_at) VALUES(?,?,'[]','review',?,?) ON CONFLICT(user_id,device_hash) DO UPDATE SET status='review',updated_at=excluded.updated_at", (int(user_id), signal_hash, now, now))
+        await con.execute("INSERT INTO app_account_security(user_id,status,reason,updated_at,updated_by) VALUES(?,'review',?,?,0) ON CONFLICT(user_id) DO UPDATE SET status=CASE WHEN app_account_security.status='blocked' THEN 'blocked' ELSE 'review' END, reason=CASE WHEN app_account_security.status='blocked' THEN app_account_security.reason WHEN instr(app_account_security.reason,excluded.reason)>0 THEN app_account_security.reason WHEN app_account_security.reason='' THEN excluded.reason ELSE app_account_security.reason || '; ' || excluded.reason END, updated_at=excluded.updated_at", (int(user_id), str(reason)[:300], now))
+        await con.commit()
+
+
+def has_persian_or_arabic_script(value):
+    # A script marker only: it is not proof of nationality or location.
+    return bool(re.search(r'[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]', str(value or '')))
 
 
 async def is_subscribed(bot, user_id):
@@ -432,6 +467,9 @@ async def ensure_user(user, referrer_id=None):
             VALUES (?, ?, ?, ?)
             """, (user.id, user.username, user.first_name, referrer_id))
         await con.commit()
+    profile_text = ' '.join(str(getattr(user, field, '') or '') for field in ('first_name', 'last_name', 'username'))
+    if has_persian_or_arabic_script(profile_text):
+        await flag_account_for_review(user.id, 'В имени или username обнаружены символы арабско-персидского письма (ручная проверка)', 'script')
 
 
 # -------------------------
@@ -820,19 +858,58 @@ async def payment_support(message: Message):
 
 @dp.message(Command("cancel"))
 async def cancel_pending_action(message: Message):
+    had_sticker_id = message.from_user.id in WAITING_STICKER_ID
+    WAITING_STICKER_ID.discard(message.from_user.id)
+    had_broadcast = WAITING_BROADCAST_CONTENT.pop(message.from_user.id, None) is not None
     had_deposit = message.from_user.id in WAITING_DEPOSIT_AMOUNT
     WAITING_DEPOSIT_AMOUNT.discard(message.from_user.id)
     had_promo = message.from_user.id in WAITING_PROMO_CODE
     WAITING_PROMO_CODE.discard(message.from_user.id)
-    if had_deposit or had_promo:
+    if had_deposit or had_promo or had_broadcast or had_sticker_id:
         await message.answer("❎ Действие отменено.", reply_markup=main_keyboard())
     else:
         await message.answer("Нет активного действия для отмены.")
 
 
+@dp.message(Command("stickerid"))
+async def request_sticker_file_id(message: Message):
+    if not is_admin(message.from_user.id):
+        return
+    WAITING_BROADCAST_CONTENT.pop(message.from_user.id, None)
+    WAITING_STICKER_ID.add(message.from_user.id)
+    await message.answer('Отправь один стикер (в том числе премиум). Я покажу его file_id для центра рассылок.')
+
+
+@dp.message(lambda m: bool(m.from_user and m.sticker and m.from_user.id in WAITING_STICKER_ID))
+async def show_sticker_file_id(message: Message):
+    if not message.from_user or message.from_user.id not in WAITING_STICKER_ID or not is_admin(message.from_user.id):
+        return
+    WAITING_STICKER_ID.discard(message.from_user.id)
+    await message.answer('📎 <b>Telegram file_id стикера:</b>\n<code>' + html.escape(message.sticker.file_id) + '</code>', parse_mode='HTML')
+
+
+@dp.message(F.contact)
+async def inspect_shared_contact(message: Message):
+    contact = message.contact
+    if not message.from_user or not contact or contact.user_id != message.from_user.id:
+        await message.answer('Отправь только собственный номер через кнопку Telegram.')
+        return
+    phone = re.sub(r'[^0-9+]', '', str(contact.phone_number or ''))
+    if phone.startswith('+98') or phone.startswith('0098') or (phone.startswith('98') and len(phone) >= 11):
+        await flag_account_for_review(message.from_user.id, 'Пользователь добровольно поделился номером с кодом +98 (ручная проверка)', 'phone98')
+        await message.answer('Номер принят. Аккаунт направлен на дополнительную проверку администрацией. Автоматической блокировки нет.', reply_markup=main_keyboard())
+    else:
+        await message.answer('Номер принят. Дополнительная проверка по коду +98 не требуется.', reply_markup=main_keyboard())
+
+
 # -------------------------
 # Старт и проверка подписки
 # -------------------------
+
+@dp.message(lambda m: bool(m.from_user and m.from_user.id in WAITING_BROADCAST_CONTENT))
+async def broadcast_state_router(message: Message):
+    await capture_broadcast_message(message)
+
 
 @dp.message(CommandStart())
 async def start(message: Message, bot: Bot):
@@ -1776,6 +1853,8 @@ async def admin_panel(message: Message):
         "Заблокировать: <code>/block USER_ID причина</code>\n"
         "Разблокировать: <code>/unblock USER_ID</code>\n"
         "Статистика: <code>/stats</code>\n"
+        "Рассылка: кнопка «📣 Рассылка» — отправь одно сообщение, затем проверь и подтверди запуск.\n"
+        "Получить file_id премиум-стикера для Mini App: <code>/stickerid</code>, затем отправь стикер.\n"
         "Резервная копия базы: <code>/backup</code> (файл придёт только администратору)\nВосстановить базу: <code>/restore</code> (файл restore.sqlite3 в Railway Volume или отправка файла до 20 МБ)\n\n"
         "Промокод: <code>/createpromo КОД СУММА_ЗА_АКТИВАЦИЮ КОЛИЧЕСТВО</code>\n"
         "Чек: <code>/createcheck ОБЩАЯ_СУММА КОЛИЧЕСТВО [КОД]</code>\n"
@@ -1790,7 +1869,56 @@ async def admin_callbacks(call: CallbackQuery):
         await call.answer("Нет доступа.", show_alert=True)
         return
     action = call.data.split(":")[1]
-    if action == "close":
+    if action == "broadcast":
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="👥 Вся база пользователей", callback_data="adm:broadcast_target:all")],
+            [InlineKeyboardButton(text="🟢 Активные за 7 дней", callback_data="adm:broadcast_target:active_7d")],
+            [InlineKeyboardButton(text="Отмена", callback_data="adm:broadcast_cancel")]
+        ])
+        await call.message.answer('📣 <b>Создание рассылки</b>\nВыбери аудиторию. Затем отправь одно сообщение: текст с форматированием, премиум-стикер, фото, видео, GIF или другой контент Telegram.', reply_markup=kb, parse_mode='HTML')
+        await call.answer()
+    elif call.data.startswith("adm:broadcast_target:"):
+        target = call.data.rsplit(':', 1)[-1]
+        if target not in ('all', 'active_7d'):
+            await call.answer('Неизвестная аудитория', show_alert=True); return
+        WAITING_BROADCAST_CONTENT[call.from_user.id] = target
+        await call.message.answer('✍️ Отправь одно сообщение для рассылки. Telegram сохранит форматирование, ссылки, премиум-стикер и вложение. Для отмены — /cancel.')
+        await call.answer()
+    elif call.data.startswith("adm:broadcast_test:"):
+        try:
+            campaign_id = int(call.data.rsplit(':', 1)[-1])
+            async with db() as con:
+                cur = await con.execute('SELECT source_chat_id,source_message_id FROM app_broadcasts WHERE id=?', (campaign_id,))
+                source = await cur.fetchone()
+            if not source or not source[0] or not source[1]:
+                raise ValueError('Не найдено исходное сообщение')
+            await call.bot.copy_message(chat_id=call.from_user.id, from_chat_id=int(source[0]), message_id=int(source[1]))
+            await call.answer('Тест отправлен тебе в личные сообщения')
+        except Exception as exc:
+            await call.answer(str(exc)[:180], show_alert=True)
+    elif call.data.startswith("adm:broadcast_cancel:"):
+        try:
+            campaign_id = int(call.data.rsplit(':', 1)[-1])
+            async with db() as con:
+                await con.execute("UPDATE app_broadcasts SET status='cancelled' WHERE id=? AND status='draft'", (campaign_id,))
+                await con.commit()
+        except Exception:
+            pass
+        await call.answer('Черновик отменён')
+        await call.message.answer('Черновик рассылки отменён.')
+    elif call.data == "adm:broadcast_cancel":
+        WAITING_BROADCAST_CONTENT.pop(call.from_user.id, None)
+        await call.answer('Отменено')
+        await call.message.answer('Создание рассылки отменено.')
+    elif call.data.startswith("adm:broadcast_start:"):
+        try:
+            campaign_id = int(call.data.rsplit(':', 1)[-1])
+            total = await start_bot_broadcast(call.bot, campaign_id)
+            await call.message.answer(f'🚀 Рассылка #{campaign_id} запущена. Получателей: {total}. Прогресс доступен в истории рассылок Mini App.')
+            await call.answer('Рассылка запущена')
+        except Exception as exc:
+            await call.answer(str(exc)[:180], show_alert=True)
+    elif action == "close":
         await call.message.delete()
     elif action == "stats":
         async with db() as con:
@@ -2221,6 +2349,128 @@ async def stats(message: Message):
 async def back_to_menu(message: Message):
     if await check_access(message):
         await main_menu(message)
+
+
+async def start_bot_broadcast(bot: Bot, campaign_id: int):
+    if campaign_id in BOT_BROADCAST_JOBS and not BOT_BROADCAST_JOBS[campaign_id].done():
+        raise ValueError('Эта рассылка уже выполняется')
+    async with db() as con:
+        await con.execute('BEGIN IMMEDIATE')
+        cur = await con.execute('SELECT target,status FROM app_broadcasts WHERE id=?', (campaign_id,))
+        campaign = await cur.fetchone()
+        if not campaign:
+            await con.rollback(); raise ValueError('Черновик рассылки не найден')
+        if campaign[1] not in ('draft', 'paused'):
+            await con.rollback(); raise ValueError('Эту рассылку нельзя запустить повторно')
+        cur = await con.execute('SELECT COUNT(*) FROM app_broadcast_recipients WHERE broadcast_id=?', (campaign_id,))
+        existing = int((await cur.fetchone())[0] or 0)
+        if not existing:
+            if campaign[0] == 'active_7d':
+                try:
+                    cur = await con.execute('SELECT u.user_id FROM users u JOIN app_presence p ON p.user_id=u.user_id WHERE u.is_active=1 AND p.last_seen>=?', (time.time()-7*86400,))
+                except Exception:
+                    cur = await con.execute('SELECT user_id FROM users WHERE is_active=1')
+            else:
+                cur = await con.execute('SELECT user_id FROM users')
+            ids = [int(r[0]) for r in await cur.fetchall()]
+            await con.executemany('INSERT OR IGNORE INTO app_broadcast_recipients(broadcast_id,user_id) VALUES(?,?)', [(campaign_id, uid) for uid in ids])
+        cur = await con.execute("SELECT COUNT(*) FROM app_broadcast_recipients WHERE broadcast_id=? AND status='pending'", (campaign_id,))
+        pending = int((await cur.fetchone())[0] or 0)
+        cur = await con.execute('SELECT COUNT(*) FROM app_broadcast_recipients WHERE broadcast_id=?', (campaign_id,))
+        total = int((await cur.fetchone())[0] or 0)
+        if total == 0:
+            await con.rollback(); raise ValueError('В выбранной аудитории нет активных пользователей')
+        await con.execute("UPDATE app_broadcasts SET status='sending',total=?,started_at=COALESCE(started_at,CURRENT_TIMESTAMP) WHERE id=?", (total,campaign_id))
+        await con.commit()
+    BOT_BROADCAST_JOBS[campaign_id] = asyncio.create_task(_bot_broadcast_worker(bot, campaign_id))
+    return total
+
+
+async def _bot_broadcast_worker(bot: Bot, campaign_id: int):
+    try:
+        async with db() as con:
+            con.row_factory = aiosqlite.Row
+            cur = await con.execute('SELECT source_chat_id,source_message_id FROM app_broadcasts WHERE id=?', (campaign_id,))
+            source = await cur.fetchone()
+        if not source or not source['source_chat_id'] or not source['source_message_id']:
+            raise RuntimeError('Не найдено исходное сообщение рассылки')
+        semaphore = asyncio.Semaphore(8)
+        pace_lock = asyncio.Lock()
+        next_send = 0.0
+        async def send_one(rec):
+            nonlocal next_send
+            async with semaphore:
+                status, error = 'failed', ''
+                for attempt in range(4):
+                    async with pace_lock:
+                        delay = next_send - asyncio.get_running_loop().time()
+                        if delay > 0: await asyncio.sleep(delay)
+                        next_send = asyncio.get_running_loop().time() + 0.05
+                    try:
+                        await bot.copy_message(chat_id=int(rec['user_id']), from_chat_id=int(source['source_chat_id']), message_id=int(source['source_message_id']))
+                        status, error = 'sent', ''
+                        break
+                    except Exception as exc:
+                        retry_after = getattr(exc, 'retry_after', None)
+                        if retry_after is not None and attempt < 3:
+                            try: wait = float(retry_after)
+                            except Exception: wait = 2.0
+                            await asyncio.sleep(max(1.0, min(wait, 30.0)))
+                            continue
+                        error = str(exc)[:300]
+                        break
+                async with db() as con:
+                    await con.execute("UPDATE app_broadcast_recipients SET status=?,error=?,sent_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending'", (status,error,rec['id']))
+                    await con.execute('UPDATE app_broadcasts SET sent=sent+?,failed=failed+? WHERE id=?', (1 if status=='sent' else 0,1 if status=='failed' else 0,campaign_id))
+                    await con.commit()
+        last_id = 0
+        while True:
+            async with db() as con:
+                con.row_factory = aiosqlite.Row
+                cur = await con.execute("SELECT id,user_id FROM app_broadcast_recipients WHERE broadcast_id=? AND status='pending' AND id>? ORDER BY id LIMIT 100", (campaign_id,last_id))
+                rows = await cur.fetchall()
+            if not rows: break
+            last_id = int(rows[-1]['id'])
+            await asyncio.gather(*(send_one(row) for row in rows))
+        async with db() as con:
+            await con.execute("UPDATE app_broadcasts SET status='completed',finished_at=CURRENT_TIMESTAMP WHERE id=?", (campaign_id,))
+            await con.commit()
+    except Exception:
+        logging.exception('Bot broadcast %s paused', campaign_id)
+        async with db() as con:
+            await con.execute("UPDATE app_broadcasts SET status='paused' WHERE id=?", (campaign_id,))
+            await con.commit()
+    finally:
+        BOT_BROADCAST_JOBS.pop(campaign_id, None)
+
+
+async def capture_broadcast_message(message: Message):
+    uid = message.from_user.id
+    if not is_admin(uid):
+        WAITING_BROADCAST_CONTENT.pop(uid, None); return
+    if message.text and message.text.strip() == '/cancel':
+        WAITING_BROADCAST_CONTENT.pop(uid, None)
+        await message.answer('Создание рассылки отменено.'); return
+    if message.text and message.text.startswith('/'):
+        await message.answer('Сначала отправь содержимое рассылки или /cancel для отмены.')
+        return
+    if message.content_type in ('new_chat_members','left_chat_member','pinned_message','contact','location','venue'):
+        await message.answer('Этот тип сообщения нельзя использовать. Отправь текст, стикер или вложение.'); return
+    target = WAITING_BROADCAST_CONTENT.pop(uid)
+    label = 'премиум-стикер' if message.sticker else ('текст' if message.text else 'медиа/сообщение')
+    body = message.text or message.caption or f'Рассылка: {label}'
+    async with db() as con:
+        cur = await con.execute('INSERT INTO app_broadcasts(title,message_text,target,source_chat_id,source_message_id) VALUES(?,?,?,?,?)', (f'Рассылка из Telegram · {datetime.now().strftime("%d.%m %H:%M")}', body[:4096], target, message.chat.id, message.message_id))
+        campaign_id = int(cur.lastrowid)
+        await con.commit()
+        cur = await con.execute('SELECT COUNT(*) FROM users')
+        audience = int((await cur.fetchone())[0] or 0)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text='🧪 Тест себе', callback_data=f'adm:broadcast_test:{campaign_id}')],
+        [InlineKeyboardButton(text='🚀 Запустить рассылку', callback_data=f'adm:broadcast_start:{campaign_id}')],
+        [InlineKeyboardButton(text='❌ Отменить черновик', callback_data=f'adm:broadcast_cancel:{campaign_id}')]
+    ])
+    await message.answer(f'✅ <b>Черновик #{campaign_id} сохранён</b>\nТип: {label}\nАудитория: {"вся база бота" if target=="all" else "активные за 7 дней"}\nОриентировочно получателей: {audience}\n\nСообщение будет скопировано Telegram без потери форматирования, ссылок, стикера или вложения. Проверь исходное сообщение выше и подтверди запуск.', reply_markup=kb, parse_mode='HTML')
 
 
 @dp.message()
