@@ -969,6 +969,30 @@ body::after{
 .inventory-sticker-btn.disabled{opacity:.35;filter:grayscale(1)}
 @media(max-width:350px){#page-profile #inventoryList{gap:6px}#page-profile #inventoryList>.inventory-card{padding:7px}.inventory-sticker-btn{height:35px}.inventory-sticker-btn svg{width:23px;height:23px}}
 
+
+/* JAKONI v15 visual polish */
+#page-profile #inventoryList>.inventory-card .inventory-actions{gap:6px!important}
+#page-profile .inventory-sticker-btn{height:45px!important;min-height:45px!important;padding:3px!important;border-radius:12px!important}
+#page-profile .inventory-sticker-btn svg{width:34px!important;height:34px!important;stroke-width:2.9!important}
+@media(max-width:350px){#page-profile .inventory-sticker-btn{height:40px!important;min-height:40px!important}#page-profile .inventory-sticker-btn svg{width:30px!important;height:30px!important}}
+/* Live Drop: label and indicator share one compact header row. */
+#page-home .live-head{display:grid!important;grid-template-columns:auto minmax(0,1fr)!important;align-items:center!important;gap:8px!important}
+#page-home .live-title{white-space:nowrap!important;font-size:12px!important;letter-spacing:1px!important}
+#page-home .live-title:before{content:"";display:inline-block;width:7px;height:7px;margin:0 6px 1px 0;border-radius:50%;background:#ff334f;box-shadow:0 0 8px #ff334f;animation:jkLivePulse 1s infinite}
+#page-home .live-drop-controls{display:flex!important;justify-content:flex-end!important;gap:5px!important;min-width:0!important}
+#page-home .live-drop-mode{min-height:32px!important;padding:6px 7px!important;font-size:8px!important;border-radius:9px!important}
+#page-home .live-feed{gap:8px!important}
+#page-home .live-feed .inventory-card{border:1px solid #554078!important;background:linear-gradient(145deg,#211b3c,#111323)!important;box-shadow:0 5px 16px #0005,inset 0 1px #ffffff12!important;border-radius:13px!important}
+@keyframes jkLivePulse{0%,100%{opacity:1;box-shadow:0 0 9px #ff334f}50%{opacity:.35;box-shadow:0 0 2px #ff334f}}
+/* Unified tactile buttons without changing their actions. */
+button.primary-btn,button.secondary-btn,.live-drop-mode,.inventory-actions button{transition:transform .14s ease,filter .14s ease,box-shadow .14s ease}
+button.primary-btn:active,button.secondary-btn:active,.live-drop-mode:active,.inventory-actions button:active{transform:translateY(1px) scale(.98);filter:brightness(1.12)}
+
+
+#topupPromoBanner{border:1px solid #6c4ac4!important;border-radius:17px!important;background:radial-gradient(circle at 90% 0%,#6b35c455,transparent 42%),linear-gradient(130deg,#171638,#111426 65%,#211338)!important;box-shadow:0 8px 22px #0005,inset 0 1px #ffffff12!important;overflow:hidden}
+#topupPromoBanner>div:first-child{display:flex;align-items:center;gap:7px;color:#e3c8ff!important;font-size:12px!important;letter-spacing:.35px}
+#topupPromoPercent{display:inline-flex;padding:4px 8px;border-radius:999px;background:linear-gradient(100deg,#5b25c7,#a33cff);border:1px solid #c18aff;color:#fff;font-weight:1000;box-shadow:0 0 14px #913cff44}
+
 </style>
 
 <style>/* BOT PRACTICE — detailed round-by-round results */
@@ -1601,7 +1625,7 @@ button[onclick^="cancelMarketListing("]:active,button[onclick^="listSkinOnMarket
         <div class="live-head"><div class="live-title">LIVE DROP</div><div class="live-drop-controls"><button type="button" class="live-drop-mode active" data-live-mode="all" onclick="setLiveDropMode('all')">ВЕСЬ ДРОП</button><button type="button" class="live-drop-mode" data-live-mode="top" onclick="setLiveDropMode('top')">✦ ТОП ДРОП</button></div></div>
         <div class="live-feed" id="liveFeed"><div class="empty">Загружаем последние дропы...</div></div>
         <div id="topupPromoBanner" class="panel" style="margin-top:12px;padding:13px;border:1px solid #48b9ef;border-radius:16px;background:linear-gradient(120deg,#102b45,#25183a)">
-          <div style="font-weight:900;color:#9be4ff"><img class="case-inline-icon" src="/static/assets/ui/icon-gift.png" alt=""> ПРОМОКОД НА ПОПОЛНЕНИЕ · +11%</div>
+          <div style="font-weight:900;color:#9be4ff"><img class="case-inline-icon" src="/static/assets/ui/icon-gift.png" alt=""> ПРОМОКОД НА ПОПОЛНЕНИЕ · <span id="topupPromoPercent">БОНУС 11–23%</span></div>
           <div style="font-size:11px;color:var(--muted);margin:5px 0 9px">Активируй при пополнении Telegram Stars. Каждый пользователь может применить код один раз.</div>
           <div style="display:flex;align-items:center;gap:8px"><b id="topupPromoCurrentCode" style="font-size:16px;letter-spacing:1px">ЗАГРУЗКА...</b><button class="secondary-btn" style="padding:8px 12px" onclick="copyCurrentTopupPromo()">КОПИРОВАТЬ</button></div>
           <small id="topupPromoCountdown" class="muted">Код автоматически обновляется каждые 12 часов</small>
@@ -2029,8 +2053,7 @@ WEBAPP | 🎮 Играть | https://t.me/your_bot/app"></textarea>
   </div>
   <div class="giveaway-list-head"><div><h3>Активные розыгрыши</h3><p>Выбирай приз и участвуй</p></div><span class="giveaway-live-dot"><i></i> LIVE</span></div>
   <div id="giveawayList"><div class="empty">Загружаем розыгрыши...</div></div>
-  <div class="giveaway-history-head" id="giveawayHistoryHead" style="display:none"><h3>Завершённые розыгрыши</h3></div>
-  <div id="giveawayHistory"></div>
+
   <div class="giveaway-info"><span class="giveaway-info-icon">ⓘ</span><p>Победители выбираются случайным образом среди билетов участников. Чем больше билетов — тем выше шанс на победу.</p></div>
 </section>
 
@@ -2568,7 +2591,7 @@ function renderGiveawayCard(g,ended=false){
   </article>`;
 }
 function changeGiveawayQty(id,delta){const el=document.getElementById('giveawayQty'+id);if(!el)return;const max=Math.max(1,Number(el.max||9999));el.value=String(Math.max(1,Math.min(max,Number(el.value||1)+delta)));}
-async function loadGiveaways(){const list=document.getElementById('giveawayList'),hist=document.getElementById('giveawayHistory');if(!list)return;try{const d=await api('/api/giveaways');giveawayData=d.active||[];list.innerHTML=giveawayData.length?giveawayData.map(g=>renderGiveawayCard(g,false)).join(''):'<div class="giveaway-empty">Сейчас нет активных розыгрышей. Загляни позже — скоро появятся новые призы!</div>';const done=d.completed||[];const hh=document.getElementById('giveawayHistoryHead');if(hh)hh.style.display=done.length?'block':'none';if(hist)hist.innerHTML=done.slice(0,6).map(g=>renderGiveawayCard(g,true)).join('');}catch(e){list.innerHTML=`<div class="giveaway-empty">Не удалось загрузить розыгрыши: ${escapeHtml(e.message)}</div>`;}}
+async function loadGiveaways(){const list=document.getElementById('giveawayList');if(!list)return;try{const d=await api('/api/giveaways');giveawayData=d.active||[];list.innerHTML=giveawayData.length?giveawayData.map(g=>renderGiveawayCard(g,false)).join(''):'<div class="giveaway-empty">Сейчас нет активных розыгрышей. Загляни позже — скоро появятся новые призы!</div>';}catch(e){list.innerHTML=`<div class="giveaway-empty">Не удалось загрузить розыгрыши: ${escapeHtml(e.message)}</div>`;}}
 async function joinGiveaway(id){const el=document.getElementById('giveawayQty'+id);const g=giveawayData.find(x=>Number(x.id)===Number(id));if(!g)return;const tickets=Number(g.ticket_price_cents||0)>0?Math.max(1,Math.min(9999,Number(el?.value||1))):1;const total=Number(g.ticket_price_cents||0)*tickets;const confirmText=total>0?`Купить ${tickets} билет(ов) за ${money(total)} 🌑?`:`Получить ${tickets} бесплатный(ых) билет(ов)?`;if(!window.confirm(confirmText))return;try{const d=await api(`/api/giveaways/${id}/join`,'POST',{tickets});if(d.balance_cents!==undefined&&profile)profile.balance_cents=Number(d.balance_cents);notify(`Готово! У тебя ${d.my_tickets} билет(ов).`);await loadGiveaways();if(typeof loadMe==='function')loadMe();}catch(e){notify(e.message||'Не удалось принять участие');}}
 setInterval(()=>{document.querySelectorAll('[data-giveaway-end]').forEach(el=>{el.textContent=giveawayCountdown(Number(el.dataset.giveawayEnd));});},1000);
 function setAdminGiveawayPrizeType(type){adminGiveawayPrizeType=type;adminGiveawaySelectedPrize=null;document.querySelectorAll('[data-gprize]').forEach(b=>b.classList.toggle('active',b.dataset.gprize===type));const cat=document.getElementById('adminGiveawayCatalogBox'),man=document.getElementById('adminGiveawayManualBox');if(cat)cat.style.display=type==='catalog'?'block':'none';if(man)man.style.display=type==='manual'?'block':'none';}
@@ -3425,7 +3448,7 @@ let currentTopupPromoCode='';
 let topupPromoExpiresAt=0;
 async function loadCurrentTopupPromo(){
   const codeEl=document.getElementById('topupPromoCurrentCode');if(!codeEl)return;
-  try{const d=await api('/api/topup-promo/current');currentTopupPromoCode=String(d.code||'');topupPromoExpiresAt=Number(d.expires_at||0);codeEl.textContent=currentTopupPromoCode||'НЕДОСТУПЕН';updateTopupPromoCountdown();}
+  try{const d=await api('/api/topup-promo/current');currentTopupPromoCode=String(d.code||'');topupPromoExpiresAt=Number(d.expires_at||0);codeEl.textContent=currentTopupPromoCode||'НЕДОСТУПЕН';const pct=document.getElementById('topupPromoPercent');if(pct)pct.textContent='+'+Number(d.percent||0)+'%';updateTopupPromoCountdown();}
   catch(e){codeEl.textContent='ВРЕМЕННО НЕДОСТУПЕН';}
 }
 function updateTopupPromoCountdown(){const el=document.getElementById('topupPromoCountdown');if(!el||!topupPromoExpiresAt)return;const sec=Math.max(0,Math.floor(topupPromoExpiresAt-Date.now()/1000));el.textContent=`Обновление через ${Math.floor(sec/3600)} ч ${Math.floor((sec%3600)/60)} мин`;
@@ -4655,7 +4678,7 @@ async function toggleAdminTask(id, active) {
 }
 
 async function deleteAdminTask(id) {
-    if (!confirm('Удалить это задание?')) return;
+    if (!confirm('Безвозвратно удалить это задание и его записи участников?')) return;
     try { await api('/api/admin/tasks/' + id, 'DELETE', {}); await loadTasks(); notify('Задание удалено'); }
     catch(e) { notify(e.message); }
 }
@@ -4704,7 +4727,7 @@ async function loadAdminPromos() {
 }
 
 async function deleteAdminPromo(id) {
-    try { await api('/api/admin/promocodes/' + id, 'PATCH', {active:false}); await loadAdminPromos(); notify('Промокод отключён'); }
+    try { await api('/api/admin/promocodes/' + id, 'DELETE', {}); await loadAdminPromos(); notify('Промокод удалён'); }
     catch(e) { notify(e.message); }
 }
 
