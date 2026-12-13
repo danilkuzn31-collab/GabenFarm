@@ -286,6 +286,7 @@ STEAM_CASE_CATALOG_URL = (
 _catalog_lock = asyncio.Lock()
 _catalog_loaded_at = 0
 _catalog_images = {}
+_catalog_last_missing_refresh = 0.0
 _case_images = {}
 # Кэш изображений кейсов: обязательно объявляем до первого запроса /api/cases.
 _case_catalog_loaded_at = 0
@@ -540,6 +541,8 @@ async def cache_skin_image(url, name='skin'):
 
 def market_hash_name(name, kind):
     clean = name.replace('Pandora’s Box', "Pandora's Box")
+    # The display label in this case differs from the canonical Steam name.
+    clean = re.sub(r'^M4A1-S\s*\|\s*Wash Me Please$', 'M4A1-S | Wash me plz', clean, flags=re.IGNORECASE)
     if re.search(r'\s+\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', clean, re.I):
         return clean
     # Stickers and graffiti do not have weapon-wear suffixes in Steam market names.
@@ -846,54 +849,71 @@ async def get_case_image(case_name):
 
 
 async def fetch_steam_case_image(session, hash_name, app_id=STEAM_APP_ID):
-    # Сначала используем публичный Steam Market search/render API.
-    # Он возвращает icon_url даже тогда, когда HTML карточки не содержит og:image.
-    try:
-        search_url = 'https://steamcommunity.com/market/search/render/'
-        params = {
-            'query': str(hash_name), 'start': '0', 'count': '10',
-            'search_descriptions': '0', 'sort_column': 'popular',
-            'sort_dir': 'desc', 'appid': str(int(app_id)),
-            'norender': '1'
-        }
-        async with session.get(
-            search_url, params=params,
-            headers={'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json'},
-            timeout=aiohttp.ClientTimeout(total=12)
-        ) as resp:
-            if resp.status == 200:
+    # Steam Market search first tries the exact hash, then the same exact finish
+    # without wear. Wear variants share the same artwork; StatTrak/Souvenir and
+    # different finishes are never substituted.
+    def without_wear(value):
+        return re.sub(r"\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$", "", normalize_item_name(value), flags=re.I)
+
+    wanted = normalize_item_name(hash_name)
+    wanted_base = without_wear(hash_name)
+    queries = [str(hash_name)]
+    if wanted_base and wanted_base != wanted:
+        queries.append(re.sub(r"\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$", "", str(hash_name), flags=re.I))
+
+    for query in queries:
+        try:
+            search_url = 'https://steamcommunity.com/market/search/render/'
+            params = {
+                'query': query, 'start': '0', 'count': '30',
+                'search_descriptions': '0', 'sort_column': 'popular',
+                'sort_dir': 'desc', 'appid': str(int(app_id)),
+                'norender': '1'
+            }
+            async with session.get(
+                search_url, params=params,
+                headers={'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json'},
+                timeout=aiohttp.ClientTimeout(total=12)
+            ) as resp:
+                if resp.status != 200:
+                    continue
                 payload = await resp.json(content_type=None)
-                results = payload.get('results') or [] if isinstance(payload, dict) else []
-                wanted = normalize_item_name(hash_name)
-                chosen = None
+            results = payload.get('results') or [] if isinstance(payload, dict) else []
+            chosen = None
+            for result in results:
+                result_name = result.get('hash_name') or result.get('name') or ''
+                if normalize_item_name(result_name) == wanted:
+                    chosen = result
+                    break
+            if not chosen:
                 for result in results:
                     result_name = result.get('hash_name') or result.get('name') or ''
-                    if normalize_item_name(result_name) == wanted:
+                    if wanted_base and without_wear(result_name) == wanted_base:
                         chosen = result
                         break
-                # Never use the first search result as a guess: Steam may return
-                # a different wear, StatTrak or similarly named finish.
-                if chosen:
-                    desc = chosen.get('asset_description') or {}
-                    icon = desc.get('icon_url') or chosen.get('icon_url') or ''
-                    if not icon:
-                        assets = chosen.get('assets') or {}
-                        app_assets = assets.get(str(int(app_id))) or assets.get(int(app_id)) or {}
-                        for context in app_assets.values() if isinstance(app_assets, dict) else []:
-                            if isinstance(context, dict):
-                                for asset in context.values():
-                                    if isinstance(asset, dict):
-                                        icon = (asset.get('description') or {}).get('icon_url', '')
-                                        if icon:
-                                            break
-                            if icon:
-                                break
-                    if icon:
-                        return 'https://community.cloudflare.steamstatic.com/economy/image/' + icon.lstrip('/')
-    except Exception:
-        pass
+            if chosen:
+                desc = chosen.get('asset_description') or {}
+                icon = desc.get('icon_url') or chosen.get('icon_url') or ''
+                if not icon:
+                    assets = chosen.get('assets') or {}
+                    app_assets = assets.get(str(int(app_id))) or assets.get(int(app_id)) or {}
+                    for context in app_assets.values() if isinstance(app_assets, dict) else []:
+                        if isinstance(context, dict):
+                            for asset in context.values():
+                                if isinstance(asset, dict):
+                                    icon = (asset.get('description') or {}).get('icon_url', '')
+                                    if icon:
+                                        break
+                        if icon:
+                            break
+                if icon:
+                    return 'https://community.cloudflare.steamstatic.com/economy/image/' + icon.lstrip('/')
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            continue
 
-    # Резерв: HTML страницы конкретного лота.
+    # Last fallback: exact Steam listing page for the requested market hash.
     url = f'https://steamcommunity.com/market/listings/{int(app_id)}/{quote(hash_name, safe="")}'
     try:
         async with session.get(url, headers={'User-Agent': 'Mozilla/5.0', 'Accept-Language': 'en-US,en;q=0.9'}, timeout=aiohttp.ClientTimeout(total=12)) as resp:
@@ -904,6 +924,8 @@ async def fetch_steam_case_image(session, hash_name, app_id=STEAM_APP_ID):
             if not match:
                 match = re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image', page, re.I)
             return match.group(1).replace('&amp;', '&') if match else ''
+    except asyncio.CancelledError:
+        raise
     except Exception:
         return ''
 
@@ -940,7 +962,18 @@ async def get_catalog_image(hash_name):
         print(f'[JAKONI_IMAGE_DB_LOOKUP] name={raw_name[:90]} error={type(exc).__name__}')
 
     images = await load_image_catalog()
-    image_url = images.get(normalize_skin_image_name(raw_name), '')
+    image_key = normalize_skin_image_name(raw_name)
+    image_url = images.get(image_key, '')
+
+    # A cached catalogue can be valid but incomplete after an upstream feed
+    # update. Refresh it once per process window when a requested exact item is
+    # missing; this is shared across all case cards and avoids 26 independent
+    # full-feed downloads.
+    global _catalog_last_missing_refresh
+    if not image_url and images and time.time() - _catalog_last_missing_refresh > 1800:
+        _catalog_last_missing_refresh = time.time()
+        refreshed = await load_image_catalog(force=True)
+        image_url = refreshed.get(image_key, '')
 
     # The ByMykel skin feed does not contain every marketable item (notably
     # stickers and some newer/renamed finishes). Resolve the *exact* Steam
@@ -977,7 +1010,7 @@ async def get_catalog_image(hash_name):
             print(f'[JAKONI_IMAGE_STEAM_ERROR] name={raw_name[:100]!r} error={type(exc).__name__}: {exc}')
 
     if not image_url:
-        print(f'[JAKONI_IMAGE_NOT_FOUND] name={raw_name!r} normalized={normalize_skin_image_name(raw_name)!r} catalog_keys={len(images)}')
+        print(f'[JAKONI_IMAGE_NOT_FOUND] name={raw_name!r} normalized={normalize_skin_image_name(raw_name)!r} catalog_keys={len(_catalog_images)} refreshed={bool(_catalog_images)}; check exact market_hash_name / upstream Steam availability')
         return ''
 
     local = await cache_skin_image(image_url, raw_name)
@@ -2797,7 +2830,8 @@ _skin_rarity_cache = {'loaded_at': 0.0, 'items': {}}
 
 def _rarity_lookup_key(value):
     value = str(value or '').strip()
-    value = re.sub(r'^(?:★\s*)?(?:StatTrak™\s*|Souvenir\s*)', '', value, flags=re.IGNORECASE)
+    value = re.sub(r'^★\s*', '', value)
+    value = re.sub(r'^(?:StatTrak™\s*|StatTrak\s*|Souvenir\s*)', '', value, flags=re.IGNORECASE)
     value = re.sub(r'\s+\((?:Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$', '', value, flags=re.IGNORECASE)
     return re.sub(r'\s+', ' ', value).casefold()
 
@@ -2869,6 +2903,8 @@ async def skin_rarity_catalog(user=Depends(authorized_user)):
 async def skin_image_proxy(name: str):
     """Single image route: exact market name -> catalog -> persistent local cache."""
     requested_name = re.sub(r'\s+', ' ', str(name or '').strip())
+    requested_name = re.sub(r'^Sticket\s*\|', 'Sticker |', requested_name, flags=re.I)
+    requested_name = re.sub(r'^M4A1-S\s*\|\s*Wash Me Please(?=\s*(?:\(|$))', 'M4A1-S | Wash me plz', requested_name, flags=re.IGNORECASE)
     if not requested_name:
         raise HTTPException(400, 'Не указано название предмета')
 
