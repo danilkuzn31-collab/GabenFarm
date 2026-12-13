@@ -1313,11 +1313,17 @@ async def admin_case_builder_save(payload: dict, user=Depends(authorized_user)):
     if cover and not (cover.startswith('https://') or cover.startswith('/static/')):
         raise HTTPException(400,'Обложка должна быть HTTPS-ссылкой или локальным файлом')
     previous = next((c for c in _CASES_BASELINE if c['id']==case_id), {})
+    try: display_order = max(1, min(999, int(payload.get('display_order', previous.get('display_order', 999)))))
+    except Exception: display_order = int(previous.get('display_order', 999) or 999)
+    border_style = str(payload.get('border_style', previous.get('border_style', 'purple')))
+    if border_style not in ('none','purple','red','green','orange','blue'): border_style = 'purple'
     case = {'id':case_id,'name':name.upper(),'emoji':str(payload.get('emoji') or previous.get('emoji') or '🎁'),
             'case_market_name':str(previous.get('case_market_name') or ''),
             'case_image_url':cover or previous.get('case_image_url',''),
             'price':price,'lo':min(x[2] for x in items),
             'hi':max(x[3] for x in items),'color':str(payload.get('color') or previous.get('color') or '#8065ff')[:16],
+            'display_order':display_order, 'is_hit':bool(payload.get('is_hit', previous.get('is_hit', False))),
+            'border_style':border_style,
             'items':items,'is_custom':case_id.startswith('custom_')}
     now=time.time()
     async with aiosqlite.connect(DB_PATH,timeout=30) as con:
@@ -2218,11 +2224,17 @@ async def admin_case_builder_save(payload: dict, user=Depends(authorized_user)):
     if cover and not (cover.startswith('https://') or cover.startswith('/static/')):
         raise HTTPException(400,'Обложка должна быть HTTPS-ссылкой или локальным файлом')
     previous = next((c for c in _CASES_BASELINE if c['id']==case_id), {})
+    try: display_order = max(1, min(999, int(payload.get('display_order', previous.get('display_order', 999)))))
+    except Exception: display_order = int(previous.get('display_order', 999) or 999)
+    border_style = str(payload.get('border_style', previous.get('border_style', 'purple')))
+    if border_style not in ('none','purple','red','green','orange','blue'): border_style = 'purple'
     case = {'id':case_id,'name':name.upper(),'emoji':str(payload.get('emoji') or previous.get('emoji') or '🎁'),
             'case_market_name':str(previous.get('case_market_name') or ''),
             'case_image_url':cover or previous.get('case_image_url',''),
             'price':price,'lo':min(x[2] for x in items),
             'hi':max(x[3] for x in items),'color':str(payload.get('color') or previous.get('color') or '#8065ff')[:16],
+            'display_order':display_order, 'is_hit':bool(payload.get('is_hit', previous.get('is_hit', False))),
+            'border_style':border_style,
             'items':items,'is_custom':case_id.startswith('custom_')}
     now=time.time()
     async with aiosqlite.connect(DB_PATH,timeout=30) as con:
@@ -2863,11 +2875,17 @@ async def admin_case_builder_save(payload: dict, user=Depends(authorized_user)):
     if cover and not (cover.startswith('https://') or cover.startswith('/static/')):
         raise HTTPException(400,'Обложка должна быть HTTPS-ссылкой или локальным файлом')
     previous = next((c for c in _CASES_BASELINE if c['id']==case_id), {})
+    try: display_order = max(1, min(999, int(payload.get('display_order', previous.get('display_order', 999)))))
+    except Exception: display_order = int(previous.get('display_order', 999) or 999)
+    border_style = str(payload.get('border_style', previous.get('border_style', 'purple')))
+    if border_style not in ('none','purple','red','green','orange','blue'): border_style = 'purple'
     case = {'id':case_id,'name':name.upper(),'emoji':str(payload.get('emoji') or previous.get('emoji') or '🎁'),
             'case_market_name':str(previous.get('case_market_name') or ''),
             'case_image_url':cover or previous.get('case_image_url',''),
             'price':price,'lo':min(x[2] for x in items),
             'hi':max(x[3] for x in items),'color':str(payload.get('color') or previous.get('color') or '#8065ff')[:16],
+            'display_order':display_order, 'is_hit':bool(payload.get('is_hit', previous.get('is_hit', False))),
+            'border_style':border_style,
             'items':items,'is_custom':case_id.startswith('custom_')}
     now=time.time()
     async with aiosqlite.connect(DB_PATH,timeout=30) as con:
@@ -3631,6 +3649,9 @@ async def cases(user=Depends(authorized_user)):
                 'case_image_url': images[i] or '',
                 'price_cents': c['price'],
                 'color': c['color'],
+                'is_hit': bool(c.get('is_hit', False)),
+                'border_style': c.get('border_style', 'purple'),
+                'display_order': int(c.get('display_order', 999) or 999),
                 'items_count': len(c['items']),
                 'promo_only': c['id'] == PROMO_FREE_CASE['id'],
                 'daily_free': c['id'] == DAILY_FREE_CASE['id']
@@ -8291,11 +8312,17 @@ async def admin_case_builder_save(payload: dict, user=Depends(authorized_user)):
     if cover and not (cover.startswith('https://') or cover.startswith('/static/')):
         raise HTTPException(400,'Обложка должна быть HTTPS-ссылкой или локальным файлом')
     previous = next((c for c in _CASES_BASELINE if c['id']==case_id), {})
+    try: display_order = max(1, min(999, int(payload.get('display_order', previous.get('display_order', 999)))))
+    except Exception: display_order = int(previous.get('display_order', 999) or 999)
+    border_style = str(payload.get('border_style', previous.get('border_style', 'purple')))
+    if border_style not in ('none','purple','red','green','orange','blue'): border_style = 'purple'
     case = {'id':case_id,'name':name.upper(),'emoji':str(payload.get('emoji') or previous.get('emoji') or '🎁'),
             'case_market_name':str(previous.get('case_market_name') or ''),
             'case_image_url':cover or previous.get('case_image_url',''),
             'price':price,'lo':min(x[2] for x in items),
             'hi':max(x[3] for x in items),'color':str(payload.get('color') or previous.get('color') or '#8065ff')[:16],
+            'display_order':display_order, 'is_hit':bool(payload.get('is_hit', previous.get('is_hit', False))),
+            'border_style':border_style,
             'items':items,'is_custom':case_id.startswith('custom_')}
     now=time.time()
     async with aiosqlite.connect(DB_PATH,timeout=30) as con:
@@ -9428,11 +9455,17 @@ async def admin_case_builder_save(payload: dict, user=Depends(authorized_user)):
     if cover and not (cover.startswith('https://') or cover.startswith('/static/')):
         raise HTTPException(400,'Обложка должна быть HTTPS-ссылкой или локальным файлом')
     previous = next((c for c in _CASES_BASELINE if c['id']==case_id), {})
+    try: display_order = max(1, min(999, int(payload.get('display_order', previous.get('display_order', 999)))))
+    except Exception: display_order = int(previous.get('display_order', 999) or 999)
+    border_style = str(payload.get('border_style', previous.get('border_style', 'purple')))
+    if border_style not in ('none','purple','red','green','orange','blue'): border_style = 'purple'
     case = {'id':case_id,'name':name.upper(),'emoji':str(payload.get('emoji') or previous.get('emoji') or '🎁'),
             'case_market_name':str(previous.get('case_market_name') or ''),
             'case_image_url':cover or previous.get('case_image_url',''),
             'price':price,'lo':min(x[2] for x in items),
             'hi':max(x[3] for x in items),'color':str(payload.get('color') or previous.get('color') or '#8065ff')[:16],
+            'display_order':display_order, 'is_hit':bool(payload.get('is_hit', previous.get('is_hit', False))),
+            'border_style':border_style,
             'items':items,'is_custom':case_id.startswith('custom_')}
     now=time.time()
     async with aiosqlite.connect(DB_PATH,timeout=30) as con:
@@ -9880,22 +9913,37 @@ async def ensure_case_builder_schema():
         await con.commit()
 
 async def load_custom_cases():
-    """Merge persistent admin-created cases into the existing live case list."""
+    """Restore saved built-in edits and custom cases, preserving admin display order."""
     await ensure_case_builder_schema()
     async with aiosqlite.connect(DB_PATH, timeout=30) as con:
         cur = await con.execute("SELECT payload FROM custom_cases ORDER BY created_at ASC")
         rows = await cur.fetchall()
+    saved = {}
     custom = []
     for (raw,) in rows:
         try:
             item = json.loads(raw)
-            if isinstance(item, dict) and item.get('id','').startswith('custom_'):
-                custom.append(item)
+            if isinstance(item, dict) and item.get('id'):
+                saved[str(item['id'])] = item
+                if str(item['id']).startswith('custom_'):
+                    custom.append(item)
         except Exception:
             continue
     global CASES
-    CASES[:] = [c for c in CASES if not str(c.get('id','')).startswith('custom_')]
-    CASES.extend(custom)
+    base = copy.deepcopy(_CASES_BASELINE)
+    for case in base:
+        saved_case = saved.get(str(case.get('id')))
+        if saved_case:
+            case.update(saved_case)
+    for index, case in enumerate(base, 1):
+        case.setdefault('display_order', index * 10)
+        case.setdefault('is_hit', False)
+        case.setdefault('border_style', 'purple')
+    for index, case in enumerate(custom, len(base) + 1):
+        case.setdefault('display_order', index * 10)
+        case.setdefault('is_hit', False)
+        case.setdefault('border_style', 'purple')
+    CASES[:] = sorted(base + custom, key=lambda c: (int(c.get('display_order',999) or 999), 0 if not str(c.get('id','')).startswith('custom_') else 1))
     return custom
 
 @app.get('/api/admin/case-builder/catalog')
@@ -10005,11 +10053,17 @@ async def admin_case_builder_save(payload: dict, user=Depends(authorized_user)):
     if cover and not (cover.startswith('https://') or cover.startswith('/static/')):
         raise HTTPException(400,'Обложка должна быть HTTPS-ссылкой или локальным файлом')
     previous = next((c for c in _CASES_BASELINE if c['id']==case_id), {})
+    try: display_order = max(1, min(999, int(payload.get('display_order', previous.get('display_order', 999)))))
+    except Exception: display_order = int(previous.get('display_order', 999) or 999)
+    border_style = str(payload.get('border_style', previous.get('border_style', 'purple')))
+    if border_style not in ('none','purple','red','green','orange','blue'): border_style = 'purple'
     case = {'id':case_id,'name':name.upper(),'emoji':str(payload.get('emoji') or previous.get('emoji') or '🎁'),
             'case_market_name':str(previous.get('case_market_name') or ''),
             'case_image_url':cover or previous.get('case_image_url',''),
             'price':price,'lo':min(x[2] for x in items),
             'hi':max(x[3] for x in items),'color':str(payload.get('color') or previous.get('color') or '#8065ff')[:16],
+            'display_order':display_order, 'is_hit':bool(payload.get('is_hit', previous.get('is_hit', False))),
+            'border_style':border_style,
             'items':items,'is_custom':case_id.startswith('custom_')}
     now=time.time()
     async with aiosqlite.connect(DB_PATH,timeout=30) as con:
